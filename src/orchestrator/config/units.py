@@ -2,6 +2,9 @@
 
 import re
 from datetime import timedelta
+from typing import NewType
+
+Size = NewType("Size", int)
 
 _DURATION = re.compile(r"([0-9]+)([smhd])", re.ASCII)
 _SIZE = re.compile(r"([0-9]+)(B|KB|MB|GB|TB)", re.ASCII)
