@@ -1,0 +1,88 @@
+"""The changes between two configurations, each with the way it takes effect.
+
+A value is a secret only through the name of the environment variable that holds it, so a
+change of secret lists two names and no diff carries a secret value.
+"""
+
+import dataclasses
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+RESTART_KEYS = frozenset(
+    {
+        "orchestrator.state_dir",
+        "orchestrator.start_paused",
+        "tracker.kind",
+        "codehost.kind",
+        "api.socket",
+        "api.allowed_uids",
+        "api.max_request_size",
+    }
+)
+
+_ABSENT: Any = object()
+
+
+class Mode(StrEnum):
+    HOT = "hot"
+    RESTART = "restart"
+
+
+@dataclass(frozen=True)
+class Change:
+    """`old` or `new` is `None` for a key one of the configurations does not set."""
+
+    key: str
+    old: Any
+    new: Any
+    mode: Mode
+
+
+def diff(running: Any, candidate: Any) -> tuple[Change, ...]:
+    changes: list[Change] = []
+    _walk("", running, candidate, changes)
+    return tuple(sorted(changes, key=lambda change: change.key))
+
+
+def _walk(path: str, old: Any, new: Any, changes: list[Change]) -> None:
+    for is_kind, pairs in ((_is_record, _record_pairs), (_is_table, _table_pairs)):
+        if (is_kind(old) or is_kind(new)) and _fits(old, is_kind) and _fits(new, is_kind):
+            for name, before, after in pairs(old, new):
+                _walk(_join(path, name), before, after, changes)
+            return
+    before = None if old is _ABSENT else old
+    after = None if new is _ABSENT else new
+    if before != after:
+        mode = Mode.RESTART if path in RESTART_KEYS else Mode.HOT
+        changes.append(Change(path, before, after, mode))
+
+
+def _record_pairs(old: Any, new: Any) -> Iterator[tuple[str, Any, Any]]:
+    for field in dataclasses.fields(old if _is_record(old) else new):
+        if field.compare:
+            yield field.name, getattr(old, field.name, _ABSENT), getattr(new, field.name, _ABSENT)
+
+
+def _table_pairs(old: Any, new: Any) -> Iterator[tuple[str, Any, Any]]:
+    old_items = old if isinstance(old, Mapping) else {}
+    new_items = new if isinstance(new, Mapping) else {}
+    for key in old_items.keys() | new_items.keys():
+        yield str(key), old_items.get(key, _ABSENT), new_items.get(key, _ABSENT)
+
+
+def _is_record(value: Any) -> bool:
+    return dataclasses.is_dataclass(value) and not isinstance(value, type)
+
+
+def _is_table(value: Any) -> bool:
+    return isinstance(value, Mapping)
+
+
+def _fits(value: Any, kind: Any) -> bool:
+    return value is None or value is _ABSENT or bool(kind(value))
+
+
+def _join(path: str, name: str) -> str:
+    return f"{path}.{name}" if path else name
