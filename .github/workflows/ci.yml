@@ -17,6 +17,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: ruff check . && mypy --strict . && pytest
+      - run: python -m orchestrator config check --config docs-example.toml
 
   gitleaks:
     runs-on: ubuntu-26.04
