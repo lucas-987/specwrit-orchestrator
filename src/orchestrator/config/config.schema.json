@@ -1,0 +1,1314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orchestrator configuration",
+  "description": "Structure of the orchestrator's TOML configuration file, once parsed.",
+  "type": "object",
+  "properties": {
+    "orchestrator": {
+      "type": "object",
+      "properties": {
+        "state_dir": {
+          "$ref": "#/$defs/path",
+          "description": "Directory holding the orchestrator's state.",
+          "default": "$XDG_STATE_HOME/orchestrator"
+        },
+        "start_paused": {
+          "type": "boolean",
+          "description": "Start with every project paused.",
+          "default": false
+        },
+        "dry_run": {
+          "type": "boolean",
+          "description": "Shadow mode: observe and decide, execute only notifications marked dry-run.",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "description": "Daemon-wide settings."
+    },
+    "reconcile": {
+      "type": "object",
+      "properties": {
+        "interval": {
+          "$ref": "#/$defs/duration",
+          "description": "Time between two reconciles.",
+          "default": "3m"
+        },
+        "jitter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50,
+          "description": "Random spread of the interval, in percent.",
+          "default": 10
+        },
+        "on_container_exit": {
+          "type": "boolean",
+          "description": "Reconcile as soon as a session container exits.",
+          "default": true
+        },
+        "max_duration": {
+          "$ref": "#/$defs/duration",
+          "description": "A reconcile running longer is abandoned.",
+          "default": "2m"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Reconcile loop."
+    },
+    "sessions": {
+      "type": "object",
+      "properties": {
+        "max_concurrent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "Sessions running at the same time, all projects.",
+          "default": 1
+        },
+        "max_concurrent_per_milestone": {
+          "type": "integer",
+          "enum": [
+            1
+          ],
+          "description": "Sessions running at the same time in one milestone; 1 until parallel tickets exist.",
+          "default": 1
+        },
+        "auto_resume": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5,
+          "description": "Automatic resumes of a ticket after a failed attempt.",
+          "default": 1
+        },
+        "retry_backoff": {
+          "$ref": "#/$defs/duration",
+          "description": "Wait before an automatic resume.",
+          "default": "10m"
+        },
+        "stop_grace": {
+          "$ref": "#/$defs/duration",
+          "description": "Grace period when stopping a container.",
+          "default": "60s"
+        },
+        "default_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Session timeout when a profile gives none.",
+          "default": "3h"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Session limits and retries."
+    },
+    "runner": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/path",
+          "description": "Directory holding the agents' workspace."
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container network."
+        },
+        "container_name": {
+          "$ref": "#/$defs/template",
+          "description": "Name of a session container.",
+          "default": "runner-{session}"
+        },
+        "sidecar": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/template",
+              "description": "Name of the sidecar container.",
+              "default": "sidecar-{session}"
+            },
+            "image": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Sidecar image."
+            },
+            "privileged": {
+              "type": "boolean",
+              "description": "Run the sidecar privileged.",
+              "default": false
+            },
+            "env": {
+              "$ref": "#/$defs/template_table",
+              "description": "Sidecar environment variables.",
+              "default": {}
+            },
+            "readiness": {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Probe image."
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/template"
+                  },
+                  "description": "Probe arguments."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "image",
+                "argv"
+              ],
+              "description": "Probe run until the sidecar answers."
+            },
+            "readiness_timeout": {
+              "$ref": "#/$defs/duration",
+              "description": "Time allowed for the sidecar to become ready.",
+              "default": "60s"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Sidecar container shared by the profiles that ask for one."
+        },
+        "profiles": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/profile"
+          },
+          "description": "Runner profiles by name: the container a session runs."
+        },
+        "maintenance": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/maintenance"
+          },
+          "description": "Maintenance profiles by name: short containers run before a session."
+        },
+        "situations": {
+          "type": "object",
+          "properties": {
+            "start_ticket": {
+              "$ref": "#/$defs/situation"
+            },
+            "resume_ticket": {
+              "$ref": "#/$defs/situation"
+            },
+            "address_review": {
+              "$ref": "#/$defs/situation"
+            },
+            "publish_milestone": {
+              "$ref": "#/$defs/situation"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Profile used at each situation."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workspace"
+      ],
+      "description": "Where and how sessions run."
+    },
+    "preconditions": {
+      "type": "object",
+      "properties": {
+        "containers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Container name."
+          },
+          "description": "Containers that must be running.",
+          "default": []
+        },
+        "min_free_disk": {
+          "$ref": "#/$defs/size",
+          "description": "Free disk space required to start a session.",
+          "default": "10GB"
+        },
+        "disk_path": {
+          "$ref": "#/$defs/path",
+          "description": "Path whose free space is checked; runner.workspace by default."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Conditions checked before starting a session."
+    },
+    "tracker": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "jira"
+          ],
+          "description": "Tracker kind.",
+          "default": "jira"
+        },
+        "site": {
+          "$ref": "#/$defs/url",
+          "description": "Tracker site URL."
+        },
+        "email_env": {
+          "$ref": "#/$defs/env_name",
+          "description": "Environment variable holding the account email."
+        },
+        "token_env": {
+          "$ref": "#/$defs/env_name",
+          "description": "Environment variable holding the API token."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Timeout of a tracker call.",
+          "default": "15s"
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Retries of a failed tracker call.",
+          "default": 2
+        },
+        "breaker": {
+          "type": "object",
+          "properties": {
+            "failures": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Consecutive failures that open the circuit breaker.",
+              "default": 5
+            },
+            "cooldown": {
+              "$ref": "#/$defs/duration",
+              "description": "Time the breaker stays open.",
+              "default": "5m"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Circuit breaker."
+        },
+        "states": {
+          "type": "object",
+          "properties": {
+            "not_ready": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "ready_to_pick": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "being_worked": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "needs_human": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "awaiting_review": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "changes_to_address": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "finished": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false,
+          "description": "Internal workflow state to tracker status names."
+        },
+        "transitions": {
+          "type": "object",
+          "properties": {
+            "finish": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transition leading a ticket to finished."
+            }
+          },
+          "additionalProperties": false,
+          "description": "The transitions the orchestrator makes."
+        },
+        "model": {
+          "type": "object",
+          "properties": {
+            "milestone_issue_type": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Issue type of a milestone."
+            },
+            "ticket_issue_type": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Issue type of a ticket."
+            },
+            "dependency_link": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Link type expressing a dependency."
+            },
+            "milestone_label": {
+              "$ref": "#/$defs/template",
+              "description": "How a milestone's identifier is read from its labels."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Tracker vocabulary."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "site",
+        "email_env",
+        "token_env",
+        "states",
+        "transitions",
+        "model"
+      ],
+      "description": "Tracker connection and mapping."
+    },
+    "codehost": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "github"
+          ],
+          "description": "Code host kind.",
+          "default": "github"
+        },
+        "api_url": {
+          "$ref": "#/$defs/url",
+          "description": "API base URL.",
+          "default": "https://api.github.com"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Owner of the repositories."
+        },
+        "token_env": {
+          "$ref": "#/$defs/env_name",
+          "description": "Environment variable holding the read token."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Timeout of a code host call.",
+          "default": "15s"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "owner",
+        "token_env"
+      ],
+      "description": "Code host connection."
+    },
+    "projects": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "tracker_key": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Tracker project key."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the project is orchestrated.",
+            "default": true
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Repository name."
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Repositories whose milestone pull requests are required."
+          },
+          "branch_pattern": {
+            "$ref": "#/$defs/template",
+            "description": "Milestone branch name.",
+            "default": "milestone-{milestone_lower}"
+          },
+          "milestones": {
+            "oneOf": [
+              {
+                "const": "auto"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            ],
+            "description": "\"auto\" or the list of milestones.",
+            "default": "auto"
+          },
+          "reconcile": {
+            "type": "object",
+            "properties": {
+              "interval": {
+                "$ref": "#/$defs/duration",
+                "description": "Time between two reconciles.",
+                "default": "3m"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the reconcile settings."
+          },
+          "sessions": {
+            "type": "object",
+            "properties": {
+              "max_concurrent_per_milestone": {
+                "type": "integer",
+                "enum": [
+                  1
+                ],
+                "description": "Sessions running at the same time in one milestone; 1 until parallel tickets exist.",
+                "default": 1
+              },
+              "auto_resume": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5,
+                "description": "Automatic resumes of a ticket after a failed attempt.",
+                "default": 1
+              },
+              "retry_backoff": {
+                "$ref": "#/$defs/duration",
+                "description": "Wait before an automatic resume.",
+                "default": "10m"
+              },
+              "default_timeout": {
+                "$ref": "#/$defs/duration",
+                "description": "Session timeout when a profile gives none.",
+                "default": "3h"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the session settings."
+          },
+          "runner": {
+            "type": "object",
+            "properties": {
+              "workspace": {
+                "$ref": "#/$defs/path",
+                "description": "Directory holding the agents' workspace."
+              },
+              "network": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Container network."
+              },
+              "profiles": {
+                "type": "object",
+                "propertyNames": {
+                  "$ref": "#/$defs/name"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/profile_body"
+                },
+                "description": "Overrides of global runner profiles, or new profiles."
+              },
+              "maintenance": {
+                "type": "object",
+                "propertyNames": {
+                  "$ref": "#/$defs/name"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/maintenance_body"
+                },
+                "description": "Overrides of global maintenance profiles, or new ones."
+              },
+              "situations": {
+                "type": "object",
+                "properties": {
+                  "start_ticket": {
+                    "$ref": "#/$defs/situation"
+                  },
+                  "resume_ticket": {
+                    "$ref": "#/$defs/situation"
+                  },
+                  "address_review": {
+                    "$ref": "#/$defs/situation"
+                  },
+                  "publish_milestone": {
+                    "$ref": "#/$defs/situation"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Profile used at each situation."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the runner settings."
+          },
+          "preconditions": {
+            "type": "object",
+            "properties": {
+              "containers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Container name."
+                },
+                "description": "Containers that must be running.",
+                "default": []
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the preconditions."
+          },
+          "tracker": {
+            "type": "object",
+            "properties": {
+              "states": {
+                "type": "object",
+                "properties": {
+                  "not_ready": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "ready_to_pick": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "being_worked": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "needs_human": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "awaiting_review": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "changes_to_address": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "finished": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Internal workflow state to tracker status names."
+              },
+              "transitions": {
+                "type": "object",
+                "properties": {
+                  "finish": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Transition leading a ticket to finished."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "The transitions the orchestrator makes."
+              },
+              "model": {
+                "type": "object",
+                "properties": {
+                  "milestone_issue_type": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Issue type of a milestone."
+                  },
+                  "ticket_issue_type": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Issue type of a ticket."
+                  },
+                  "dependency_link": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Link type expressing a dependency."
+                  },
+                  "milestone_label": {
+                    "$ref": "#/$defs/template",
+                    "description": "How a milestone's identifier is read from its labels."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Tracker vocabulary."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the tracker mapping."
+          },
+          "codehost": {
+            "type": "object",
+            "properties": {
+              "owner": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Owner of the repositories."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the code host."
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "build_patterns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/regex"
+                },
+                "description": "Output patterns recognised as a build.",
+                "default": []
+              },
+              "milestone_report": {
+                "type": "boolean",
+                "description": "Send the milestone report.",
+                "default": true
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the metrics."
+          },
+          "notifications": {
+            "type": "object",
+            "properties": {
+              "events": {
+                "type": "object",
+                "propertyNames": {
+                  "enum": [
+                    "milestone.started",
+                    "ticket.delivered",
+                    "ticket.handed_to_human",
+                    "ticket.held",
+                    "ticket.unknown_status",
+                    "milestone.published",
+                    "milestone.awaiting_human",
+                    "milestone.done",
+                    "project.paused",
+                    "project.degraded",
+                    "session.timed_out",
+                    "daemon.failed",
+                    "dry_run.decision"
+                  ]
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Send this notification."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "enabled"
+                  ]
+                },
+                "description": "Per-event switches; the default is the event catalogue's."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Project overrides of the notification events."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tracker_key",
+          "repositories"
+        ],
+        "description": "One orchestrated project."
+      },
+      "description": "Projects by id."
+    },
+    "usage_limit": {
+      "type": "object",
+      "properties": {
+        "default_pause": {
+          "$ref": "#/$defs/duration",
+          "description": "Pause when a usage limit gives no reset time.",
+          "default": "1h"
+        },
+        "extra_patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/regex"
+          },
+          "description": "Output patterns recognised as a usage limit.",
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "description": "Usage limit handling."
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "build_patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/regex"
+          },
+          "description": "Output patterns recognised as a build.",
+          "default": []
+        },
+        "retention": {
+          "$ref": "#/$defs/duration",
+          "description": "Retention of the metrics.",
+          "default": "365d"
+        },
+        "milestone_report": {
+          "type": "boolean",
+          "description": "Send the milestone report.",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "description": "Metrics."
+    },
+    "notifications": {
+      "type": "object",
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "telegram"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Notification channels.",
+          "default": []
+        },
+        "telegram": {
+          "type": "object",
+          "properties": {
+            "token_env": {
+              "$ref": "#/$defs/env_name",
+              "description": "Environment variable holding the bot token."
+            },
+            "chat_id_env": {
+              "$ref": "#/$defs/env_name",
+              "description": "Environment variable holding the chat id."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "token_env",
+            "chat_id_env"
+          ],
+          "description": "Telegram channel."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "milestone.started",
+              "ticket.delivered",
+              "ticket.handed_to_human",
+              "ticket.held",
+              "ticket.unknown_status",
+              "milestone.published",
+              "milestone.awaiting_human",
+              "milestone.done",
+              "project.paused",
+              "project.degraded",
+              "session.timed_out",
+              "daemon.failed",
+              "dry_run.decision"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Send this notification."
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "enabled"
+            ]
+          },
+          "description": "Per-event switches; the default is the event catalogue's."
+        },
+        "quiet_hours": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Window, HH:MM-HH:MM, where only critical notifications are sent."
+        },
+        "repeat_after": {
+          "$ref": "#/$defs/duration",
+          "description": "Delay before the same notification is sent again.",
+          "default": "6h"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Notifications."
+    },
+    "health": {
+      "type": "object",
+      "properties": {
+        "heartbeat_url_env": {
+          "$ref": "#/$defs/env_name",
+          "description": "Environment variable holding the heartbeat URL; no heartbeat when unset."
+        },
+        "degraded_after": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Failed reconciles before the daemon is degraded.",
+          "default": 3
+        }
+      },
+      "additionalProperties": false,
+      "description": "Health reporting."
+    },
+    "logs": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error"
+          ],
+          "description": "Log level.",
+          "default": "info"
+        },
+        "session_retention": {
+          "$ref": "#/$defs/duration",
+          "description": "Retention of session directories.",
+          "default": "30d"
+        },
+        "session_max_total": {
+          "$ref": "#/$defs/size",
+          "description": "Maximum total size of session directories.",
+          "default": "5GB"
+        },
+        "journal_retention": {
+          "$ref": "#/$defs/duration",
+          "description": "Retention of the journal.",
+          "default": "90d"
+        },
+        "redact_patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/regex"
+          },
+          "description": "Patterns redacted from logs.",
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "description": "Logs."
+    },
+    "api": {
+      "type": "object",
+      "properties": {
+        "socket": {
+          "$ref": "#/$defs/path",
+          "description": "Unix socket of the API.",
+          "default": "/run/orchestrator/api.sock"
+        },
+        "allowed_uids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "User id."
+          },
+          "minItems": 1,
+          "description": "Peer uids allowed to call the API; the service user by default."
+        },
+        "max_request_size": {
+          "$ref": "#/$defs/size",
+          "description": "Maximum size of a request body.",
+          "default": "64KB"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Local API."
+    }
+  },
+  "required": [
+    "runner",
+    "tracker",
+    "codehost"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Name of a project or a profile."
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^[0-9]+[smhd]$",
+      "description": "Duration such as 90s, 3m, 2h, 30d."
+    },
+    "size": {
+      "type": "string",
+      "pattern": "^[0-9]+(B|KB|MB|GB|TB)$",
+      "description": "Size such as 10GB."
+    },
+    "env_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://[^\\s/]+\\S*$"
+    },
+    "template": {
+      "type": "string",
+      "description": "String that may hold placeholders, checked by the loader."
+    },
+    "regex": {
+      "type": "string",
+      "format": "regex",
+      "minLength": 1
+    },
+    "template_table": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "mount": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/template",
+          "description": "Host path."
+        },
+        "target": {
+          "$ref": "#/$defs/template",
+          "description": "Path in the container."
+        },
+        "read_only": {
+          "type": "boolean",
+          "description": "Mount read-only.",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "target"
+      ],
+      "description": "Bind mount."
+    },
+    "profile_body": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container image."
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/template"
+          },
+          "description": "Arguments after the image's entrypoint.",
+          "default": []
+        },
+        "entrypoint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Entrypoint, replacing the image's."
+        },
+        "user": {
+          "type": "string",
+          "description": "User the container runs as, for example \"0:0\"."
+        },
+        "workdir": {
+          "$ref": "#/$defs/template",
+          "description": "Working directory in the container."
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mount"
+          },
+          "description": "Bind mounts.",
+          "default": []
+        },
+        "env": {
+          "$ref": "#/$defs/template_table",
+          "description": "Environment variables, non-secret values only.",
+          "default": {}
+        },
+        "env_file": {
+          "$ref": "#/$defs/path",
+          "description": "File of secrets passed to the container by path."
+        },
+        "sidecar": {
+          "type": "boolean",
+          "description": "Start a sidecar first and wait for its readiness.",
+          "default": false
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container network; the runner's network by default."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Session timeout; sessions.default_timeout by default."
+        },
+        "cpus": {
+          "type": "string",
+          "description": "CPU limit, engine syntax."
+        },
+        "memory": {
+          "type": "string",
+          "description": "Memory limit, engine syntax."
+        },
+        "output_format": {
+          "enum": [
+            "claude-stream-json",
+            "plain"
+          ],
+          "description": "Selects the output parser.",
+          "default": "plain"
+        }
+      },
+      "additionalProperties": false,
+      "description": "A runner profile."
+    },
+    "maintenance_body": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container image."
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/template"
+          },
+          "description": "Arguments after the image's entrypoint.",
+          "default": []
+        },
+        "entrypoint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Entrypoint, replacing the image's."
+        },
+        "user": {
+          "type": "string",
+          "description": "User the container runs as, for example \"0:0\"."
+        },
+        "workdir": {
+          "$ref": "#/$defs/template",
+          "description": "Working directory in the container."
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mount"
+          },
+          "description": "Bind mounts.",
+          "default": []
+        },
+        "env": {
+          "$ref": "#/$defs/template_table",
+          "description": "Environment variables, non-secret values only.",
+          "default": {}
+        },
+        "env_file": {
+          "$ref": "#/$defs/path",
+          "description": "File of secrets passed to the container by path."
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container network; the runner's network by default."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Session timeout; sessions.default_timeout by default."
+        },
+        "cpus": {
+          "type": "string",
+          "description": "CPU limit, engine syntax."
+        },
+        "memory": {
+          "type": "string",
+          "description": "Memory limit, engine syntax."
+        }
+      },
+      "additionalProperties": false,
+      "description": "A maintenance profile."
+    },
+    "profile": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/profile_body"
+        }
+      ],
+      "required": [
+        "image"
+      ]
+    },
+    "maintenance": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/maintenance_body"
+        }
+      ],
+      "required": [
+        "image"
+      ]
+    },
+    "situation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/name"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "profile": {
+              "$ref": "#/$defs/name",
+              "description": "Profile to run."
+            },
+            "extra_argv": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/template"
+              },
+              "description": "Arguments appended to the profile's.",
+              "default": []
+            },
+            "prepare": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/name"
+              },
+              "description": "Maintenance profiles run before the session, in order.",
+              "default": []
+            },
+            "timeout": {
+              "$ref": "#/$defs/duration",
+              "description": "Timeout replacing the profile's."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "profile"
+          ]
+        }
+      ],
+      "description": "A profile name, or a table adding arguments, preparation and timeout."
+    }
+  }
+}

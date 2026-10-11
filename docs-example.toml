@@ -1,0 +1,77 @@
+[reconcile]
+interval = "3m"
+
+[runner]
+workspace = "/var/lib/agents/workspace"
+network = "agents"
+sidecar.image = "docker:dind"
+sidecar.privileged = true
+sidecar.env = { DOCKER_TLS_CERTDIR = "" }
+sidecar.readiness = { image = "agent-runner", argv = ["docker", "-H", "tcp://{sidecar}:2375", "info"] }
+
+[runner.profiles.implement]
+image = "agent-runner"
+argv = ["/implement-ticket", "{ticket}"]
+user = "0:0"
+workdir = "{workspace}"
+mounts = [{ source = "{workspace}", target = "{workspace}" }]
+env = { DOCKER_HOST = "tcp://{sidecar}:2375" }
+env_file = "/etc/orchestrator/runner.env"
+sidecar = true
+timeout = "3h"
+output_format = "claude-stream-json"
+
+[runner.profiles.address]
+image = "agent-runner-gh"
+argv = ["/address-ticket-review", "{ticket}"]
+# … same container settings as implement
+output_format = "claude-stream-json"
+
+[runner.profiles.publish]
+image = "agent-runner-gh"
+argv = ["/publish-milestone", "{project}", "{milestone}"]
+# …
+timeout = "1h"
+output_format = "claude-stream-json"
+
+[runner.maintenance.save-partial-state]
+image = "agent-runner"
+entrypoint = "sh"
+argv = ["-c", "git -C code status; git -C code diff"]
+workdir = "{workspace}/milestones/{project}-{milestone_lower}"
+mounts = [{ source = "{workspace}", target = "{workspace}" }]
+
+[runner.situations]
+start_ticket = { profile = "implement", prepare = ["save-partial-state"] }
+resume_ticket = { profile = "implement", extra_argv = ["--resume"], prepare = ["save-partial-state"] }
+address_review = "address"
+publish_milestone = "publish"
+
+[preconditions]
+containers = ["egress-proxy"]
+
+[tracker]
+site = "https://example.atlassian.net"
+email_env = "JIRA_EMAIL"
+token_env = "JIRA_TOKEN"
+states = { not_ready = ["Backlog"], ready_to_pick = ["Ready"], being_worked = ["In Progress"], needs_human = ["Blocked"], awaiting_review = ["In Review"], changes_to_address = ["Changes Requested"], finished = ["Done"] }
+transitions = { finish = "Complete" }
+model = { milestone_issue_type = "Epic", ticket_issue_type = "Task", dependency_link = "Blocks", milestone_label = "M{n}" }
+
+[codehost]
+owner = "example-org"
+token_env = "GITHUB_READ_TOKEN"
+
+[projects.alpha]
+tracker_key = "ALPHA"
+repositories = ["alpha", "alpha-spec"]
+
+[projects.alpha.metrics]
+build_patterns = ['\./mvnw\b.*\bverify\b']
+
+[notifications]
+channels = ["telegram"]
+telegram = { token_env = "TELEGRAM_TOKEN", chat_id_env = "TELEGRAM_CHAT_ID" }
+
+[health]
+heartbeat_url_env = "HEARTBEAT_URL"
