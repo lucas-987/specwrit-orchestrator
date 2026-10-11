@@ -1,16 +1,59 @@
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
-from orchestrator.config import ConfigError, Kind, Problem, load
+from orchestrator.config import Config, ConfigError, Kind, Problem, load
+from orchestrator.config.tracker_check import validate_against_tracker
+from orchestrator.core.tracker import Transition
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
+BETA = '\n[projects.beta]\ntracker_key = "BETA"\nrepositories = ["beta"]\n'
+STATUSES = (
+    "Backlog",
+    "Ready",
+    "In Progress",
+    "Blocked",
+    "In Review",
+    "Changes Requested",
+    "Done",
+)
+
+
+@dataclass
+class FakeProject:
+    statuses: Sequence[str] = STATUSES
+    transitions: Sequence[Transition] = (Transition("Complete", "In Review", "Done"),)
+    issue_types: Sequence[str] = ("Epic", "Task")
+    link_types: Sequence[str] = ("Blocks",)
+
+
+@dataclass
+class FakeTracker:
+    projects: dict[str, FakeProject] = field(default_factory=lambda: {"ALPHA": FakeProject()})
+
+    def statuses(self, project_key: str) -> Sequence[str]:
+        return self.projects[project_key].statuses
+
+    def transitions(self, project_key: str) -> Sequence[Transition]:
+        return self.projects[project_key].transitions
+
+    def issue_types(self, project_key: str) -> Sequence[str]:
+        return self.projects[project_key].issue_types
+
+    def link_types(self, project_key: str) -> Sequence[str]:
+        return self.projects[project_key].link_types
 
 
 def write(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "config.toml"
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def load_example(tmp_path: Path, *changes: tuple[str, str], append: str = "") -> Config:
+    return load(example_with(tmp_path, *changes, append=append))
 
 
 def example_with(tmp_path: Path, *changes: tuple[str, str], append: str = "") -> Path:
@@ -25,6 +68,31 @@ def refused(path: Path) -> tuple[Problem, ...]:
     with pytest.raises(ConfigError) as caught:
         load(path)
     return caught.value.problems
+
+
+def problems_of(config: Config, tracker: FakeTracker) -> list[tuple[str, Kind]]:
+    return [(p.path, p.kind) for p in validate_against_tracker(config, tracker)]
+
+
+def test_a_consistent_mapping_matching_the_tracker_has_no_problem(tmp_path: Path) -> None:
+    assert validate_against_tracker(load_example(tmp_path), FakeTracker()) == []
+
+
+@pytest.mark.scenario("M0-S11")
+def test_a_mapped_status_missing_from_the_tracker_refuses_the_configuration(
+    tmp_path: Path,
+) -> None:
+    """A mapped status missing from the tracker refuses the configuration."""
+    config = load_example(
+        tmp_path, ('ready_to_pick = ["Ready"]', 'ready_to_pick = ["Ready to start"]')
+    )
+
+    problems = validate_against_tracker(config, FakeTracker())
+
+    assert [(p.path, p.kind) for p in problems] == [
+        ("tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE)
+    ]
+    assert '"Ready to start" does not exist in "ALPHA"' in problems[0].message
 
 
 @pytest.mark.scenario("M0-S12")
@@ -81,3 +149,131 @@ def test_a_project_table_that_breaks_the_merged_mapping_is_refused_with_the_proj
     assert [(p.path, p.kind) for p in refused(path)] == [
         ("projects.alpha.tracker.states", Kind.DUPLICATE)
     ]
+
+
+def test_a_project_overriding_one_state_keeps_the_other_global_states(tmp_path: Path) -> None:
+    append = '\n[projects.alpha.tracker.states]\nready_to_pick = ["To Do"]\n'
+    config = load_example(tmp_path, append=append)
+    tracker = FakeTracker({"ALPHA": FakeProject(statuses=(*STATUSES, "To Do"))})
+
+    assert validate_against_tracker(config, tracker) == []
+
+
+def test_a_project_value_is_checked_against_its_own_tracker_project(tmp_path: Path) -> None:
+    append = '\n[projects.alpha.tracker.states]\nready_to_pick = ["To Do"]\n'
+    config = load_example(tmp_path, append=append)
+
+    problems = validate_against_tracker(config, FakeTracker())
+
+    assert [(p.path, p.kind) for p in problems] == [
+        ("projects.alpha.tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE)
+    ]
+    assert '"To Do" does not exist in "ALPHA"' in problems[0].message
+
+
+def test_the_status_comparison_against_the_tracker_ignores_case_and_spaces(
+    tmp_path: Path,
+) -> None:
+    config = load_example(tmp_path, ('ready_to_pick = ["Ready"]', 'ready_to_pick = [" ready "]'))
+    tracker = FakeTracker({"ALPHA": FakeProject(statuses=("READY", *STATUSES[2:], "Backlog"))})
+
+    assert [p.path for p in validate_against_tracker(config, tracker)] == []
+
+
+def test_every_problem_across_projects_is_returned(tmp_path: Path) -> None:
+    config = load_example(tmp_path, append=BETA)
+    tracker = FakeTracker(
+        {
+            "ALPHA": FakeProject(statuses=("Backlog",)),
+            "BETA": FakeProject(issue_types=("Epic",)),
+        }
+    )
+
+    problems = validate_against_tracker(config, tracker)
+
+    assert {
+        p.message.rsplit(" in ", 1)[-1] for p in problems if "does not exist in" in p.message
+    } == {
+        '"ALPHA"',
+        '"BETA"',
+    }
+    assert any("Task" in p.message and '"BETA"' in p.message for p in problems)
+
+
+def test_a_disabled_project_is_not_validated(tmp_path: Path) -> None:
+    config = load_example(
+        tmp_path, ('tracker_key = "ALPHA"', 'tracker_key = "ALPHA"\nenabled = false')
+    )
+
+    assert validate_against_tracker(config, FakeTracker({})) == []
+
+
+def test_a_finish_transition_missing_from_the_tracker_is_refused(tmp_path: Path) -> None:
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=())})
+
+    problems = validate_against_tracker(load_example(tmp_path), tracker)
+
+    assert [(p.path, p.kind) for p in problems] == [
+        ("tracker.transitions.finish", Kind.UNKNOWN_REFERENCE)
+    ]
+    assert '"Complete" does not exist in "ALPHA"' in problems[0].message
+
+
+@pytest.mark.parametrize(
+    "transition",
+    [
+        Transition("Complete", "In Progress", "Done"),
+        Transition("Complete", "In Review", "Backlog"),
+        Transition("Complete", "Done", "In Review"),
+    ],
+)
+def test_a_misdirected_finish_transition_is_refused(tmp_path: Path, transition: Transition) -> None:
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=(transition,))})
+
+    problems = validate_against_tracker(load_example(tmp_path), tracker)
+
+    assert [(p.path, p.kind) for p in problems] == [
+        ("tracker.transitions.finish", Kind.MISDIRECTED)
+    ]
+    assert "awaiting_review" in problems[0].message
+    assert "finished" in problems[0].message
+
+
+def test_the_finish_transition_is_found_ignoring_case_and_spaces(tmp_path: Path) -> None:
+    tracker = FakeTracker(
+        {"ALPHA": FakeProject(transitions=(Transition(" complete ", "in review", "DONE"),))}
+    )
+
+    assert validate_against_tracker(load_example(tmp_path), tracker) == []
+
+
+def test_one_qualifying_finish_transition_is_enough(tmp_path: Path) -> None:
+    tracker = FakeTracker(
+        {
+            "ALPHA": FakeProject(
+                transitions=(
+                    Transition("Complete", "In Progress", "Done"),
+                    Transition("Complete", "In Review", "Done"),
+                )
+            )
+        }
+    )
+
+    assert validate_against_tracker(load_example(tmp_path), tracker) == []
+
+
+@pytest.mark.parametrize(
+    ("project", "name", "path"),
+    [
+        (FakeProject(issue_types=("Task",)), "Epic", "tracker.model.milestone_issue_type"),
+        (FakeProject(issue_types=("Epic",)), "Task", "tracker.model.ticket_issue_type"),
+        (FakeProject(link_types=()), "Blocks", "tracker.model.dependency_link"),
+    ],
+)
+def test_a_missing_issue_type_or_link_type_is_refused(
+    tmp_path: Path, project: FakeProject, name: str, path: str
+) -> None:
+    problems = validate_against_tracker(load_example(tmp_path), FakeTracker({"ALPHA": project}))
+
+    assert [(p.path, p.kind) for p in problems] == [(path, Kind.UNKNOWN_REFERENCE)]
+    assert f'"{name}" does not exist in "ALPHA"' in problems[0].message
