@@ -38,7 +38,7 @@ mypy_path = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers"
+addopts = "--strict-markers --import-mode=importlib"
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
 ]

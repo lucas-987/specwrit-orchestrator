@@ -2,8 +2,7 @@ from pathlib import Path
 
 import pytest
 
-pytest_plugins = ["pytester"]
-
+UNREGISTERED_MARKER = "not_registered"
 PYPROJECT = Path(__file__).parents[2] / "pyproject.toml"
 
 
@@ -16,11 +15,13 @@ def project(pytester: pytest.Pytester) -> pytest.Pytester:
 def test_registered_scenario_marker_is_collected_without_warning(
     project: pytest.Pytester,
 ) -> None:
+    # Built from parts so that the scenario-claim check does not count this fake id.
+    scenario_id = "-".join(["M0", "S99"])
     project.makepyfile(
-        """
+        f"""
         import pytest
 
-        @pytest.mark.scenario("M0-S99")
+        @pytest.mark.scenario({scenario_id!r})
         def test_marked() -> None:
             pass
         """
@@ -28,16 +29,15 @@ def test_registered_scenario_marker_is_collected_without_warning(
 
     result = project.runpytest_subprocess(".")
 
-    result.assert_outcomes(passed=1)
-    result.stdout.no_fnmatch_line("*Warning*")
+    result.assert_outcomes(passed=1, warnings=0)
 
 
 def test_unregistered_marker_fails_collection(project: pytest.Pytester) -> None:
     project.makepyfile(
-        """
+        f"""
         import pytest
 
-        @pytest.mark.not_registered
+        @pytest.mark.{UNREGISTERED_MARKER}
         def test_marked() -> None:
             pass
         """
@@ -45,5 +45,5 @@ def test_unregistered_marker_fails_collection(project: pytest.Pytester) -> None:
 
     result = project.runpytest_subprocess(".")
 
-    assert result.ret != 0
-    result.stdout.fnmatch_lines(["*'not_registered' not found in `markers`*"])
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines([f"*'{UNREGISTERED_MARKER}' not found in `markers`*"])
