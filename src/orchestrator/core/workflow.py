@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
+from typing import Literal
 
 FINISH = "finish"
 MODEL_KEYS = ("milestone_issue_type", "ticket_issue_type", "dependency_link", "milestone_label")
@@ -32,6 +33,7 @@ class Fault:
     """A problem of the mapping; `path` is relative to the `tracker` table."""
 
     path: str
+    kind: Literal["missing", "duplicate"]
     message: str
 
 
@@ -82,15 +84,19 @@ def _faults(
     model: Mapping[str, str],
 ) -> list[Fault]:
     faults = [
-        Fault(f"states.{state.value}", "no tracker status is mapped to this state")
+        Fault(f"states.{state.value}", "missing", "no tracker status is mapped to this state")
         for state in MAPPED_STATES
         if state.value not in states
     ]
     faults += _repeated(states)
     if FINISH not in transitions:
-        faults.append(Fault(f"transitions.{FINISH}", "the transition that finishes a ticket"))
+        faults.append(
+            Fault(f"transitions.{FINISH}", "missing", "the transition that finishes a ticket")
+        )
     faults += [
-        Fault(f"model.{key}", "required by the mapping") for key in MODEL_KEYS if key not in model
+        Fault(f"model.{key}", "missing", "required by the mapping")
+        for key in MODEL_KEYS
+        if key not in model
     ]
     return faults
 
@@ -105,4 +111,4 @@ def _repeated(states: Mapping[str, Sequence[str]]) -> list[Fault]:
     if not repeated:
         return []
     detail = ", ".join(f'"{shown}" ({", ".join(found)})' for shown, found in repeated)
-    return [Fault("states", f"mapped twice: {detail}")]
+    return [Fault("states", "duplicate", f"mapped twice: {detail}")]

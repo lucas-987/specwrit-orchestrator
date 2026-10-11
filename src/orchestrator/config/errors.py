@@ -12,6 +12,8 @@ class Kind(StrEnum):
     INVALID_FORMAT = "invalid format"
     UNKNOWN_REFERENCE = "unknown reference"
     UNKNOWN_PLACEHOLDER = "unknown placeholder"
+    DUPLICATE = "duplicate"
+    MISDIRECTED = "misdirected"
     UNREADABLE = "unreadable file"
     SYNTAX_ERROR = "syntax error"
 

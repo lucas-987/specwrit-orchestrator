@@ -20,9 +20,24 @@ workspace = "/var/lib/agents/workspace"
 site = "https://example.atlassian.net"
 email_env = "JIRA_EMAIL"
 token_env = "JIRA_TOKEN"
-states = { finished = ["Done"] }
-transitions = { finish = "Complete" }
-model = { ticket_issue_type = "Task" }
+
+[tracker.states]
+not_ready = ["Backlog"]
+ready_to_pick = ["Ready"]
+being_worked = ["In Progress"]
+needs_human = ["Blocked"]
+awaiting_review = ["In Review"]
+changes_to_address = ["Changes Requested"]
+finished = ["Done"]
+
+[tracker.transitions]
+finish = "Complete"
+
+[tracker.model]
+milestone_issue_type = "Epic"
+ticket_issue_type = "Task"
+dependency_link = "Blocks"
+milestone_label = "M{n}"
 
 [codehost]
 owner = "example-org"

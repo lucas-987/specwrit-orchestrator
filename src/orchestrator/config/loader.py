@@ -13,6 +13,7 @@ from orchestrator.config.errors import ConfigError, Kind, Problem
 from orchestrator.config.model import RANGE, Config, Situation
 from orchestrator.config.rules import rule_problems
 from orchestrator.config.schema_errors import schema_problems
+from orchestrator.config.tracker_check import mapping_problems
 from orchestrator.config.units import Size, parse_duration, parse_size
 
 _BAD: Any = object()
@@ -26,6 +27,8 @@ def load(path: str | os.PathLike[str]) -> Config:
     builder = _Builder(problems)
     config = builder.build(Config, document, "")
     problems.extend(rule_problems(document))
+    if isinstance(config, Config):
+        problems.extend(mapping_problems(config))
     if problems:
         raise ConfigError(_distinct(problems))
     if not isinstance(config, Config):
