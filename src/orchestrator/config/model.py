@@ -1,7 +1,7 @@
 """The typed configuration: frozen dataclasses, read-only mappings and tuples.
 
-Each field carries its default. A duration field may carry its range as metadata, checked by
-the loader. Sections under `[projects.<id>]` are partial copies of the global ones: every
+Each field carries its default, and `Config.declared` lists the dotted paths the file sets. A
+duration field may carry its range as metadata, checked by the loader. Sections under `[projects.<id>]` are partial copies of the global ones: every
 field is optional and unset ones stay `None` until the overrides are merged.
 """
 
@@ -355,3 +355,4 @@ class Config:
     health: Health = field(default_factory=Health)
     logs: Logs = field(default_factory=Logs)
     api: Api = field(default_factory=Api)
+    declared: frozenset[str] = field(default=frozenset(), compare=False, repr=False)

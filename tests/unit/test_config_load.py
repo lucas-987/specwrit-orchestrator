@@ -202,3 +202,16 @@ def test_no_field_of_a_loaded_configuration_can_be_mutated() -> None:
     config = load(EXAMPLE)
 
     assert assert_frozen(config, "config") > 100
+
+
+def test_the_loaded_configuration_records_the_keys_the_file_sets(tmp_path: Path) -> None:
+    path = example_with(tmp_path, 'interval = "3m"', 'interval = "3m"\njitter = 10')
+
+    config = load(path)
+
+    assert "reconcile.interval" in config.declared
+    assert "reconcile.jitter" in config.declared
+    assert "reconcile.max_duration" not in config.declared
+    assert "runner.profiles.implement" in config.declared
+    assert "tracker.states.ready_to_pick" in config.declared
+    assert "projects.alpha.tracker_key" in config.declared

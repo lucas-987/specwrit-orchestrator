@@ -32,7 +32,7 @@ def load(path: str | os.PathLike[str]) -> Config:
         raise ConfigError(
             [Problem("", Kind.INVALID_FORMAT, "the configuration could not be built")]
         )
-    return _inherit_globals(config)
+    return _inherit_globals(dataclasses.replace(config, declared=frozenset(builder.declared)))
 
 
 def _read(path: Path) -> tuple[dict[str, Any] | None, list[Problem]]:
@@ -68,6 +68,7 @@ class _Builder:
 
     def __init__(self, problems: list[Problem]) -> None:
         self._problems = problems
+        self.declared: set[str] = set()
 
     def build(self, cls: type, data: Mapping[str, Any], path: str) -> Any:
         hints = get_type_hints(cls)
@@ -81,6 +82,7 @@ class _Builder:
                 )
                 continue
             where = f"{path}.{field.name}" if path else field.name
+            self.declared.add(where)
             value = self._convert(hints[field.name], data[field.name], where, field)
             failed |= value is _BAD
             kwargs[field.name] = value
@@ -118,6 +120,7 @@ class _Builder:
     def _mapping(self, item: Any, value: Any, path: str, field: dataclasses.Field[Any]) -> Any:
         if not isinstance(value, dict):
             return _BAD
+        self.declared.update(f"{path}.{key}" for key in value)
         items = {k: self._convert(item, v, f"{path}.{k}", field) for k, v in value.items()}
         return _BAD if any(v is _BAD for v in items.values()) else types.MappingProxyType(items)
 
