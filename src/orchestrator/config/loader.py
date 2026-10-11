@@ -11,6 +11,7 @@ from typing import Any, get_args, get_origin, get_type_hints
 
 from orchestrator.config.errors import ConfigError, Kind, Problem
 from orchestrator.config.model import RANGE, Config, Situation
+from orchestrator.config.rules import rule_problems
 from orchestrator.config.schema_errors import schema_problems
 from orchestrator.config.units import Size, parse_duration, parse_size
 
@@ -24,6 +25,7 @@ def load(path: str | os.PathLike[str]) -> Config:
     problems = schema_problems(document)
     builder = _Builder(problems)
     config = builder.build(Config, document, "")
+    problems.extend(rule_problems(document))
     if problems:
         raise ConfigError(_distinct(problems))
     if not isinstance(config, Config):

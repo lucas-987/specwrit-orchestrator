@@ -10,6 +10,8 @@ class Kind(StrEnum):
     WRONG_TYPE = "wrong type"
     OUT_OF_RANGE = "out of range"
     INVALID_FORMAT = "invalid format"
+    UNKNOWN_REFERENCE = "unknown reference"
+    UNKNOWN_PLACEHOLDER = "unknown placeholder"
     UNREADABLE = "unreadable file"
     SYNTAX_ERROR = "syntax error"
 
