@@ -157,16 +157,16 @@ def _leaf(key: str, setting: Setting, environ: Mapping[str, str]) -> dict[str, A
         is_set = setting.value in environ
         logger.debug("secret variable %s is %s", setting.value, "set" if is_set else "not set")
         return {"variable": setting.value, "set": is_set, "origin": setting.origin.value}
-    return {"value": _plain(setting.value), "origin": setting.origin.value}
+    return {"value": plain(setting.value), "origin": setting.origin.value}
 
 
-def _plain(value: Any) -> Any:
+def plain(value: Any) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
     if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items()}
+        return {key: plain(item) for key, item in value.items()}
     if isinstance(value, tuple | list):
-        return [_plain(item) for item in value]
+        return [plain(item) for item in value]
     if isinstance(value, timedelta):
         return _duration(value)
     if isinstance(value, Path):
