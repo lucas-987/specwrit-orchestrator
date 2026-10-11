@@ -1,8 +1,9 @@
 """The typed configuration: frozen dataclasses, read-only mappings and tuples.
 
 Each field carries its default, and `Config.declared` lists the dotted paths the file sets. A
-duration field may carry its range as metadata, checked by the loader. Sections under `[projects.<id>]` are partial copies of the global ones: every
-field is optional and unset ones stay `None` until the overrides are merged.
+duration field may carry its range as metadata, checked by the loader. Sections under
+`[projects.<id>]` are partial copies of the global ones: every field is optional and unset ones
+stay `None` until the overrides are merged.
 """
 
 import os
