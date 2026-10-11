@@ -31,6 +31,15 @@ token_env = "GITHUB_TOKEN"
 [projects.alpha]
 tracker_key = "ALPHA"
 repositories = ["alpha"]
+
+[projects.alpha.runner.profiles.work]
+image = "agent-runner"
+
+[projects.alpha.runner.situations]
+start_ticket = "work"
+resume_ticket = "work"
+address_review = "work"
+publish_milestone = "work"
 """
 
 GB = 1024**3

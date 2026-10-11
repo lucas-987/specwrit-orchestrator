@@ -239,7 +239,7 @@ def test_an_unknown_placeholder_is_refused_in_a_branch_pattern(tmp_path: Path) -
 
 
 def test_an_unknown_placeholder_is_refused_in_a_project_profile(tmp_path: Path) -> None:
-    append = '\n[projects.alpha.runner.profiles.implement]\nargv = ["{nope}"]\n'
+    append = '\n[projects.alpha.runner.profiles.implement]\nimage = "x"\nargv = ["{nope}"]\n'
 
     path = example_with(tmp_path, append=append)
 
@@ -282,7 +282,7 @@ def test_a_profile_asking_for_a_sidecar_without_a_readiness_probe_is_refused(
 def test_a_project_profile_asking_for_a_sidecar_needs_the_sidecar_too(tmp_path: Path) -> None:
     text = EXAMPLE.read_text(encoding="utf-8").replace("sidecar = true", "sidecar = false", 1)
     text = text.replace('sidecar.image = "docker:dind"\n', "")
-    append = "\n[projects.alpha.runner.profiles.address]\nsidecar = true\n"
+    append = '\n[projects.alpha.runner.profiles.address]\nimage = "x"\nsidecar = true\n'
     path = write(tmp_path, text + append)
 
     assert named(path) == {("runner.sidecar.image", Kind.MISSING)}
@@ -340,4 +340,56 @@ def test_a_file_breaking_several_rules_reports_them_all_with_the_key_level_fault
         ("runner.sidecar.image", Kind.MISSING),
         ("notifications.telegram.token_env", Kind.MISSING),
         ("notifications.telegram.chat_id_env", Kind.MISSING),
+    }
+
+
+PROJECT_ADDRESS = (
+    '\n[projects.alpha.runner.profiles.address-alpha]\nimage = "x"\n'
+    '\n[projects.alpha.runner.situations]\naddress_review = "address-alpha"\n'
+)
+BETA = '\n[projects.beta]\ntracker_key = "BETA"\nrepositories = ["beta"]\n'
+
+
+def test_a_situation_resolving_for_no_profile_in_one_project_is_refused_with_its_path(
+    tmp_path: Path,
+) -> None:
+    path = example_with(
+        tmp_path, ('address_review = "address"\n', ""), append=PROJECT_ADDRESS + BETA
+    )
+
+    assert named(path) == {("projects.beta.runner.situations.address_review", Kind.MISSING)}
+
+
+def test_a_situation_left_to_each_project_may_be_missing_from_the_global_table(
+    tmp_path: Path,
+) -> None:
+    load(example_with(tmp_path, ('address_review = "address"\n', ""), append=PROJECT_ADDRESS))
+
+
+def test_a_global_situation_may_be_missing_while_no_project_needs_it(tmp_path: Path) -> None:
+    text = EXAMPLE.read_text(encoding="utf-8").replace('address_review = "address"\n', "")
+    project = text.index("[projects.alpha]")
+    notifications = text.index("[notifications]")
+
+    config = load(write(tmp_path, text[:project] + text[notifications:]))
+
+    assert config.projects == {}
+
+
+def test_a_project_profile_without_an_image_is_refused(tmp_path: Path) -> None:
+    path = example_with(
+        tmp_path, append='\n[projects.alpha.runner.profiles.implement]\ntimeout = "1h"\n'
+    )
+
+    assert named(path) == {("projects.alpha.runner.profiles.implement.image", Kind.MISSING)}
+
+
+def test_a_project_maintenance_profile_without_an_image_is_refused(tmp_path: Path) -> None:
+    path = example_with(
+        tmp_path,
+        append='\n[projects.alpha.runner.maintenance.save-partial-state]\ntimeout = "1m"\n',
+    )
+
+    assert named(path) == {
+        ("projects.alpha.runner.maintenance.save-partial-state.image", Kind.MISSING)
     }

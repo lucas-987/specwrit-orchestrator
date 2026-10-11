@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from orchestrator.config.errors import Kind, Problem
-from orchestrator.core.profiles import PLACEHOLDERS, placeholders_in
+from orchestrator.core.profiles import PLACEHOLDERS, SITUATIONS, placeholders_in
 
 
 def rule_problems(document: Mapping[str, Any]) -> list[Problem]:
@@ -17,6 +17,8 @@ def rule_problems(document: Mapping[str, Any]) -> list[Problem]:
     runner = _table(document.get("runner"))
     projects = _table(document.get("projects"))
     problems += _references(runner, projects)
+    problems += _resolution(runner, projects)
+    problems += _whole_entries(projects)
     problems += _templates(runner, projects)
     problems += _sidecar(runner, projects)
     problems += _telegram(_table(document.get("notifications")))
@@ -56,6 +58,41 @@ def _references(runner: Mapping[str, Any], projects: Mapping[str, Any]) -> list[
                 if isinstance(entry, str) and entry not in maintenance:
                     problems.append(
                         _unknown("maintenance profile", entry, f"{where}.prepare.{index}")
+                    )
+    return problems
+
+
+def _resolution(runner: Mapping[str, Any], projects: Mapping[str, Any]) -> list[Problem]:
+    """Every situation names a profile for every project, globally or in the project."""
+    globally = _table(runner.get("situations"))
+    problems: list[Problem] = []
+    for project_id, project in projects.items():
+        own = _table(_table(_table(project).get("runner")).get("situations"))
+        problems += [
+            Problem(
+                f"projects.{project_id}.runner.situations.{situation}",
+                Kind.MISSING,
+                "no profile for this situation, globally or for the project",
+            )
+            for situation in SITUATIONS
+            if situation not in globally and situation not in own
+        ]
+    return problems
+
+
+def _whole_entries(projects: Mapping[str, Any]) -> list[Problem]:
+    """A project profile replaces the global one of the same name, so it must be complete."""
+    problems: list[Problem] = []
+    for project_id, project in projects.items():
+        section = _table(_table(project).get("runner"))
+        for group in ("profiles", "maintenance"):
+            for name, body in _table(section.get(group)).items():
+                if isinstance(body, dict) and "image" not in body:
+                    path = f"projects.{project_id}.runner.{group}.{name}.image"
+                    problems.append(
+                        Problem(
+                            path, Kind.MISSING, "a project entry replaces the global one as a whole"
+                        )
                     )
     return problems
 
