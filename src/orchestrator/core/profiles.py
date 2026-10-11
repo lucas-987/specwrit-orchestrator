@@ -1,12 +1,17 @@
-"""Placeholder substitution of the command templates.
+"""Command templates and situations.
 
 A template is an argument list. Each placeholder is replaced inside the element it
 appears in, by the text of a typed value, in a single pass: the result never has more
 elements than the template and a substituted value is never scanned again.
+
+A situation is resolved to a profile name, extra arguments, maintenance steps and a
+timeout, from plain values.
 """
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
 
 from orchestrator.core.values import (
     Attempt,
@@ -33,6 +38,8 @@ _VALUE_TYPES: dict[str, type] = {
 
 PLACEHOLDERS = frozenset((*_VALUE_TYPES, "milestone_lower"))
 
+SITUATIONS = ("start_ticket", "resume_ticket", "address_review", "publish_milestone")
+
 _TOKEN = re.compile(r"\{([^{}]*)\}")
 
 
@@ -46,6 +53,47 @@ class UnknownPlaceholder(PlaceholderError):
 
 class MissingValue(PlaceholderError):
     """A template uses a placeholder for which no value was given."""
+
+
+class UnresolvedSituation(ValueError):
+    """A situation names no profile that exists."""
+
+
+@dataclass(frozen=True)
+class SituationSpec:
+    profile: str
+    extra_argv: tuple[str, ...] = ()
+    prepare: tuple[str, ...] = ()
+    timeout: timedelta | None = None
+
+
+@dataclass(frozen=True)
+class Resolution:
+    profile: str
+    extra_argv: tuple[str, ...]
+    prepare: tuple[str, ...]
+    timeout: timedelta
+
+
+def resolve_situation(
+    situation: str,
+    specs: Mapping[str, SituationSpec],
+    profile_timeouts: Mapping[str, timedelta | None],
+    default_timeout: timedelta,
+) -> Resolution:
+    """Resolve `situation`; `profile_timeouts` maps each existing profile to its own timeout."""
+    if situation not in SITUATIONS:
+        raise UnresolvedSituation(f"{situation!r} is not a situation")
+    spec = specs.get(situation)
+    if spec is None:
+        raise UnresolvedSituation(f"the situation {situation} names no profile")
+    if spec.profile not in profile_timeouts:
+        raise UnresolvedSituation(
+            f"the situation {situation} names the unknown profile {spec.profile!r}"
+        )
+    candidates = (spec.timeout, profile_timeouts[spec.profile], default_timeout)
+    timeout = next(value for value in candidates if value is not None)
+    return Resolution(spec.profile, spec.extra_argv, spec.prepare, timeout)
 
 
 def placeholders_in(text: str) -> tuple[str, ...]:

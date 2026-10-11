@@ -1,15 +1,22 @@
+from datetime import timedelta
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from orchestrator.core.profiles import (
     PLACEHOLDERS,
+    SITUATIONS,
     MissingValue,
+    Resolution,
+    SituationSpec,
     UnknownPlaceholder,
+    UnresolvedSituation,
     Value,
     placeholders_in,
     render,
     render_text,
+    resolve_situation,
 )
 from orchestrator.core.values import (
     Attempt,
@@ -147,3 +154,62 @@ def test_render_never_leaks_another_value(ticket: TicketKey, milestone: Mileston
     result = render(template, {"ticket": ticket, "milestone": milestone})
 
     assert result == ["fixed", str(ticket), f"<{ticket}>", f"[{milestone}]", milestone.lower]
+
+
+DEFAULT_TIMEOUT = timedelta(hours=3)
+SPECS = {name: SituationSpec(profile="implement") for name in SITUATIONS}
+
+
+def test_the_four_situations_are_known() -> None:
+    assert SITUATIONS == ("start_ticket", "resume_ticket", "address_review", "publish_milestone")
+
+
+def test_a_situation_resolves_to_its_profile_with_defaults() -> None:
+    resolved = resolve_situation("start_ticket", SPECS, {"implement": None}, DEFAULT_TIMEOUT)
+
+    assert resolved == Resolution(
+        profile="implement", extra_argv=(), prepare=(), timeout=DEFAULT_TIMEOUT
+    )
+
+
+def test_the_timeout_is_the_situation_one_then_the_profile_one_then_the_default() -> None:
+    profiles = {"implement": timedelta(hours=2)}
+    own = {"start_ticket": SituationSpec(profile="implement", timeout=timedelta(hours=1))}
+
+    from_situation = resolve_situation("start_ticket", own, profiles, DEFAULT_TIMEOUT)
+    from_profile = resolve_situation("start_ticket", SPECS, profiles, DEFAULT_TIMEOUT)
+    from_default = resolve_situation("start_ticket", SPECS, {"implement": None}, DEFAULT_TIMEOUT)
+
+    assert from_situation.timeout == timedelta(hours=1)
+    assert from_profile.timeout == timedelta(hours=2)
+    assert from_default.timeout == DEFAULT_TIMEOUT
+
+
+def test_extra_arguments_and_maintenance_steps_are_kept_in_order() -> None:
+    specs = {
+        "resume_ticket": SituationSpec(
+            profile="implement", extra_argv=("--resume", "--fast"), prepare=("save", "clean")
+        )
+    }
+
+    resolved = resolve_situation("resume_ticket", specs, {"implement": None}, DEFAULT_TIMEOUT)
+
+    assert resolved.extra_argv == ("--resume", "--fast")
+    assert resolved.prepare == ("save", "clean")
+
+
+def test_a_situation_without_a_spec_does_not_resolve() -> None:
+    with pytest.raises(UnresolvedSituation, match="address_review"):
+        resolve_situation("address_review", {}, {"implement": None}, DEFAULT_TIMEOUT)
+
+
+def test_a_situation_naming_an_unknown_profile_does_not_resolve() -> None:
+    with pytest.raises(UnresolvedSituation, match="ghost"):
+        resolve_situation(
+            "start_ticket", {"start_ticket": SituationSpec(profile="ghost")}, {}, DEFAULT_TIMEOUT
+        )
+
+
+def test_an_unknown_situation_does_not_resolve() -> None:
+    with pytest.raises(UnresolvedSituation, match="deploy"):
+        resolve_situation("deploy", SPECS, {"implement": None}, DEFAULT_TIMEOUT)
