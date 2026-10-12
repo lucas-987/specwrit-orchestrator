@@ -23,6 +23,7 @@ dev = [
     "hypothesis",
     "ruff",
     "mypy",
+    "mutmut",
     "types-jsonschema",
 ]
 
@@ -31,6 +32,7 @@ packages = ["src/orchestrator"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["mutants"]
 src = ["src", "tests", "scripts"]
 target-version = "py312"
 
@@ -42,6 +44,7 @@ python_version = "3.12"
 strict = true
 files = ["src", "tests", "scripts"]
 mypy_path = ["src"]
+exclude = ["^mutants/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -63,3 +66,17 @@ skip_covered = true
 [tool.coverage_floors]
 "src/orchestrator/core/" = 90
 "src/orchestrator/config/" = 90
+
+# Mutation testing of the decision core and the configuration. mutmut only copies the paths it
+# mutates, so everything they import must be listed in also_copy.
+[tool.mutmut]
+source_paths = ["src/orchestrator/core", "src/orchestrator/config"]
+also_copy = [
+    "docs-example.toml",
+    "scripts",
+    "src/orchestrator/__init__.py",
+    "src/orchestrator/cli.py",
+    "src/orchestrator/__main__.py",
+]
+# mutmut injects its own import into the mutated modules, which this test forbids by design.
+pytest_add_cli_args = ["--ignore=tests/unit/test_core_imports.py"]
