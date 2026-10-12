@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
-      - run: ruff check . && mypy --strict . && pytest
+      - run: ruff check . && mypy --strict . && pytest --cov && coverage json && python scripts/check_coverage_floors.py
       - run: python -m orchestrator config check --config docs-example.toml
 
   gitleaks:

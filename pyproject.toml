@@ -19,6 +19,7 @@ orchestrator = "orchestrator.cli:main"
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pytest-cov",
     "hypothesis",
     "ruff",
     "mypy",
@@ -30,7 +31,7 @@ packages = ["src/orchestrator"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 target-version = "py312"
 
 [tool.ruff.lint]
@@ -39,7 +40,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 mypy_path = ["src"]
 
 [tool.pytest.ini_options]
@@ -48,3 +49,17 @@ addopts = "--strict-markers --import-mode=importlib"
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
 ]
+
+[tool.coverage.run]
+source = ["orchestrator"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
+
+# Floors per path prefix, checked by scripts/check_coverage_floors.py; the global floor is above.
+[tool.coverage_floors]
+"src/orchestrator/core/" = 90
+"src/orchestrator/config/" = 90

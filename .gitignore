@@ -10,4 +10,5 @@ venv/
 .ruff_cache/
 .hypothesis/
 .coverage
+coverage.json
 htmlcov/
