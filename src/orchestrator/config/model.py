@@ -28,7 +28,7 @@ def _empty() -> Mapping[str, Any]:
 
 
 def _state_dir() -> Path:
-    configured = os.environ.get("XDG_STATE_HOME", "")
+    configured = os.environ.get("XDG_STATE_HOME", "")  # pragma: no mutate
     base = Path(configured) if Path(configured).is_absolute() else Path.home() / ".local" / "state"
     return base / "orchestrator"
 

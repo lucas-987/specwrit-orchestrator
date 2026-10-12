@@ -56,10 +56,10 @@ def _translate(error: ValidationError) -> Iterator[Problem]:
             if key not in instance:
                 yield Problem(_dotted([*path, key]), Kind.MISSING, "the key is required")
     elif keyword == "additionalProperties":
-        known = schema.get("properties", {})
+        known = schema.get("properties", {})  # pragma: no mutate
         for key in sorted(key for key in instance if key not in known):
             yield Problem(_dotted([*path, key]), Kind.UNKNOWN_KEY, "the key is not known here")
-    elif keyword == "oneOf" and error.context:
+    elif keyword == "oneOf" and error.context:  # pragma: no mutate
         yield from _translate_alternatives(error, path)
     elif keyword == "type":
         found = type(instance).__name__

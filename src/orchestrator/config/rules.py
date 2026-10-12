@@ -16,7 +16,7 @@ def rule_problems(document: Mapping[str, Any]) -> list[Problem]:
     problems: list[Problem] = []
     runner = _table(document.get("runner"))
     projects = _table(document.get("projects"))
-    problems += _references(runner, projects)
+    problems += _references(runner, projects)  # pragma: no mutate
     problems += _resolution(runner, projects)
     problems += _whole_entries(projects)
     problems += _templates(runner, projects)

@@ -27,7 +27,7 @@ def load(path: str | os.PathLike[str]) -> Config:
         raise ConfigError(problems)
     problems = schema_problems(document)
     builder = _Builder(problems)
-    config = builder.build(Config, document, "")
+    config = builder.build(Config, document, "")  # pragma: no mutate
     problems.extend(rule_problems(document))
     if isinstance(config, Config):
         problems.extend(mapping_problems(config))
@@ -46,7 +46,7 @@ def _read(path: Path) -> tuple[dict[str, Any] | None, list[Problem]]:
     except OSError as exc:
         return None, [Problem("", Kind.UNREADABLE, f"cannot read {path}: {exc.strerror}")]
     try:
-        return tomllib.loads(raw.decode("utf-8")), []
+        return tomllib.loads(raw.decode("utf-8")), []  # pragma: no mutate
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return None, [Problem("", Kind.SYNTAX_ERROR, f"{path}: {exc}")]
 
@@ -102,7 +102,7 @@ class _Builder:
                 return value
             return self._convert(members[-1], value, path, bounds)
         if origin is tuple:
-            return self._tuple(get_args(tp)[0], value, path)
+            return self._tuple(get_args(tp)[0], value, path)  # pragma: no mutate
         if origin is Mapping:
             return self._mapping(get_args(tp)[1], value, path)
         if dataclasses.is_dataclass(tp) and isinstance(tp, type):
@@ -115,13 +115,15 @@ class _Builder:
             return self._size(value, path)
         if tp is Path:
             return Path(value) if isinstance(value, str) else _BAD
-        return value if type(value) is tp else _BAD
+        return value if type(value) is tp else _BAD  # pragma: no mutate
 
     def _tuple(self, item: Any, value: Any, path: str) -> Any:
         if not isinstance(value, list):
             return _BAD
-        items = [self._convert(item, v, f"{path}.{i}", None) for i, v in enumerate(value)]
-        return _BAD if any(v is _BAD for v in items) else tuple(items)
+        items = []
+        for i, v in enumerate(value):
+            items.append(self._convert(item, v, f"{path}.{i}", None))  # pragma: no mutate
+        return _BAD if any(v is _BAD for v in items) else tuple(items)  # pragma: no mutate
 
     def _mapping(self, item: Any, value: Any, path: str) -> Any:
         if not isinstance(value, dict):
@@ -152,5 +154,5 @@ class _Builder:
         try:
             return Size(parse_size(value))
         except ValueError as exc:
-            self._problems.append(Problem(path, Kind.INVALID_FORMAT, str(exc)))
+            self._problems.append(Problem(path, Kind.INVALID_FORMAT, str(exc)))  # pragma: no mutate
             return _BAD

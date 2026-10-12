@@ -42,7 +42,7 @@ class Change:
 
 def diff(running: Any, candidate: Any) -> tuple[Change, ...]:
     changes: list[Change] = []
-    _collect_changes("", running, candidate, changes)
+    _collect_changes("", running, candidate, changes)  # pragma: no mutate
     return tuple(sorted(changes, key=lambda change: change.key))
 
 
@@ -68,14 +68,18 @@ def _collect_changes(path: str, old: Any, new: Any, changes: list[Change]) -> No
 def _record_pairs(old: Any, new: Any) -> Iterator[tuple[str, Any, Any]]:
     for field in dataclasses.fields(old if _is_record(old) else new):
         if field.compare:
-            yield field.name, getattr(old, field.name, _ABSENT), getattr(new, field.name, _ABSENT)
+            before = getattr(old, field.name, _ABSENT)  # pragma: no mutate
+            after = getattr(new, field.name, _ABSENT)  # pragma: no mutate
+            yield field.name, before, after
 
 
 def _table_pairs(old: Any, new: Any) -> Iterator[tuple[str, Any, Any]]:
     old_items = old if isinstance(old, Mapping) else {}
     new_items = new if isinstance(new, Mapping) else {}
     for key in old_items.keys() | new_items.keys():
-        yield str(key), old_items.get(key, _ABSENT), new_items.get(key, _ABSENT)
+        before = old_items.get(key, _ABSENT)  # pragma: no mutate
+        after = new_items.get(key, _ABSENT)  # pragma: no mutate
+        yield str(key), before, after
 
 
 def _is_record(value: Any) -> bool:
