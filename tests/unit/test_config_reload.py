@@ -324,3 +324,56 @@ def test_no_secret_value_reaches_an_audit_record_or_a_log_record(
     traces += [repr(entry) for entry in audit.records]
     traces += [repr(vars(record)) for record in caplog.records]
     assert not [trace for trace in traces if "s3cr3t" in trace]
+
+
+def test_a_refused_reload_records_each_problem_with_its_path_kind_and_message(
+    tmp_path: Path,
+    running: RunningConfig,
+    audit: FakeAuditLog,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    path = write(tmp_path, ('interval = "3m"', 'interval = "5s"'))
+
+    running.reload(path, FakeTracker(), audit)
+
+    expected = [
+        {
+            "path": "reconcile.interval",
+            "kind": "out of range",
+            "message": "5s is outside the range 30s to 1h",
+        }
+    ]
+    [entry] = audit.records
+    assert entry.body == {"problems": expected}
+    [record] = [r for r in caplog.records if r.getMessage() == "config.refused"]
+    assert record.event == "config.refused"  # type: ignore[attr-defined]
+    assert record.problems == expected  # type: ignore[attr-defined]
+
+
+def test_the_log_records_of_an_accepted_reload_carry_their_event_name(
+    tmp_path: Path,
+    running: RunningConfig,
+    audit: FakeAuditLog,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    path = write(
+        tmp_path,
+        ('interval = "3m"', 'interval = "1m"'),
+        append=BETA + '\n[api]\nsocket = "/run/other/api.sock"\n',
+    )
+
+    running.reload(path, FakeTracker(), audit)
+
+    logged = events(caplog)
+    assert logged["config.reloaded"].event == "config.reloaded"  # type: ignore[attr-defined]
+    pending = logged["config.pending_restart"]
+    assert pending.event == "config.pending_restart"  # type: ignore[attr-defined]
+    assert pending.changes == [  # type: ignore[attr-defined]
+        {"key": "api.socket", "old": str(SOCKET), "new": "/run/other/api.sock", "mode": "restart"}
+    ]
+
+
+def test_a_new_running_configuration_starts_with_nothing_pending(running: RunningConfig) -> None:
+    assert running.pending == ()

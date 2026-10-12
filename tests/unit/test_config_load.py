@@ -6,7 +6,7 @@ from types import MappingProxyType
 
 import pytest
 
-from orchestrator.config import Config, ConfigError, Kind, load
+from orchestrator.config import Config, ConfigError, Kind, Problem, load
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
 
@@ -215,3 +215,38 @@ def test_the_loaded_configuration_records_the_keys_the_file_sets(tmp_path: Path)
     assert "runner.profiles.implement" in config.declared
     assert "tracker.states.ready_to_pick" in config.declared
     assert "projects.alpha.tracker_key" in config.declared
+
+
+def test_a_path_of_the_wrong_type_is_reported_by_the_schema_alone(tmp_path: Path) -> None:
+    path = example_with(tmp_path, 'workspace = "/var/lib/agents/workspace"', "workspace = 3")
+
+    assert ("runner.workspace", Kind.WRONG_TYPE) in problems_of(path)
+
+
+def test_a_document_the_model_cannot_be_built_from_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The schema and the model are meant to agree; this guards the day they do not.
+    monkeypatch.setattr("orchestrator.config.loader.schema_problems", lambda document: [])
+    path = write(tmp_path, '[orchestrator]\ndry_run = "yes"\n')
+
+    with pytest.raises(ConfigError) as refused:
+        load(path)
+
+    assert refused.value.problems == (
+        Problem("", Kind.INVALID_FORMAT, "the configuration could not be built"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [('"auto"', "auto"), ('["M0", "M1"]', ("M0", "M1"))],
+)
+def test_the_milestones_of_a_project_are_auto_or_a_list(
+    tmp_path: Path, written: str, expected: str | tuple[str, ...]
+) -> None:
+    path = example_with(
+        tmp_path, "[projects.alpha]\n", f"[projects.alpha]\nmilestones = {written}\n"
+    )
+
+    assert load(path).projects["alpha"].milestones == expected

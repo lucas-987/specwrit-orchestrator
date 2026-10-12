@@ -179,3 +179,31 @@ def test_diff_of_identical_configurations_is_empty(
     a = dataclasses.replace(a, projects={"alpha": alpha})
 
     assert diff(a, dataclasses.replace(a)) == ()
+
+
+@dataclasses.dataclass(frozen=True)
+class Leaf:
+    value: int
+
+
+def test_a_value_that_becomes_a_table_is_one_change_not_one_per_key() -> None:
+    assert diff({"a": 3}, {"a": {"b": 1, "c": 2}}) == (Change("a", 3, {"b": 1, "c": 2}, Mode.HOT),)
+
+
+def test_a_table_that_becomes_a_value_is_one_change_not_one_per_key() -> None:
+    assert diff({"a": {"b": 1}}, {"a": 3}) == (Change("a", {"b": 1}, 3, Mode.HOT),)
+
+
+def test_a_value_that_becomes_a_record_is_one_change_not_one_per_field() -> None:
+    assert diff({"a": 3}, {"a": Leaf(1)}) == (Change("a", 3, Leaf(1), Mode.HOT),)
+
+
+def test_a_table_appearing_lists_each_of_its_keys_with_no_old_value() -> None:
+    assert diff({}, {"a": {"b": 1, "c": 2}}) == (
+        Change("a.b", None, 1, Mode.HOT),
+        Change("a.c", None, 2, Mode.HOT),
+    )
+
+
+def test_a_table_disappearing_lists_each_of_its_keys_with_no_new_value() -> None:
+    assert diff({"a": {"b": 1}}, {}) == (Change("a.b", 1, None, Mode.HOT),)

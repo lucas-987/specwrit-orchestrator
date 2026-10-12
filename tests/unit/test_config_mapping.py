@@ -277,3 +277,39 @@ def test_a_missing_issue_type_or_link_type_is_refused(
 
     assert [(p.path, p.kind) for p in problems] == [(path, Kind.UNKNOWN_REFERENCE)]
     assert f'"{name}" does not exist in "ALPHA"' in problems[0].message
+
+
+def test_the_global_and_the_project_problems_are_both_returned(tmp_path: Path) -> None:
+    path = example_with(
+        tmp_path,
+        ('awaiting_review = ["In Review"]', 'awaiting_review = ["Done"]'),
+        append='\n[projects.alpha.tracker.transitions]\nfinish = "Complete"\n',
+    )
+
+    assert [(p.path, p.kind) for p in refused(path)] == [
+        ("projects.alpha.tracker.states", Kind.DUPLICATE),
+        ("tracker.states", Kind.DUPLICATE),
+    ]
+
+
+def test_a_project_without_its_own_tracker_table_adds_no_problem_of_its_own(
+    tmp_path: Path,
+) -> None:
+    path = example_with(tmp_path, ('awaiting_review = ["In Review"]', 'awaiting_review = ["Done"]'))
+
+    assert [(p.path, p.kind) for p in refused(path)] == [("tracker.states", Kind.DUPLICATE)]
+
+
+def test_a_project_overriding_every_table_is_checked_on_its_own(tmp_path: Path) -> None:
+    append = (
+        "\n[projects.alpha.tracker]\n"
+        'states = { finished = ["In Review"] }\n'
+        'transitions = { finish = "Complete" }\n'
+        'model = { milestone_label = "M{n}" }\n'
+    )
+
+    path = example_with(tmp_path, append=append)
+
+    assert [(p.path, p.kind) for p in refused(path)] == [
+        ("projects.alpha.tracker.states", Kind.DUPLICATE)
+    ]
