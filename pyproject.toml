@@ -67,6 +67,12 @@ skip_covered = true
 "src/orchestrator/core/" = 90
 "src/orchestrator/config/" = 90
 
+# Share of mutants killed per path prefix, checked by scripts/check_mutation_floors.py after
+# `mutmut run`.
+[tool.mutation_floors]
+"src/orchestrator/core/" = 97
+"src/orchestrator/config/" = 97
+
 # Mutation testing of the decision core and the configuration. mutmut only copies the paths it
 # mutates, so everything they import must be listed in also_copy.
 [tool.mutmut]

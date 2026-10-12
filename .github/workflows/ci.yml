@@ -29,6 +29,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: mutmut run
       - run: mutmut results | grep -E "survived|no tests" || true
+      - run: python scripts/check_mutation_floors.py
 
   gitleaks:
     runs-on: ubuntu-26.04
