@@ -42,15 +42,21 @@ class Change:
 
 def diff(running: Any, candidate: Any) -> tuple[Change, ...]:
     changes: list[Change] = []
-    _walk("", running, candidate, changes)
+    _collect_changes("", running, candidate, changes)
     return tuple(sorted(changes, key=lambda change: change.key))
 
 
-def _walk(path: str, old: Any, new: Any, changes: list[Change]) -> None:
+def _collect_changes(path: str, old: Any, new: Any, changes: list[Change]) -> None:
+    # Records and tables are compared key by key; any other value, lists included, is
+    # compared whole, so a changed list is a single change.
     for is_kind, pairs in ((_is_record, _record_pairs), (_is_table, _table_pairs)):
-        if (is_kind(old) or is_kind(new)) and _fits(old, is_kind) and _fits(new, is_kind):
+        if (
+            (is_kind(old) or is_kind(new))
+            and _same_kind_or_absent(old, is_kind)
+            and _same_kind_or_absent(new, is_kind)
+        ):
             for name, before, after in pairs(old, new):
-                _walk(_join(path, name), before, after, changes)
+                _collect_changes(_join(path, name), before, after, changes)
             return
     before = None if old is _ABSENT else old
     after = None if new is _ABSENT else new
@@ -80,7 +86,7 @@ def _is_table(value: Any) -> bool:
     return isinstance(value, Mapping)
 
 
-def _fits(value: Any, kind: Any) -> bool:
+def _same_kind_or_absent(value: Any, kind: Any) -> bool:
     return value is None or value is _ABSENT or bool(kind(value))
 
 
