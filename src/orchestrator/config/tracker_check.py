@@ -20,22 +20,21 @@ _TABLES = ("states", "transitions", "model")
 
 @dataclass(frozen=True)
 class _Scope:
-    """A project's effective tables, with the path of the table that defines each one."""
+    """A project's effective tables."""
 
     states: Mapping[str, Sequence[str]]
     transitions: Mapping[str, str]
     model: Mapping[str, str]
-    paths: Mapping[str, str]
 
 
 def mapping_problems(config: Config) -> list[Problem]:
-    problems = _internal(_scope(config, None, ""), "tracker")
+    problems = _internal(_scope(config, None), "tracker")
     for project_id, project in config.projects.items():
         if project.tracker is not None and any(
             getattr(project.tracker, table) is not None for table in _TABLES
         ):
             where = f"projects.{project_id}.tracker"
-            problems += _internal(_scope(config, project_id, where), where)
+            problems += _internal(_scope(config, project_id), where)
     return problems
 
 
@@ -43,21 +42,37 @@ def validate_against_tracker(config: Config, tracker: Tracker) -> list[Problem]:
     problems: list[Problem] = []
     for project_id, project in config.projects.items():
         if project.enabled:
-            scope = _scope(config, project_id, f"projects.{project_id}.tracker")
-            problems += _against(scope, project.tracker_key, tracker)
+            where = f"projects.{project_id}.tracker"
+            paths = _paths(config, project_id, where)
+            problems += _against(_scope(config, project_id), paths, project.tracker_key, tracker)
     return problems
 
 
-def _scope(config: Config, project_id: str | None, project_tracker: str) -> _Scope:
-    own = config.projects[project_id].tracker if project_id is not None else None
+def _own(config: Config, project_id: str | None) -> Any:
+    return config.projects[project_id].tracker if project_id is not None else None
+
+
+def _scope(config: Config, project_id: str | None) -> _Scope:
+    own = _own(config, project_id)
     tables: dict[str, Mapping[str, Any]] = {}
-    paths: dict[str, str] = {}
     for table in _TABLES:
         base = getattr(config.tracker, table)
         override = getattr(own, table, None)
         tables[table] = base if override is None else {**base, **override}
-        paths[table] = f"tracker.{table}" if override is None else f"{project_tracker}.{table}"
-    return _Scope(tables["states"], tables["transitions"], tables["model"], paths)
+    return _Scope(tables["states"], tables["transitions"], tables["model"])
+
+
+def _paths(config: Config, project_id: str, project_tracker: str) -> Mapping[str, str]:
+    """The path of the table defining each effective one: the project's, else the global one."""
+    own = _own(config, project_id)
+    return {
+        table: (
+            f"tracker.{table}"
+            if getattr(own, table, None) is None
+            else f"{project_tracker}.{table}"
+        )
+        for table in _TABLES
+    }
 
 
 def _internal(scope: _Scope, where: str) -> list[Problem]:
@@ -71,7 +86,7 @@ def _internal(scope: _Scope, where: str) -> list[Problem]:
     return []
 
 
-def _against(scope: _Scope, key: str, tracker: Tracker) -> list[Problem]:
+def _against(scope: _Scope, paths: Mapping[str, str], key: str, tracker: Tracker) -> list[Problem]:
     mapping = build_mapping(scope.states, scope.transitions, scope.model)
     problems: list[Problem] = []
 
@@ -81,11 +96,11 @@ def _against(scope: _Scope, key: str, tracker: Tracker) -> list[Problem]:
     existing = {normalise(status) for status in tracker.statuses(key)}
     for state, names in mapping.states.items():
         problems += [
-            absent(f"{scope.paths['states']}.{state.value}", name)
+            absent(f"{paths['states']}.{state.value}", name)
             for name in names
             if normalise(name) not in existing
         ]
-    problems += _finish(mapping, scope.paths["transitions"], tracker.transitions(key), absent)
+    problems += _finish(mapping, paths["transitions"], tracker.transitions(key), absent)
     for field, known in (
         ("milestone_issue_type", tracker.issue_types(key)),
         ("ticket_issue_type", tracker.issue_types(key)),
@@ -93,7 +108,7 @@ def _against(scope: _Scope, key: str, tracker: Tracker) -> list[Problem]:
     ):
         wanted = getattr(mapping, field)
         if normalise(wanted) not in {normalise(name) for name in known}:
-            problems.append(absent(f"{scope.paths['model']}.{field}", wanted))
+            problems.append(absent(f"{paths['model']}.{field}", wanted))
     return problems
 
 

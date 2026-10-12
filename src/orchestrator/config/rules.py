@@ -102,8 +102,7 @@ def _unknown(what: str, name: str, path: str) -> Problem:
 
 
 def _templates(runner: Mapping[str, Any], projects: Mapping[str, Any]) -> list[Problem]:
-    texts: list[tuple[str, str]] = []
-    texts += _runner_templates("runner", runner)
+    texts = _runner_templates("runner", runner)
     sidecar = _table(runner.get("sidecar"))
     texts += _strings("runner.container_name", runner.get("container_name"))
     texts += _strings("runner.sidecar.name", sidecar.get("name"))

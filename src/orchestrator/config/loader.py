@@ -18,6 +18,8 @@ from orchestrator.config.units import Size, parse_duration, parse_size
 
 _BAD: Any = object()
 
+type Bounds = tuple[str, str]
+
 
 def load(path: str | os.PathLike[str]) -> Config:
     document, problems = _read(Path(path))
@@ -86,48 +88,49 @@ class _Builder:
                 continue
             where = f"{path}.{field.name}" if path else field.name
             self.declared.add(where)
-            value = self._convert(hints[field.name], data[field.name], where, field)
+            bounds = field.metadata.get(RANGE)
+            value = self._convert(hints[field.name], data[field.name], where, bounds)
             failed |= value is _BAD
             kwargs[field.name] = value
         return _BAD if failed else cls(**kwargs)
 
-    def _convert(self, tp: Any, value: Any, path: str, field: dataclasses.Field[Any]) -> Any:
+    def _convert(self, tp: Any, value: Any, path: str, bounds: Bounds | None) -> Any:
         origin = get_origin(tp)
         if origin is types.UnionType:
             members = [arg for arg in get_args(tp) if arg is not type(None)]
             if len(members) > 1 and isinstance(value, str):
                 return value
-            return self._convert(members[-1], value, path, field)
+            return self._convert(members[-1], value, path, bounds)
         if origin is tuple:
-            return self._tuple(get_args(tp)[0], value, path, field)
+            return self._tuple(get_args(tp)[0], value, path)
         if origin is Mapping:
-            return self._mapping(get_args(tp)[1], value, path, field)
+            return self._mapping(get_args(tp)[1], value, path)
         if dataclasses.is_dataclass(tp) and isinstance(tp, type):
             if tp is Situation and isinstance(value, str):
                 value = {"profile": value}
             return self.build(tp, value, path) if isinstance(value, dict) else _BAD
         if tp is timedelta:
-            return self._duration(value, path, field)
+            return self._duration(value, path, bounds)
         if tp is Size:
             return self._size(value, path)
         if tp is Path:
             return Path(value) if isinstance(value, str) else _BAD
         return value if type(value) is tp else _BAD
 
-    def _tuple(self, item: Any, value: Any, path: str, field: dataclasses.Field[Any]) -> Any:
+    def _tuple(self, item: Any, value: Any, path: str) -> Any:
         if not isinstance(value, list):
             return _BAD
-        items = [self._convert(item, v, f"{path}.{i}", field) for i, v in enumerate(value)]
+        items = [self._convert(item, v, f"{path}.{i}", None) for i, v in enumerate(value)]
         return _BAD if any(v is _BAD for v in items) else tuple(items)
 
-    def _mapping(self, item: Any, value: Any, path: str, field: dataclasses.Field[Any]) -> Any:
+    def _mapping(self, item: Any, value: Any, path: str) -> Any:
         if not isinstance(value, dict):
             return _BAD
         self.declared.update(f"{path}.{key}" for key in value)
-        items = {k: self._convert(item, v, f"{path}.{k}", field) for k, v in value.items()}
+        items = {k: self._convert(item, v, f"{path}.{k}", None) for k, v in value.items()}
         return _BAD if any(v is _BAD for v in items.values()) else types.MappingProxyType(items)
 
-    def _duration(self, value: Any, path: str, field: dataclasses.Field[Any]) -> Any:
+    def _duration(self, value: Any, path: str, bounds: Bounds | None) -> Any:
         if not isinstance(value, str):
             return _BAD
         try:
@@ -135,7 +138,6 @@ class _Builder:
         except ValueError as exc:
             self._problems.append(Problem(path, Kind.INVALID_FORMAT, str(exc)))
             return _BAD
-        bounds = field.metadata.get(RANGE)
         if bounds is not None:
             low, high = bounds
             if not parse_duration(low) <= parsed <= parse_duration(high):

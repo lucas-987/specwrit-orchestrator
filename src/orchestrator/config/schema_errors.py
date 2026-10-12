@@ -59,7 +59,7 @@ def _translate(error: ValidationError) -> Iterator[Problem]:
         known = schema.get("properties", {})
         for key in sorted(key for key in instance if key not in known):
             yield Problem(_dotted([*path, key]), Kind.UNKNOWN_KEY, "the key is not known here")
-    elif keyword in ("oneOf", "anyOf") and error.context:
+    elif keyword == "oneOf" and error.context:
         yield from _translate_alternatives(error, path)
     elif keyword == "type":
         found = type(instance).__name__
