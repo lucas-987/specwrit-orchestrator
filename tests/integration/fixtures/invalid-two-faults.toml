@@ -1,0 +1,30 @@
+unknown_top_level_key = 1
+
+[reconcile]
+interval = "10s"
+
+[codehost]
+owner = "example-org"
+token_env = "GITHUB_READ_TOKEN"
+
+[runner]
+workspace = "/var/lib/agents/workspace"
+network = "agents"
+
+[runner.profiles.implement]
+image = "agent-runner"
+argv = ["/implement-ticket", "{ticket}"]
+
+[runner.situations]
+start_ticket = "implement"
+resume_ticket = "implement"
+address_review = "implement"
+publish_milestone = "implement"
+
+[tracker]
+site = "https://example.atlassian.net"
+email_env = "JIRA_EMAIL"
+token_env = "JIRA_TOKEN"
+states = { not_ready = ["Backlog"], ready_to_pick = ["Ready"], being_worked = ["In Progress"], needs_human = ["Blocked"], awaiting_review = ["In Review"], changes_to_address = ["Changes Requested"], finished = ["Done"] }
+transitions = { finish = "Complete" }
+model = { milestone_issue_type = "Epic", ticket_issue_type = "Task", dependency_link = "Blocks", milestone_label = "M{n}" }
