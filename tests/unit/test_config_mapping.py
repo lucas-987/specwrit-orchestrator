@@ -26,11 +26,19 @@ STATUSES = (
     "Done",
 )
 
+BOARD = (
+    Transition("Start", "Ready", "In Progress"),
+    Transition("Resume", "Changes Requested", "In Progress"),
+    Transition("Submit for review", "In Progress", "In Review"),
+    Transition("Block", "In Progress", "Blocked"),
+    Transition("Complete", "In Review", "Done"),
+)
+
 
 @dataclass
 class FakeProject:
     statuses: Sequence[str] = STATUSES
-    transitions: Sequence[Transition] = (Transition("Complete", "In Review", "Done"),)
+    transitions: Sequence[Transition] = BOARD
     issue_types: Sequence[str] = ("Epic", "Task")
     link_types: Sequence[str] = ("Blocks",)
 
@@ -96,7 +104,8 @@ def test_a_mapped_status_missing_from_the_tracker_refuses_the_configuration(
     problems = validate_against_tracker(config, FakeTracker())
 
     assert [(p.path, p.kind) for p in problems] == [
-        ("tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE)
+        ("tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE),
+        ("tracker.transitions.start", Kind.MISDIRECTED),
     ]
     assert '"Ready to start" does not exist in "ALPHA"' in problems[0].message
 
@@ -229,7 +238,14 @@ def test_a_project_table_that_breaks_the_merged_mapping_is_refused_with_the_proj
 def test_a_project_overriding_one_state_keeps_the_other_global_states(tmp_path: Path) -> None:
     append = '\n[projects.alpha.tracker.states]\nready_to_pick = ["To Do"]\n'
     config = load_example(tmp_path, append=append)
-    tracker = FakeTracker({"ALPHA": FakeProject(statuses=(*STATUSES, "To Do"))})
+    tracker = FakeTracker(
+        {
+            "ALPHA": FakeProject(
+                statuses=(*STATUSES, "To Do"),
+                transitions=(*BOARD[1:], Transition("Start", "To Do", "In Progress")),
+            )
+        }
+    )
 
     assert validate_against_tracker(config, tracker) == []
 
@@ -241,7 +257,8 @@ def test_a_project_value_is_checked_against_its_own_tracker_project(tmp_path: Pa
     problems = validate_against_tracker(config, FakeTracker())
 
     assert [(p.path, p.kind) for p in problems] == [
-        ("projects.alpha.tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE)
+        ("projects.alpha.tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE),
+        ("tracker.transitions.start", Kind.MISDIRECTED),
     ]
     assert '"To Do" does not exist in "ALPHA"' in problems[0].message
 
@@ -284,7 +301,7 @@ def test_a_disabled_project_is_not_validated(tmp_path: Path) -> None:
 
 
 def test_a_finish_transition_missing_from_the_tracker_is_refused(tmp_path: Path) -> None:
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=())})
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=BOARD[:4])})
 
     problems = validate_against_tracker(load_example(tmp_path), tracker)
 
@@ -303,20 +320,23 @@ def test_a_finish_transition_missing_from_the_tracker_is_refused(tmp_path: Path)
     ],
 )
 def test_a_misdirected_finish_transition_is_refused(tmp_path: Path, transition: Transition) -> None:
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=(transition,))})
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=(*BOARD[:4], transition))})
 
     problems = validate_against_tracker(load_example(tmp_path), tracker)
 
     assert [(p.path, p.kind) for p in problems] == [
         ("tracker.transitions.finish", Kind.MISDIRECTED)
     ]
-    assert "awaiting_review" in problems[0].message
-    assert "finished" in problems[0].message
+    assert problems[0].message == '"Complete" does not lead from awaiting review to finished'
 
 
 def test_the_finish_transition_is_found_ignoring_case_and_spaces(tmp_path: Path) -> None:
     tracker = FakeTracker(
-        {"ALPHA": FakeProject(transitions=(Transition(" complete ", "in review", "DONE"),))}
+        {
+            "ALPHA": FakeProject(
+                transitions=(*BOARD[:4], Transition(" complete ", "in review", "DONE"))
+            )
+        }
     )
 
     assert validate_against_tracker(load_example(tmp_path), tracker) == []
@@ -327,6 +347,7 @@ def test_one_qualifying_finish_transition_is_enough(tmp_path: Path) -> None:
         {
             "ALPHA": FakeProject(
                 transitions=(
+                    *BOARD[:4],
                     Transition("Complete", "In Progress", "Done"),
                     Transition("Complete", "In Review", "Done"),
                 )
@@ -386,4 +407,200 @@ def test_a_project_overriding_every_table_is_checked_on_its_own(tmp_path: Path) 
 
     assert [(p.path, p.kind) for p in refused(path)] == [
         ("projects.alpha.tracker.states", Kind.DUPLICATE)
+    ]
+
+
+SCENARIO_STATUSES = ("Ready", "In Progress", "Blocked", "In Review", "Changes Requested", "Done")
+
+
+def transition_problems(config: Config, tracker: FakeTracker) -> list[Problem]:
+    return [p for p in validate_against_tracker(config, tracker) if ".transitions." in p.path]
+
+
+@pytest.mark.scenario("M0-S16")
+@pytest.mark.parametrize(
+    ("transition", "name", "kind", "message"),
+    [
+        ("start", "Begin", Kind.UNKNOWN_REFERENCE, '"Begin" does not exist in "ALPHA"'),
+        (
+            "submit",
+            "Complete",
+            Kind.MISDIRECTED,
+            '"Complete" does not lead from being worked to awaiting review',
+        ),
+        (
+            "block",
+            "Submit for review",
+            Kind.MISDIRECTED,
+            '"Submit for review" does not lead from being worked to needs human',
+        ),
+        (
+            "resume",
+            "Start",
+            Kind.MISDIRECTED,
+            '"Start" does not lead from changes to address to being worked',
+        ),
+    ],
+    ids=["start-absent", "submit-complete", "block-submit", "resume-start"],
+)
+def test_a_configured_transition_must_exist_on_the_board_and_lead_where_it_should(
+    tmp_path: Path, transition: str, name: str, kind: Kind, message: str
+) -> None:
+    """A configured transition must exist on the board and lead where it should."""
+    default = {
+        "start": "Start",
+        "resume": "Resume",
+        "submit": "Submit for review",
+        "block": "Block",
+    }
+    config = load_example(
+        tmp_path, (f'{transition} = "{default[transition]}"', f'{transition} = "{name}"')
+    )
+    tracker = FakeTracker({"ALPHA": FakeProject(statuses=SCENARIO_STATUSES)})
+
+    assert transition_problems(config, tracker) == [
+        Problem(f"tracker.transitions.{transition}", kind, message)
+    ]
+
+
+MOVES = {
+    "start": ("start", "Ready", "In Progress", "Start", "ready to pick", "being worked"),
+    "resume": (
+        "resume",
+        "Changes Requested",
+        "In Progress",
+        "Resume",
+        "changes to address",
+        "being worked",
+    ),
+    "submit": (
+        "submit",
+        "In Progress",
+        "In Review",
+        "Submit for review",
+        "being worked",
+        "awaiting review",
+    ),
+    "block": ("block", "In Progress", "Blocked", "Block", "being worked", "needs human"),
+    "finish": ("finish", "In Review", "Done", "Complete", "awaiting review", "finished"),
+}
+
+
+def board_without(name: str, *replacement: Transition) -> tuple[Transition, ...]:
+    return (*(t for t in BOARD if t.name != name), *replacement)
+
+
+def test_the_documented_boards_five_transitions_give_no_problem(tmp_path: Path) -> None:
+    assert transition_problems(load_example(tmp_path), FakeTracker()) == []
+
+
+@pytest.mark.parametrize("transition", list(MOVES), ids=str)
+def test_a_transition_absent_from_the_board_is_unknown(tmp_path: Path, transition: str) -> None:
+    _, _, _, name, _, _ = MOVES[transition]
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board_without(name))})
+
+    assert transition_problems(load_example(tmp_path), tracker) == [
+        Problem(
+            f"tracker.transitions.{transition}",
+            Kind.UNKNOWN_REFERENCE,
+            f'"{name}" does not exist in "ALPHA"',
+        )
+    ]
+
+
+@pytest.mark.parametrize("fault", ["source", "target"], ids=str)
+@pytest.mark.parametrize("transition", list(MOVES), ids=str)
+def test_a_transition_with_the_wrong_source_or_target_is_misdirected(
+    tmp_path: Path, transition: str, fault: str
+) -> None:
+    _, source, target, name, source_words, target_words = MOVES[transition]
+    wrong = Transition(
+        name,
+        "Backlog" if fault == "source" else source,
+        "Backlog" if fault == "target" else target,
+    )
+    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board_without(name, wrong))})
+
+    assert transition_problems(load_example(tmp_path), tracker) == [
+        Problem(
+            f"tracker.transitions.{transition}",
+            Kind.MISDIRECTED,
+            f'"{name}" does not lead from {source_words} to {target_words}',
+        )
+    ]
+
+
+def test_every_transition_is_matched_ignoring_case_and_spaces(tmp_path: Path) -> None:
+    config = load_example(
+        tmp_path,
+        ('start = "Start"', 'start = " start "'),
+        ('submit = "Submit for review"', 'submit = " SUBMIT for review "'),
+    )
+    board = (
+        Transition("START", "ready", " In Progress "),
+        Transition("Resume", "changes requested", "in progress"),
+        Transition("submit FOR review", "IN PROGRESS", "in review"),
+        Transition("Block", "In Progress", "Blocked"),
+        Transition("Complete", "In Review", "Done"),
+    )
+
+    assert transition_problems(config, FakeTracker({"ALPHA": FakeProject(transitions=board)})) == []
+
+
+def test_one_qualifying_transition_among_several_of_the_same_name_is_enough(
+    tmp_path: Path,
+) -> None:
+    board = (
+        Transition("Start", "Backlog", "Done"),
+        *BOARD,
+        Transition("Start", "Blocked", "Done"),
+    )
+
+    assert (
+        transition_problems(
+            load_example(tmp_path), FakeTracker({"ALPHA": FakeProject(transitions=board)})
+        )
+        == []
+    )
+
+
+def test_a_project_overriding_a_transition_is_reported_at_its_own_path(tmp_path: Path) -> None:
+    config = load_example(
+        tmp_path, append='\n[projects.alpha.tracker.transitions]\nstart = "Begin"\n'
+    )
+
+    assert transition_problems(config, FakeTracker()) == [
+        Problem(
+            "projects.alpha.tracker.transitions.start",
+            Kind.UNKNOWN_REFERENCE,
+            '"Begin" does not exist in "ALPHA"',
+        )
+    ]
+
+
+def test_every_faulty_transition_is_reported_not_only_the_first(tmp_path: Path) -> None:
+    config = load_example(
+        tmp_path, ('start = "Start"', 'start = "Begin"'), ('block = "Block"', 'block = "Start"')
+    )
+
+    assert [(p.path, p.kind) for p in transition_problems(config, FakeTracker())] == [
+        ("tracker.transitions.start", Kind.UNKNOWN_REFERENCE),
+        ("tracker.transitions.block", Kind.MISDIRECTED),
+    ]
+
+
+def test_the_same_fault_in_two_projects_is_reported_for_each(tmp_path: Path) -> None:
+    config = load_example(
+        tmp_path,
+        ('start = "Start"', 'start = "Begin"'),
+        append=BETA,
+    )
+
+    problems = transition_problems(
+        config, FakeTracker({"ALPHA": FakeProject(), "BETA": FakeProject()})
+    )
+
+    assert [(p.path, p.message) for p in problems] == [
+        ("tracker.transitions.start", '"Begin" does not exist in "ALPHA"'),
+        ("tracker.transitions.start", '"Begin" does not exist in "BETA"'),
     ]

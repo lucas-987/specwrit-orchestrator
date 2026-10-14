@@ -8,6 +8,7 @@ from orchestrator.config.errors import Kind, Problem
 from orchestrator.config.model import Config
 from orchestrator.core.tracker import Tracker, Transition
 from orchestrator.core.workflow import (
+    MOVES,
     InvalidMapping,
     TrackerMapping,
     WorkflowState,
@@ -100,7 +101,7 @@ def _against(scope: _Scope, paths: Mapping[str, str], key: str, tracker: Tracker
             for name in names
             if normalise(name) not in existing
         ]
-    problems += _finish(mapping, paths["transitions"], tracker.transitions(key), absent)
+    problems += _transitions(mapping, paths["transitions"], tracker.transitions(key), absent)
     for field, known in (
         ("milestone_issue_type", tracker.issue_types(key)),
         ("ticket_issue_type", tracker.issue_types(key)),
@@ -112,29 +113,37 @@ def _against(scope: _Scope, paths: Mapping[str, str], key: str, tracker: Tracker
     return problems
 
 
-def _finish(
+def _transitions(
     mapping: TrackerMapping,
     path: str,
     transitions: Iterable[Transition],
     absent: Any,
 ) -> list[Problem]:
-    path = f"{path}.finish"
-    named = [t for t in transitions if normalise(t.name) == normalise(mapping.finish)]
-    if not named:
-        return [absent(path, mapping.finish)]
-    from_review = _names(mapping, WorkflowState.AWAITING_REVIEW)
-    to_finished = _names(mapping, WorkflowState.FINISHED)
-    if any(
-        normalise(t.source) in from_review and normalise(t.target) in to_finished for t in named
-    ):
-        return []
-    return [
-        Problem(
-            path,
-            Kind.MISDIRECTED,
-            f'"{mapping.finish}" must lead from an awaiting_review status to a finished status',
-        )
-    ]
+    board = list(transitions)
+    problems: list[Problem] = []
+    for move in MOVES:
+        name = getattr(mapping, move.name)
+        named = [t for t in board if normalise(t.name) == normalise(name)]
+        if not named:
+            problems.append(absent(f"{path}.{move.name}", name))
+            continue
+        sources = _names(mapping, move.source)
+        targets = _names(mapping, move.target)
+        if not any(
+            normalise(t.source) in sources and normalise(t.target) in targets for t in named
+        ):
+            problems.append(
+                Problem(
+                    f"{path}.{move.name}",
+                    Kind.MISDIRECTED,
+                    f'"{name}" does not lead from {_words(move.source)} to {_words(move.target)}',
+                )
+            )
+    return problems
+
+
+def _words(state: WorkflowState) -> str:
+    return state.value.replace("_", " ")
 
 
 def _names(mapping: TrackerMapping, state: WorkflowState) -> Collection[str]:

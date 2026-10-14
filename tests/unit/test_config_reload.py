@@ -27,11 +27,19 @@ STATUSES = (
 )
 SOCKET = Path("/run/orchestrator/api.sock")
 
+BOARD = (
+    Transition("Start", "Ready", "In Progress"),
+    Transition("Resume", "Changes Requested", "In Progress"),
+    Transition("Submit for review", "In Progress", "In Review"),
+    Transition("Block", "In Progress", "Blocked"),
+    Transition("Complete", "In Review", "Done"),
+)
+
 
 @dataclass
 class FakeProject:
     statuses: Sequence[str] = STATUSES
-    transitions: Sequence[Transition] = (Transition("Complete", "In Review", "Done"),)
+    transitions: Sequence[Transition] = BOARD
     issue_types: Sequence[str] = ("Epic", "Task")
     link_types: Sequence[str] = ("Blocks",)
 
@@ -178,6 +186,23 @@ def test_a_reload_is_checked_against_the_tracker_too(
     assert running.config is before
     assert running.config.tracker.states["finished"] == ("Done",)
     assert [entry.result for entry in audit.records] == ["refused"]
+
+
+def test_a_reload_naming_a_transition_the_board_lacks_is_refused(
+    tmp_path: Path, running: RunningConfig, audit: FakeAuditLog
+) -> None:
+    before = running.config
+    path = write(tmp_path, ('start = "Start"', 'start = "Begin"'))
+
+    outcome = running.reload(path, FakeTracker(), audit)
+
+    assert isinstance(outcome, Refused)
+    assert [(p.path, p.message) for p in outcome.problems if "transitions" in p.path] == [
+        ("tracker.transitions.start", '"Begin" does not exist in "ALPHA"'),
+        ("tracker.transitions.start", '"Begin" does not exist in "BETA"'),
+    ]
+    assert running.config is before
+    assert running.config.tracker.transitions["start"] == "Start"
 
 
 def test_an_unreadable_file_is_refused_and_audited(
