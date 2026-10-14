@@ -74,6 +74,13 @@ def test_a_project_situation_may_name_a_profile_of_the_project(
     from_mapping(minimal_config)
 
 
+def test_a_project_situation_may_name_a_global_profile(minimal_config: dict[str, Any]) -> None:
+    minimal_config["runner"]["profiles"] = {"implement": {"image": "x"}}
+    minimal_config["projects"]["alpha"]["runner"]["situations"]["start_ticket"] = "implement"
+
+    from_mapping(minimal_config)
+
+
 def test_a_project_situation_naming_an_unknown_profile_is_refused(
     minimal_config: dict[str, Any], problems_of: ProblemsOf
 ) -> None:
@@ -211,6 +218,19 @@ def test_an_unknown_placeholder_is_refused_in_every_template(
     minimal_config["runner"] |= runner
 
     assert problems_of(minimal_config) == [(path, Kind.UNKNOWN_PLACEHOLDER)]
+
+
+def test_an_unknown_placeholder_is_still_named_when_a_later_profile_has_a_command(
+    minimal_config: dict[str, Any], problems_of: ProblemsOf
+) -> None:
+    minimal_config["runner"]["profiles"] = {
+        "first": {"image": "x", "workdir": "{bogus}"},
+        "second": {"image": "x", "argv": ["/run"]},
+    }
+
+    assert problems_of(minimal_config) == [
+        ("runner.profiles.first.workdir", Kind.UNKNOWN_PLACEHOLDER)
+    ]
 
 
 def test_an_unknown_placeholder_is_refused_in_the_container_and_sidecar_names(
