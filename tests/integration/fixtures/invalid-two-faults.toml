@@ -26,5 +26,5 @@ site = "https://example.atlassian.net"
 email_env = "JIRA_EMAIL"
 token_env = "JIRA_TOKEN"
 states = { not_ready = ["Backlog"], ready_to_pick = ["Ready"], being_worked = ["In Progress"], needs_human = ["Blocked"], awaiting_review = ["In Review"], changes_to_address = ["Changes Requested"], finished = ["Done"] }
-transitions = { finish = "Complete" }
+transitions = { start = "Start", resume = "Resume", submit = "Submit for review", block = "Block", finish = "Complete" }
 model = { milestone_issue_type = "Epic", ticket_issue_type = "Task", dependency_link = "Blocks", milestone_label = "M{n}" }

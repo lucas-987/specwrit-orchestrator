@@ -21,6 +21,50 @@ class WorkflowState(StrEnum):
     UNKNOWN = "unknown"
 
 
+@dataclass(frozen=True)
+class Move:
+    """A transition the orchestrator makes, with the workflow states it leads from and to."""
+
+    name: str
+    source: WorkflowState
+    target: WorkflowState
+    reason: str
+
+
+MOVES = (
+    Move(
+        "start",
+        WorkflowState.READY_TO_PICK,
+        WorkflowState.BEING_WORKED,
+        "the transition that starts a ticket",
+    ),
+    Move(
+        "resume",
+        WorkflowState.CHANGES_TO_ADDRESS,
+        WorkflowState.BEING_WORKED,
+        "the transition that resumes a ticket",
+    ),
+    Move(
+        "submit",
+        WorkflowState.BEING_WORKED,
+        WorkflowState.AWAITING_REVIEW,
+        "the transition that submits a ticket for review",
+    ),
+    Move(
+        "block",
+        WorkflowState.BEING_WORKED,
+        WorkflowState.NEEDS_HUMAN,
+        "the transition that blocks a ticket",
+    ),
+    Move(
+        FINISH,
+        WorkflowState.AWAITING_REVIEW,
+        WorkflowState.FINISHED,
+        "the transition that finishes a ticket",
+    ),
+)
+
+
 MAPPED_STATES = tuple(state for state in WorkflowState if state is not WorkflowState.UNKNOWN)
 
 
@@ -46,6 +90,10 @@ class InvalidMapping(Exception):
 @dataclass(frozen=True)
 class TrackerMapping:
     states: Mapping[WorkflowState, tuple[str, ...]]
+    start: str
+    resume: str
+    submit: str
+    block: str
     finish: str
     milestone_issue_type: str
     ticket_issue_type: str
@@ -70,6 +118,10 @@ def build_mapping(
         raise InvalidMapping(faults)
     return TrackerMapping(
         states=MappingProxyType({state: tuple(states[state.value]) for state in MAPPED_STATES}),
+        start=transitions["start"],
+        resume=transitions["resume"],
+        submit=transitions["submit"],
+        block=transitions["block"],
         finish=transitions[FINISH],
         milestone_issue_type=model["milestone_issue_type"],
         ticket_issue_type=model["ticket_issue_type"],
@@ -89,10 +141,11 @@ def _faults(
         if state.value not in states
     ]
     faults += _repeated(states)
-    if FINISH not in transitions:
-        faults.append(
-            Fault(f"transitions.{FINISH}", "missing", "the transition that finishes a ticket")
-        )
+    faults += [
+        Fault(f"transitions.{move.name}", "missing", move.reason)
+        for move in MOVES
+        if move.name not in transitions
+    ]
     faults += [
         Fault(f"model.{key}", "missing", "required by the mapping")
         for key in MODEL_KEYS

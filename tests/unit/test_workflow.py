@@ -1,6 +1,7 @@
 import pytest
 
 from orchestrator.core.workflow import (
+    MOVES,
     Fault,
     InvalidMapping,
     TrackerMapping,
@@ -17,7 +18,20 @@ STATES = {
     "changes_to_address": ["Changes Requested"],
     "finished": ["Done"],
 }
-TRANSITIONS = {"finish": "Complete"}
+TRANSITIONS = {
+    "start": "Start",
+    "resume": "Resume",
+    "submit": "Submit for review",
+    "block": "Block",
+    "finish": "Complete",
+}
+REASONS = {
+    "start": "the transition that starts a ticket",
+    "resume": "the transition that resumes a ticket",
+    "submit": "the transition that submits a ticket for review",
+    "block": "the transition that blocks a ticket",
+    "finish": "the transition that finishes a ticket",
+}
 MODEL = {
     "milestone_issue_type": "Epic",
     "ticket_issue_type": "Task",
@@ -103,8 +117,11 @@ def test_a_status_repeated_inside_one_state_is_not_a_duplicate() -> None:
     assert mapping(finished=["Done", "done"]).translate("DONE") is WorkflowState.FINISHED
 
 
-def test_a_missing_finish_transition_is_refused() -> None:
-    assert [path for path, _ in faults(transitions={})] == ["transitions.finish"]
+@pytest.mark.parametrize("name", list(TRANSITIONS), ids=str)
+def test_a_missing_transition_is_refused(name: str) -> None:
+    transitions = {key: value for key, value in TRANSITIONS.items() if key != name}
+
+    assert [path for path, _ in faults(transitions=transitions)] == [f"transitions.{name}"]
 
 
 @pytest.mark.parametrize(
@@ -119,12 +136,16 @@ def test_a_missing_model_entry_is_refused(key: str) -> None:
 def test_every_problem_is_reported_together() -> None:
     found = faults(states={}, transitions={}, model={})
 
-    assert len(found) == 7 + 1 + 4
+    assert len(found) == 7 + 5 + 4
 
 
 def test_the_mapping_carries_what_it_was_built_from() -> None:
     built = mapping()
 
+    assert built.start == "Start"
+    assert built.resume == "Resume"
+    assert built.submit == "Submit for review"
+    assert built.block == "Block"
     assert built.finish == "Complete"
     assert built.milestone_issue_type == "Epic"
     assert built.ticket_issue_type == "Task"
@@ -144,12 +165,22 @@ def test_a_missing_state_is_a_missing_fault_with_its_reason() -> None:
     )
 
 
-def test_a_missing_finish_transition_is_a_missing_fault_with_its_reason() -> None:
+@pytest.mark.parametrize("name", list(TRANSITIONS), ids=str)
+def test_a_missing_transition_is_a_missing_fault_with_its_reason(name: str) -> None:
+    transitions = {key: value for key, value in TRANSITIONS.items() if key != name}
+
+    with pytest.raises(InvalidMapping) as caught:
+        build_mapping(STATES, transitions, MODEL)
+
+    assert caught.value.faults == (Fault(f"transitions.{name}", "missing", REASONS[name]),)
+
+
+def test_every_missing_transition_is_reported_in_the_order_of_the_moves() -> None:
     with pytest.raises(InvalidMapping) as caught:
         build_mapping(STATES, {}, MODEL)
 
-    assert caught.value.faults == (
-        Fault("transitions.finish", "missing", "the transition that finishes a ticket"),
+    assert caught.value.faults == tuple(
+        Fault(f"transitions.{name}", "missing", reason) for name, reason in REASONS.items()
     )
 
 
@@ -190,9 +221,23 @@ def test_the_exception_text_lists_every_fault_with_its_path() -> None:
         build_mapping(STATES, {}, {})
 
     assert str(caught.value) == (
+        "transitions.start: the transition that starts a ticket; "
+        "transitions.resume: the transition that resumes a ticket; "
+        "transitions.submit: the transition that submits a ticket for review; "
+        "transitions.block: the transition that blocks a ticket; "
         "transitions.finish: the transition that finishes a ticket; "
         "model.milestone_issue_type: required by the mapping; "
         "model.ticket_issue_type: required by the mapping; "
         "model.dependency_link: required by the mapping; "
         "model.milestone_label: required by the mapping"
     )
+
+
+def test_the_moves_are_the_five_transitions_with_their_source_and_target_states() -> None:
+    assert [(move.name, move.source.value, move.target.value) for move in MOVES] == [
+        ("start", "ready_to_pick", "being_worked"),
+        ("resume", "changes_to_address", "being_worked"),
+        ("submit", "being_worked", "awaiting_review"),
+        ("block", "being_worked", "needs_human"),
+        ("finish", "awaiting_review", "finished"),
+    ]

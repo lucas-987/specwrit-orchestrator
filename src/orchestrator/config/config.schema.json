@@ -367,10 +367,30 @@
         "transitions": {
           "type": "object",
           "properties": {
+            "start": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transition moving a ticket from ready_to_pick to being_worked."
+            },
+            "resume": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transition moving a ticket from changes_to_address to being_worked."
+            },
+            "submit": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transition moving a ticket from being_worked to awaiting_review."
+            },
+            "block": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transition moving a ticket from being_worked to needs_human."
+            },
             "finish": {
               "type": "string",
               "minLength": 1,
-              "description": "Transition leading a ticket to finished."
+              "description": "Transition moving a ticket from awaiting_review to finished."
             }
           },
           "additionalProperties": false,
@@ -693,10 +713,30 @@
               "transitions": {
                 "type": "object",
                 "properties": {
+                  "start": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Transition moving a ticket from ready_to_pick to being_worked."
+                  },
+                  "resume": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Transition moving a ticket from changes_to_address to being_worked."
+                  },
+                  "submit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Transition moving a ticket from being_worked to awaiting_review."
+                  },
+                  "block": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Transition moving a ticket from being_worked to needs_human."
+                  },
                   "finish": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Transition leading a ticket to finished."
+                    "description": "Transition moving a ticket from awaiting_review to finished."
                   }
                 },
                 "additionalProperties": false,

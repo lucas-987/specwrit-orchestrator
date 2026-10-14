@@ -31,6 +31,10 @@ changes_to_address = ["Changes Requested"]
 finished = ["Done"]
 
 [tracker.transitions]
+start = "Start"
+resume = "Resume"
+submit = "Submit for review"
+block = "Block"
 finish = "Complete"
 
 [tracker.model]

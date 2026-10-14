@@ -199,6 +199,61 @@ def test_the_schema_refuses_the_faulty_file_at_the_faulty_key(change: Any, path:
     assert path in faulty_paths(mutated(change))
 
 
+NEW_TRANSITIONS = ["start", "resume", "submit", "block"]
+
+
+def _global_transitions(config: dict[str, Any]) -> dict[str, str]:
+    table: dict[str, str] = config["tracker"]["transitions"]
+    return table
+
+
+def _project_transitions(config: dict[str, Any]) -> dict[str, str]:
+    tracker = config["projects"]["alpha"].setdefault("tracker", {})
+    table: dict[str, str] = tracker.setdefault("transitions", {})
+    return table
+
+
+@pytest.mark.parametrize(
+    "table", [_global_transitions, _project_transitions], ids=["global", "project"]
+)
+@pytest.mark.parametrize("name", NEW_TRANSITIONS, ids=str)
+def test_each_session_transition_is_accepted(table: Any, name: str) -> None:
+    def change(config: dict[str, Any]) -> None:
+        table(config)[name] = "Some move"
+
+    assert faulty_paths(mutated(change)) == set()
+
+
+@pytest.mark.parametrize(
+    ("table", "prefix"),
+    [
+        (_global_transitions, "tracker.transitions"),
+        (_project_transitions, "projects.alpha.tracker.transitions"),
+    ],
+    ids=["global", "project"],
+)
+def test_an_empty_transition_name_is_refused(table: Any, prefix: str) -> None:
+    def change(config: dict[str, Any]) -> None:
+        table(config)["start"] = ""
+
+    assert faulty_paths(mutated(change)) == {f"{prefix}.start"}
+
+
+@pytest.mark.parametrize(
+    ("table", "prefix"),
+    [
+        (_global_transitions, "tracker.transitions"),
+        (_project_transitions, "projects.alpha.tracker.transitions"),
+    ],
+    ids=["global", "project"],
+)
+def test_an_unknown_transition_key_is_refused_with_its_path(table: Any, prefix: str) -> None:
+    def change(config: dict[str, Any]) -> None:
+        table(config)["close"] = "Close"
+
+    assert faulty_paths(mutated(change)) == {f"{prefix}.close"}
+
+
 def test_a_project_may_override_a_project_scoped_key_and_a_profile() -> None:
     def change(config: dict[str, Any]) -> None:
         config["projects"]["alpha"].update(

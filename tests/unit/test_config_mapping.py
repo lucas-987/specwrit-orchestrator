@@ -5,10 +5,16 @@ from pathlib import Path
 import pytest
 
 from orchestrator.config import Config, ConfigError, Kind, Problem, load
+from orchestrator.config.effective import effective
 from orchestrator.config.tracker_check import validate_against_tracker
 from orchestrator.core.tracker import Transition
+from orchestrator.core.workflow import build_mapping
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
+TRANSITIONS = (
+    'transitions = { start = "Start", resume = "Resume", submit = "Submit for review", '
+    'block = "Block", finish = "Complete" }'
+)
 BETA = '\n[projects.beta]\ntracker_key = "BETA"\nrepositories = ["beta"]\n'
 STATUSES = (
     "Backlog",
@@ -124,11 +130,80 @@ def test_a_missing_internal_state_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_missing_finish_transition_is_refused(tmp_path: Path) -> None:
-    path = example_with(tmp_path, ('transitions = { finish = "Complete" }', "transitions = {}"))
+    path = example_with(tmp_path, (TRANSITIONS, TRANSITIONS.replace(', finish = "Complete"', "")))
 
     assert [(p.path, p.kind) for p in refused(path)] == [
         ("tracker.transitions.finish", Kind.MISSING)
     ]
+
+
+@pytest.mark.scenario("M0-S15")
+@pytest.mark.parametrize("transition", ["start", "resume", "submit", "block"], ids=str)
+def test_every_transition_the_orchestrator_makes_must_be_configured(
+    tmp_path: Path, transition: str
+) -> None:
+    """Every transition the orchestrator makes must be configured."""
+    names = {
+        "start": "Start",
+        "resume": "Resume",
+        "submit": "Submit for review",
+        "block": "Block",
+        "finish": "Complete",
+    }
+    del names[transition]
+    table = ", ".join(f'{key} = "{name}"' for key, name in names.items())
+    path = example_with(tmp_path, (TRANSITIONS, f"transitions = {{ {table} }}"))
+
+    assert [(p.path, p.kind) for p in refused(path)] == [
+        (f"tracker.transitions.{transition}", Kind.MISSING)
+    ]
+
+
+def test_the_mapping_built_from_the_example_names_the_five_transitions(tmp_path: Path) -> None:
+    tracker = load_example(tmp_path).tracker
+
+    built = build_mapping(tracker.states, tracker.transitions, tracker.model)
+
+    assert (built.start, built.resume, built.submit, built.block, built.finish) == (
+        "Start",
+        "Resume",
+        "Submit for review",
+        "Block",
+        "Complete",
+    )
+
+
+def test_a_file_with_no_transition_reports_the_five_missing_keys_in_one_error(
+    tmp_path: Path,
+) -> None:
+    path = example_with(tmp_path, (TRANSITIONS, "transitions = {}"))
+
+    assert [(p.path, p.kind) for p in refused(path)] == [
+        ("tracker.transitions.block", Kind.MISSING),
+        ("tracker.transitions.finish", Kind.MISSING),
+        ("tracker.transitions.resume", Kind.MISSING),
+        ("tracker.transitions.start", Kind.MISSING),
+        ("tracker.transitions.submit", Kind.MISSING),
+    ]
+
+
+def test_a_project_overriding_only_start_inherits_the_four_other_transitions(
+    tmp_path: Path,
+) -> None:
+    append = '\n[projects.alpha.tracker.transitions]\nstart = "Begin"\n'
+
+    settings = effective(load_example(tmp_path, append=append), "alpha").settings
+
+    assert {
+        name: settings[("tracker", "transitions", name)].value
+        for name in ("start", "resume", "submit", "block", "finish")
+    } == {
+        "start": "Begin",
+        "resume": "Resume",
+        "submit": "Submit for review",
+        "block": "Block",
+        "finish": "Complete",
+    }
 
 
 def test_a_missing_model_entry_is_refused(tmp_path: Path) -> None:
@@ -303,8 +378,7 @@ def test_a_project_without_its_own_tracker_table_adds_no_problem_of_its_own(
 def test_a_project_overriding_every_table_is_checked_on_its_own(tmp_path: Path) -> None:
     append = (
         "\n[projects.alpha.tracker]\n"
-        'states = { finished = ["In Review"] }\n'
-        'transitions = { finish = "Complete" }\n'
+        'states = { finished = ["In Review"] }\n' + TRANSITIONS + "\n"
         'model = { milestone_label = "M{n}" }\n'
     )
 
