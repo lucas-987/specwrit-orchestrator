@@ -8,7 +8,7 @@ from orchestrator.config import Config, ConfigError, Kind, Problem, load
 from orchestrator.config.effective import effective
 from orchestrator.config.tracker_check import validate_against_tracker
 from orchestrator.core.tracker import Transition
-from orchestrator.core.workflow import build_mapping
+from orchestrator.core.workflow import TransitionKey, WorkflowState, build_mapping
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
 TRANSITIONS = (
@@ -171,15 +171,19 @@ def test_every_transition_the_orchestrator_makes_must_be_configured(
 def test_the_mapping_built_from_the_example_names_the_five_transitions(tmp_path: Path) -> None:
     tracker = load_example(tmp_path).tracker
 
-    built = build_mapping(tracker.states, tracker.transitions, tracker.model)
-
-    assert (built.start, built.resume, built.submit, built.block, built.finish) == (
-        "Start",
-        "Resume",
-        "Submit for review",
-        "Block",
-        "Complete",
+    built = build_mapping(
+        {WorkflowState(key): names for key, names in tracker.states.items()},
+        {TransitionKey(key): name for key, name in tracker.transitions.items()},
+        tracker.model,
     )
+
+    assert built.transitions == {
+        TransitionKey.START: "Start",
+        TransitionKey.RESUME: "Resume",
+        TransitionKey.SUBMIT: "Submit for review",
+        TransitionKey.BLOCK: "Block",
+        TransitionKey.FINISH: "Complete",
+    }
 
 
 def test_a_file_with_no_transition_reports_the_five_missing_keys_in_one_error(

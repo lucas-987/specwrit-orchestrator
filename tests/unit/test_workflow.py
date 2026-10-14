@@ -5,32 +5,33 @@ from orchestrator.core.workflow import (
     Fault,
     InvalidMapping,
     TrackerMapping,
+    TransitionKey,
     WorkflowState,
     build_mapping,
 )
 
 STATES = {
-    "not_ready": ["Backlog"],
-    "ready_to_pick": ["Ready"],
-    "being_worked": ["In Progress"],
-    "needs_human": ["Blocked"],
-    "awaiting_review": ["In Review", "In QA"],
-    "changes_to_address": ["Changes Requested"],
-    "finished": ["Done"],
+    WorkflowState.NOT_READY: ["Backlog"],
+    WorkflowState.READY_TO_PICK: ["Ready"],
+    WorkflowState.BEING_WORKED: ["In Progress"],
+    WorkflowState.NEEDS_HUMAN: ["Blocked"],
+    WorkflowState.AWAITING_REVIEW: ["In Review", "In QA"],
+    WorkflowState.CHANGES_TO_ADDRESS: ["Changes Requested"],
+    WorkflowState.FINISHED: ["Done"],
 }
 TRANSITIONS = {
-    "start": "Start",
-    "resume": "Resume",
-    "submit": "Submit for review",
-    "block": "Block",
-    "finish": "Complete",
+    TransitionKey.START: "Start",
+    TransitionKey.RESUME: "Resume",
+    TransitionKey.SUBMIT: "Submit for review",
+    TransitionKey.BLOCK: "Block",
+    TransitionKey.FINISH: "Complete",
 }
 REASONS = {
-    "start": "the transition that starts a ticket",
-    "resume": "the transition that resumes a ticket",
-    "submit": "the transition that submits a ticket for review",
-    "block": "the transition that blocks a ticket",
-    "finish": "the transition that finishes a ticket",
+    TransitionKey.START: "the transition that starts a ticket",
+    TransitionKey.RESUME: "the transition that resumes a ticket",
+    TransitionKey.SUBMIT: "the transition that submits a ticket for review",
+    TransitionKey.BLOCK: "the transition that blocks a ticket",
+    TransitionKey.FINISH: "the transition that finishes a ticket",
 }
 MODEL = {
     "milestone_issue_type": "Epic",
@@ -41,12 +42,13 @@ MODEL = {
 
 
 def mapping(**states: list[str]) -> TrackerMapping:
-    return build_mapping({**STATES, **states}, TRANSITIONS, MODEL)
+    named = {WorkflowState(name): statuses for name, statuses in states.items()}
+    return build_mapping({**STATES, **named}, TRANSITIONS, MODEL)
 
 
 def faults(
-    states: dict[str, list[str]] | None = None,
-    transitions: dict[str, str] | None = None,
+    states: dict[WorkflowState, list[str]] | None = None,
+    transitions: dict[TransitionKey, str] | None = None,
     model: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     with pytest.raises(InvalidMapping) as caught:
@@ -91,13 +93,21 @@ def test_a_status_mapped_to_no_state_is_unknown() -> None:
 
 
 def test_a_missing_internal_state_is_refused() -> None:
-    states = {name: value for name, value in STATES.items() if name != "needs_human"}
+    states: dict[WorkflowState, list[str]] = {
+        name: value for name, value in STATES.items() if name != WorkflowState.NEEDS_HUMAN
+    }
 
     assert [path for path, _ in faults(states=states)] == ["states.needs_human"]
 
 
 def test_a_status_mapped_to_two_states_is_named_once_with_its_states() -> None:
-    found = faults(states={**STATES, "finished": ["Done"], "awaiting_review": ["Done", "In QA"]})
+    found = faults(
+        states={
+            **STATES,
+            WorkflowState.FINISHED: ["Done"],
+            WorkflowState.AWAITING_REVIEW: ["Done", "In QA"],
+        }
+    )
 
     assert len(found) == 1
     path, message = found[0]
@@ -108,7 +118,7 @@ def test_a_status_mapped_to_two_states_is_named_once_with_its_states() -> None:
 
 
 def test_the_duplicate_check_ignores_case_and_spaces() -> None:
-    found = faults(states={**STATES, "not_ready": [" done "]})
+    found = faults(states={**STATES, WorkflowState.NOT_READY: [" done "]})
 
     assert [path for path, _ in found] == ["states"]
 
@@ -118,10 +128,10 @@ def test_a_status_repeated_inside_one_state_is_not_a_duplicate() -> None:
 
 
 @pytest.mark.parametrize("name", list(TRANSITIONS), ids=str)
-def test_a_missing_transition_is_refused(name: str) -> None:
+def test_a_missing_transition_is_refused(name: TransitionKey) -> None:
     transitions = {key: value for key, value in TRANSITIONS.items() if key != name}
 
-    assert [path for path, _ in faults(transitions=transitions)] == [f"transitions.{name}"]
+    assert [path for path, _ in faults(transitions=transitions)] == [f"transitions.{name.value}"]
 
 
 @pytest.mark.parametrize(
@@ -142,11 +152,13 @@ def test_every_problem_is_reported_together() -> None:
 def test_the_mapping_carries_what_it_was_built_from() -> None:
     built = mapping()
 
-    assert built.start == "Start"
-    assert built.resume == "Resume"
-    assert built.submit == "Submit for review"
-    assert built.block == "Block"
-    assert built.finish == "Complete"
+    assert built.transitions == {
+        TransitionKey.START: "Start",
+        TransitionKey.RESUME: "Resume",
+        TransitionKey.SUBMIT: "Submit for review",
+        TransitionKey.BLOCK: "Block",
+        TransitionKey.FINISH: "Complete",
+    }
     assert built.milestone_issue_type == "Epic"
     assert built.ticket_issue_type == "Task"
     assert built.dependency_link == "Blocks"
@@ -155,7 +167,9 @@ def test_the_mapping_carries_what_it_was_built_from() -> None:
 
 
 def test_a_missing_state_is_a_missing_fault_with_its_reason() -> None:
-    states = {name: value for name, value in STATES.items() if name != "finished"}
+    states: dict[WorkflowState, list[str]] = {
+        name: value for name, value in STATES.items() if name != WorkflowState.FINISHED
+    }
 
     with pytest.raises(InvalidMapping) as caught:
         build_mapping(states, TRANSITIONS, MODEL)
@@ -166,13 +180,13 @@ def test_a_missing_state_is_a_missing_fault_with_its_reason() -> None:
 
 
 @pytest.mark.parametrize("name", list(TRANSITIONS), ids=str)
-def test_a_missing_transition_is_a_missing_fault_with_its_reason(name: str) -> None:
+def test_a_missing_transition_is_a_missing_fault_with_its_reason(name: TransitionKey) -> None:
     transitions = {key: value for key, value in TRANSITIONS.items() if key != name}
 
     with pytest.raises(InvalidMapping) as caught:
         build_mapping(STATES, transitions, MODEL)
 
-    assert caught.value.faults == (Fault(f"transitions.{name}", "missing", REASONS[name]),)
+    assert caught.value.faults == (Fault(f"transitions.{name.value}", "missing", REASONS[name]),)
 
 
 def test_every_missing_transition_is_reported_in_the_order_of_the_moves() -> None:
@@ -180,7 +194,7 @@ def test_every_missing_transition_is_reported_in_the_order_of_the_moves() -> Non
         build_mapping(STATES, {}, MODEL)
 
     assert caught.value.faults == tuple(
-        Fault(f"transitions.{name}", "missing", reason) for name, reason in REASONS.items()
+        Fault(f"transitions.{name.value}", "missing", reason) for name, reason in REASONS.items()
     )
 
 
@@ -198,9 +212,9 @@ def test_a_missing_model_entry_is_a_missing_fault_with_its_reason() -> None:
 def test_a_status_mapped_twice_is_a_duplicate_fault_listing_every_such_status() -> None:
     states = {
         **STATES,
-        "finished": ["Done", "Closed"],
-        "awaiting_review": [" done ", "In QA", "closed"],
-        "not_ready": ["Closed"],
+        WorkflowState.FINISHED: ["Done", "Closed"],
+        WorkflowState.AWAITING_REVIEW: [" done ", "In QA", "closed"],
+        WorkflowState.NOT_READY: ["Closed"],
     }
 
     with pytest.raises(InvalidMapping) as caught:
@@ -234,7 +248,7 @@ def test_the_exception_text_lists_every_fault_with_its_path() -> None:
 
 
 def test_the_moves_are_the_five_transitions_with_their_source_and_target_states() -> None:
-    assert [(move.name, move.source.value, move.target.value) for move in MOVES] == [
+    assert [(move.name.value, move.source.value, move.target.value) for move in MOVES] == [
         ("start", "ready_to_pick", "being_worked"),
         ("resume", "changes_to_address", "being_worked"),
         ("submit", "being_worked", "awaiting_review"),

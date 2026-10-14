@@ -6,7 +6,6 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
-FINISH = "finish"
 MODEL_KEYS = ("milestone_issue_type", "ticket_issue_type", "dependency_link", "milestone_label")
 
 
@@ -21,11 +20,21 @@ class WorkflowState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class TransitionKey(StrEnum):
+    """The transitions the orchestrator makes; the values are their keys in the configuration."""
+
+    START = "start"
+    RESUME = "resume"
+    SUBMIT = "submit"
+    BLOCK = "block"
+    FINISH = "finish"
+
+
 @dataclass(frozen=True)
 class Move:
     """A transition the orchestrator makes, with the workflow states it leads from and to."""
 
-    name: str
+    name: TransitionKey
     source: WorkflowState
     target: WorkflowState
     reason: str
@@ -33,31 +42,31 @@ class Move:
 
 MOVES = (
     Move(
-        "start",
+        TransitionKey.START,
         WorkflowState.READY_TO_PICK,
         WorkflowState.BEING_WORKED,
         "the transition that starts a ticket",
     ),
     Move(
-        "resume",
+        TransitionKey.RESUME,
         WorkflowState.CHANGES_TO_ADDRESS,
         WorkflowState.BEING_WORKED,
         "the transition that resumes a ticket",
     ),
     Move(
-        "submit",
+        TransitionKey.SUBMIT,
         WorkflowState.BEING_WORKED,
         WorkflowState.AWAITING_REVIEW,
         "the transition that submits a ticket for review",
     ),
     Move(
-        "block",
+        TransitionKey.BLOCK,
         WorkflowState.BEING_WORKED,
         WorkflowState.NEEDS_HUMAN,
         "the transition that blocks a ticket",
     ),
     Move(
-        FINISH,
+        TransitionKey.FINISH,
         WorkflowState.AWAITING_REVIEW,
         WorkflowState.FINISHED,
         "the transition that finishes a ticket",
@@ -90,11 +99,7 @@ class InvalidMapping(Exception):
 @dataclass(frozen=True)
 class TrackerMapping:
     states: Mapping[WorkflowState, tuple[str, ...]]
-    start: str
-    resume: str
-    submit: str
-    block: str
-    finish: str
+    transitions: Mapping[TransitionKey, str]
     milestone_issue_type: str
     ticket_issue_type: str
     dependency_link: str
@@ -109,20 +114,16 @@ class TrackerMapping:
 
 
 def build_mapping(
-    states: Mapping[str, Sequence[str]],
-    transitions: Mapping[str, str],
+    states: Mapping[WorkflowState, Sequence[str]],
+    transitions: Mapping[TransitionKey, str],
     model: Mapping[str, str],
 ) -> TrackerMapping:
     faults = _faults(states, transitions, model)
     if faults:
         raise InvalidMapping(faults)
     return TrackerMapping(
-        states=MappingProxyType({state: tuple(states[state.value]) for state in MAPPED_STATES}),
-        start=transitions["start"],
-        resume=transitions["resume"],
-        submit=transitions["submit"],
-        block=transitions["block"],
-        finish=transitions[FINISH],
+        states=MappingProxyType({state: tuple(states[state]) for state in MAPPED_STATES}),
+        transitions=MappingProxyType({move.name: transitions[move.name] for move in MOVES}),
         milestone_issue_type=model["milestone_issue_type"],
         ticket_issue_type=model["ticket_issue_type"],
         dependency_link=model["dependency_link"],
@@ -131,18 +132,18 @@ def build_mapping(
 
 
 def _faults(
-    states: Mapping[str, Sequence[str]],
-    transitions: Mapping[str, str],
+    states: Mapping[WorkflowState, Sequence[str]],
+    transitions: Mapping[TransitionKey, str],
     model: Mapping[str, str],
 ) -> list[Fault]:
     faults = [
         Fault(f"states.{state.value}", "missing", "no tracker status is mapped to this state")
         for state in MAPPED_STATES
-        if state.value not in states
+        if state not in states
     ]
     faults += _repeated(states)
     faults += [
-        Fault(f"transitions.{move.name}", "missing", move.reason)
+        Fault(f"transitions.{move.name.value}", "missing", move.reason)
         for move in MOVES
         if move.name not in transitions
     ]
@@ -154,13 +155,17 @@ def _faults(
     return faults
 
 
-def _repeated(states: Mapping[str, Sequence[str]]) -> list[Fault]:
-    owners: dict[str, tuple[str, set[str]]] = {}
+def _repeated(states: Mapping[WorkflowState, Sequence[str]]) -> list[Fault]:
+    owners: dict[str, tuple[str, set[WorkflowState]]] = {}
     for state, names in states.items():
         for name in names:
             _, found = owners.setdefault(normalise(name), (name.strip(), set()))
             found.add(state)
-    repeated = [(shown, sorted(found)) for shown, found in owners.values() if len(found) > 1]
+    repeated = [
+        (shown, sorted(state.value for state in found))
+        for shown, found in owners.values()
+        if len(found) > 1
+    ]
     if not repeated:
         return []
     detail = ", ".join(f'"{shown}" ({", ".join(found)})' for shown, found in repeated)
