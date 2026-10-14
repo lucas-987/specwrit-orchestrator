@@ -2,10 +2,11 @@ import dataclasses
 import logging
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from orchestrator.config import Config, load
+from orchestrator.config import Config, from_mapping
 from orchestrator.config.effective import Origin, effective, plain, resolve, view
 from orchestrator.config.model import (
     Maintenance,
@@ -16,41 +17,32 @@ from orchestrator.config.model import (
 )
 from orchestrator.core.profiles import UnresolvedSituation
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
-
-
-def load_example(tmp_path: Path, *changes: tuple[str, str], append: str = "") -> Config:
-    text = EXAMPLE.read_text(encoding="utf-8")
-    for old, new in changes:
-        assert old in text
-        text = text.replace(old, new, 1)
-    path = tmp_path / "config.toml"
-    path.write_text(text + append, encoding="utf-8")
-    return load(path)
-
 
 def with_project_runner(config: Config, runner: ProjectRunner) -> Config:
     project = dataclasses.replace(config.projects["alpha"], runner=runner)
     return dataclasses.replace(config, projects={**config.projects, "alpha": project})
 
 
-def test_the_effective_configuration_names_its_project(tmp_path: Path) -> None:
-    assert effective(load_example(tmp_path), "alpha").project_id == "alpha"
+def test_the_effective_configuration_names_its_project(
+    global_runner_config: dict[str, Any],
+) -> None:
+    assert effective(from_mapping(global_runner_config), "alpha").project_id == "alpha"
 
 
-def test_the_settings_hold_only_what_the_project_sees(tmp_path: Path) -> None:
-    settings = effective(load_example(tmp_path), "alpha").settings
+def test_the_settings_hold_only_what_the_project_sees(
+    global_runner_config: dict[str, Any],
+) -> None:
+    settings = effective(from_mapping(global_runner_config), "alpha").settings
 
     assert all(path[0] not in ("projects", "declared") for path in settings)
 
 
-def test_the_own_settings_of_a_project_tell_what_the_file_wrote(tmp_path: Path) -> None:
-    config = load_example(
-        tmp_path,
-        ('repositories = ["alpha", "alpha-spec"]', 'repositories = ["alpha"]\nmilestones = "auto"'),
-    )
+def test_the_own_settings_of_a_project_tell_what_the_file_wrote(
+    global_runner_config: dict[str, Any],
+) -> None:
+    global_runner_config["projects"]["alpha"]["milestones"] = "auto"
 
-    settings = effective(config, "alpha").settings
+    settings = effective(from_mapping(global_runner_config), "alpha").settings
 
     assert {
         name: (settings[("project", name)].value, settings[("project", name)].origin)
@@ -72,9 +64,9 @@ def test_the_own_settings_of_a_project_tell_what_the_file_wrote(tmp_path: Path) 
     ],
 )
 def test_a_project_entry_built_by_hand_without_an_image_names_its_path(
-    tmp_path: Path, runner: ProjectRunner, group: str
+    global_runner_config: dict[str, Any], runner: ProjectRunner, group: str
 ) -> None:
-    config = with_project_runner(load_example(tmp_path), runner)
+    config = with_project_runner(from_mapping(global_runner_config), runner)
 
     with pytest.raises(ValueError) as refused:
         effective(config, "alpha")
@@ -85,23 +77,23 @@ def test_a_project_entry_built_by_hand_without_an_image_names_its_path(
     )
 
 
-def test_a_situation_keeps_its_own_timeout(tmp_path: Path) -> None:
-    config = load_example(
-        tmp_path,
-        ('address_review = "address"', 'address_review = { profile = "address", timeout = "2h" }'),
-    )
+def test_a_situation_keeps_its_own_timeout(global_runner_config: dict[str, Any]) -> None:
+    global_runner_config["runner"]["situations"]["address_review"] = {
+        "profile": "work",
+        "timeout": "2h",
+    }
 
-    commands = resolve(effective(config, "alpha"))
+    commands = resolve(effective(from_mapping(global_runner_config), "alpha"))
 
     assert commands["address_review"].timeout == timedelta(hours=2)
 
 
 def test_a_situation_preparing_with_an_unknown_maintenance_profile_names_it(
-    tmp_path: Path,
+    global_runner_config: dict[str, Any],
 ) -> None:
-    config = load_example(tmp_path)
+    config = from_mapping(global_runner_config)
     situations = dataclasses.replace(
-        config.runner.situations, start_ticket=Situation(profile="implement", prepare=("ghost",))
+        config.runner.situations, start_ticket=Situation(profile="work", prepare=("ghost",))
     )
     config = dataclasses.replace(
         config, runner=dataclasses.replace(config.runner, situations=situations)
@@ -138,9 +130,13 @@ def test_the_values_of_a_table_are_shown_as_plain_data() -> None:
 
 @pytest.mark.parametrize(("environ", "state"), [({"TRACKER_TOKEN": "v"}, "set"), ({}, "not set")])
 def test_the_debug_log_says_whether_a_secret_variable_is_set_without_its_value(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, environ: dict[str, str], state: str
+    global_runner_config: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    environ: dict[str, str],
+    state: str,
 ) -> None:
-    config = load_example(tmp_path, ('token_env = "JIRA_TOKEN"', 'token_env = "TRACKER_TOKEN"'))
+    global_runner_config["tracker"]["token_env"] = "TRACKER_TOKEN"
+    config = from_mapping(global_runner_config)
 
     with caplog.at_level(logging.DEBUG):
         view(effective(config, "alpha"), environ)
@@ -149,10 +145,10 @@ def test_the_debug_log_says_whether_a_secret_variable_is_set_without_its_value(
 
 
 def test_a_project_maintenance_entry_is_completed_into_a_maintenance_profile(
-    tmp_path: Path,
+    global_runner_config: dict[str, Any],
 ) -> None:
     runner = ProjectRunner(maintenance={"extra": MaintenanceOverride(image="img", argv=("x",))})
-    config = with_project_runner(load_example(tmp_path), runner)
+    config = with_project_runner(from_mapping(global_runner_config), runner)
 
     setting = effective(config, "alpha").settings[("runner", "maintenance", "extra")]
 

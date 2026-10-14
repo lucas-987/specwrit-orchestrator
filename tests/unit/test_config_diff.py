@@ -4,20 +4,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from orchestrator.config import Config, load
+from orchestrator.config import Config, from_mapping
 from orchestrator.config.diff import RESTART_KEYS, Change, Mode, diff
 from orchestrator.config.model import Project, ProjectReconcile
 from orchestrator.config.units import Size
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
-
 
 @pytest.fixture
-def running() -> Config:
-    return load(EXAMPLE)
+def running(global_runner_config: dict[str, Any]) -> Config:
+    return from_mapping(global_runner_config)
 
 
 def with_value(config: Config, section: str, name: str, value: Any) -> Config:
@@ -79,12 +77,14 @@ def test_a_key_that_is_not_documented_as_restart_is_hot(running: Config) -> None
 
 def test_a_changed_project_key_is_listed_under_its_project(running: Config) -> None:
     alpha = running.projects["alpha"]
-    projects = {"alpha": dataclasses.replace(alpha, repositories=("alpha",), enabled=False)}
+    projects = {
+        "alpha": dataclasses.replace(alpha, repositories=("alpha", "alpha-spec"), enabled=False)
+    }
     candidate = dataclasses.replace(running, projects=projects)
 
     assert diff(running, candidate) == (
         Change("projects.alpha.enabled", True, False, Mode.HOT),
-        Change("projects.alpha.repositories", ("alpha", "alpha-spec"), ("alpha",), Mode.HOT),
+        Change("projects.alpha.repositories", ("alpha",), ("alpha", "alpha-spec"), Mode.HOT),
     )
 
 
@@ -123,15 +123,15 @@ def test_a_project_override_appearing_is_listed_key_by_key(running: Config) -> N
 
 def test_a_changed_runner_profile_is_listed_key_by_key(running: Config) -> None:
     profiles = dict(running.runner.profiles)
-    profiles["implement"] = dataclasses.replace(profiles["implement"], image="other-runner")
+    profiles["work"] = dataclasses.replace(profiles["work"], image="other-runner")
     runner = dataclasses.replace(running.runner, profiles=profiles)
     candidate = dataclasses.replace(running, runner=runner)
 
     [change] = diff(running, candidate)
 
     assert change == Change(
-        "runner.profiles.implement.image",
-        running.runner.profiles["implement"].image,
+        "runner.profiles.work.image",
+        running.runner.profiles["work"].image,
         "other-runner",
         Mode.HOT,
     )
@@ -160,6 +160,8 @@ def test_the_changes_are_ordered_by_key(running: Config) -> None:
     assert keys == sorted(keys)
 
 
+# The fixture is an immutable configuration, shared safely by every example.
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(
     interval=st.integers(min_value=30, max_value=3600),
     jitter=st.integers(min_value=0, max_value=50),
@@ -168,10 +170,9 @@ def test_the_changes_are_ordered_by_key(running: Config) -> None:
     containers=st.lists(st.text(min_size=1, max_size=8), max_size=3),
 )
 def test_diff_of_identical_configurations_is_empty(
-    interval: int, jitter: int, level: str, enabled: bool, containers: list[str]
+    running: Config, interval: int, jitter: int, level: str, enabled: bool, containers: list[str]
 ) -> None:
-    base = load(EXAMPLE)
-    a = with_value(base, "reconcile", "interval", timedelta(seconds=interval))
+    a = with_value(running, "reconcile", "interval", timedelta(seconds=interval))
     a = with_value(a, "reconcile", "jitter", jitter)
     a = with_value(a, "logs", "level", level)
     a = with_value(a, "preconditions", "containers", tuple(containers))

@@ -1,5 +1,6 @@
 import json
 import os
+import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import is_dataclass
 from datetime import timedelta
@@ -9,65 +10,14 @@ from typing import Any
 
 import pytest
 
-from orchestrator.config import Config, ConfigError, Kind, load
+from orchestrator.config import Config, ConfigError, Kind, from_mapping
 from orchestrator.config.units import parse_duration, parse_size
-
-MINIMAL = """
-[runner]
-workspace = "/var/lib/agents/workspace"
-
-[tracker]
-site = "https://example.atlassian.net"
-email_env = "JIRA_EMAIL"
-token_env = "JIRA_TOKEN"
-
-[tracker.states]
-not_ready = ["Backlog"]
-ready_to_pick = ["Ready"]
-being_worked = ["In Progress"]
-needs_human = ["Blocked"]
-awaiting_review = ["In Review"]
-changes_to_address = ["Changes Requested"]
-finished = ["Done"]
-
-[tracker.transitions]
-start = "Start"
-resume = "Resume"
-submit = "Submit for review"
-block = "Block"
-finish = "Complete"
-
-[tracker.model]
-milestone_issue_type = "Epic"
-ticket_issue_type = "Task"
-dependency_link = "Blocks"
-milestone_label = "M{n}"
-
-[codehost]
-owner = "example-org"
-token_env = "GITHUB_TOKEN"
-
-[projects.alpha]
-tracker_key = "ALPHA"
-repositories = ["alpha"]
-
-[projects.alpha.runner.profiles.work]
-image = "agent-runner"
-
-[projects.alpha.runner.situations]
-start_ticket = "work"
-resume_ticket = "work"
-address_review = "work"
-publish_milestone = "work"
-"""
 
 GB = 1024**3
 
 
-def load_text(tmp_path: Path, extra: str = "") -> Config:
-    path = tmp_path / "config.toml"
-    path.write_text(MINIMAL + extra, encoding="utf-8")
-    return load(path)
+def load_text(minimal_toml: str, extra: str = "") -> Config:
+    return from_mapping(tomllib.loads(minimal_toml + extra))
 
 
 def value_at(root: object, dotted: str) -> object:
@@ -143,9 +93,9 @@ DEFAULTS: list[tuple[str, object]] = [
 
 @pytest.mark.parametrize(("key", "expected"), DEFAULTS, ids=[row[0] for row in DEFAULTS])
 def test_the_default_is_applied_when_the_key_is_absent(
-    tmp_path: Path, key: str, expected: object
+    minimal_toml: str, key: str, expected: object
 ) -> None:
-    assert value_at(load_text(tmp_path), key) == expected
+    assert value_at(load_text(minimal_toml), key) == expected
 
 
 PROFILE = """
@@ -197,9 +147,9 @@ PROFILE_DEFAULTS: list[tuple[str, object]] = [
     ("key", "expected"), PROFILE_DEFAULTS, ids=[row[0] for row in PROFILE_DEFAULTS]
 )
 def test_the_default_of_a_profile_key_is_applied_when_the_key_is_absent(
-    tmp_path: Path, key: str, expected: object
+    minimal_toml: str, key: str, expected: object
 ) -> None:
-    config = load_text(tmp_path, PROFILE + MOUNTED)
+    config = load_text(minimal_toml, PROFILE + MOUNTED)
 
     parts = key.split(".")
     node: Any = config
@@ -258,9 +208,9 @@ INTEGER_RANGES: list[tuple[str, str, int, int]] = [
 ]
 
 
-def refused_at(tmp_path: Path, table: str, key: str, value: str | int) -> set[tuple[str, Kind]]:
+def refused_at(minimal_toml: str, table: str, key: str, value: str | int) -> set[tuple[str, Kind]]:
     with pytest.raises(ConfigError) as caught:
-        load_text(tmp_path, f"\n[{table}]\n{key} = {literal(value)}\n")
+        load_text(minimal_toml, f"\n[{table}]\n{key} = {literal(value)}\n")
     return {(problem.path, problem.kind) for problem in caught.value.problems}
 
 
@@ -268,10 +218,10 @@ def refused_at(tmp_path: Path, table: str, key: str, value: str | int) -> set[tu
     ("table", "key", "low", "high", "path"), DURATION_RANGES, ids=[r[4] for r in DURATION_RANGES]
 )
 def test_a_ranged_duration_accepts_its_bounds(
-    tmp_path: Path, table: str, key: str, low: str, high: str, path: str
+    minimal_toml: str, table: str, key: str, low: str, high: str, path: str
 ) -> None:
     for bound in (low, high):
-        config = load_text(tmp_path, f"\n[{table}]\n{key} = {literal(bound)}\n")
+        config = load_text(minimal_toml, f"\n[{table}]\n{key} = {literal(bound)}\n")
         assert value_at(config, path) == parse_duration(bound)
 
 
@@ -279,52 +229,54 @@ def test_a_ranged_duration_accepts_its_bounds(
     ("table", "key", "low", "high", "path"), DURATION_RANGES, ids=[r[4] for r in DURATION_RANGES]
 )
 def test_a_ranged_duration_refuses_the_values_just_outside(
-    tmp_path: Path, table: str, key: str, low: str, high: str, path: str
+    minimal_toml: str, table: str, key: str, low: str, high: str, path: str
 ) -> None:
     refused = [outside(high, 1)]
     if seconds(low) > 0:
         refused.append(outside(low, -1))
 
     for value in refused:
-        assert refused_at(tmp_path, table, key, value) == {(path, Kind.OUT_OF_RANGE)}
+        assert refused_at(minimal_toml, table, key, value) == {(path, Kind.OUT_OF_RANGE)}
 
 
 @pytest.mark.parametrize(
     ("table", "key", "low", "high"), INTEGER_RANGES, ids=[f"{r[0]}.{r[1]}" for r in INTEGER_RANGES]
 )
 def test_a_ranged_integer_accepts_its_bounds_and_refuses_the_values_just_outside(
-    tmp_path: Path, table: str, key: str, low: int, high: int
+    minimal_toml: str, table: str, key: str, low: int, high: int
 ) -> None:
     for bound in (low, high):
-        config = load_text(tmp_path, f"\n[{table}]\n{key} = {bound}\n")
+        config = load_text(minimal_toml, f"\n[{table}]\n{key} = {bound}\n")
         assert value_at(config, f"{table}.{key}") == bound
     for value in (low - 1, high + 1):
-        assert refused_at(tmp_path, table, key, value) == {(f"{table}.{key}", Kind.OUT_OF_RANGE)}
+        assert refused_at(minimal_toml, table, key, value) == {
+            (f"{table}.{key}", Kind.OUT_OF_RANGE)
+        }
 
 
-def test_a_duration_of_zero_is_accepted_where_the_range_starts_at_zero(tmp_path: Path) -> None:
-    config = load_text(tmp_path, '\n[sessions]\nretry_backoff = "0s"\n')
+def test_a_duration_of_zero_is_accepted_where_the_range_starts_at_zero(minimal_toml: str) -> None:
+    config = load_text(minimal_toml, '\n[sessions]\nretry_backoff = "0s"\n')
 
     assert config.sessions.retry_backoff == timedelta(0)
 
 
-def test_a_size_is_parsed_to_bytes(tmp_path: Path) -> None:
-    config = load_text(tmp_path, '\n[logs]\nsession_max_total = "2TB"\n')
+def test_a_size_is_parsed_to_bytes(minimal_toml: str) -> None:
+    config = load_text(minimal_toml, '\n[logs]\nsession_max_total = "2TB"\n')
 
     assert config.logs.session_max_total == 2 * 1024**4
 
 
 def test_the_state_directory_defaults_below_xdg_state_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    minimal_toml: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", "/srv/state")
 
-    assert load_text(tmp_path).orchestrator.state_dir == Path("/srv/state/orchestrator")
+    assert load_text(minimal_toml).orchestrator.state_dir == Path("/srv/state/orchestrator")
 
 
 @pytest.mark.parametrize("configured", [None, "", "relative/state"])
 def test_the_state_directory_falls_back_to_the_local_state_of_the_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str | None
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch, configured: str | None
 ) -> None:
     if configured is None:
         monkeypatch.delenv("XDG_STATE_HOME")
@@ -332,19 +284,19 @@ def test_the_state_directory_falls_back_to_the_local_state_of_the_home(
         monkeypatch.setenv("XDG_STATE_HOME", configured)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
-    config = load_text(tmp_path)
+    config = load_text(minimal_toml)
 
     assert config.orchestrator.state_dir == tmp_path / "home" / ".local" / "state" / "orchestrator"
 
 
-def test_a_configured_state_directory_wins(tmp_path: Path) -> None:
-    config = load_text(tmp_path, '\n[orchestrator]\nstate_dir = "/data/orchestrator"\n')
+def test_a_configured_state_directory_wins(minimal_toml: str) -> None:
+    config = load_text(minimal_toml, '\n[orchestrator]\nstate_dir = "/data/orchestrator"\n')
 
     assert config.orchestrator.state_dir == Path("/data/orchestrator")
 
 
-def test_a_configured_disk_path_wins_over_the_workspace(tmp_path: Path) -> None:
-    config = load_text(tmp_path, '\n[preconditions]\ndisk_path = "/data"\n')
+def test_a_configured_disk_path_wins_over_the_workspace(minimal_toml: str) -> None:
+    config = load_text(minimal_toml, '\n[preconditions]\ndisk_path = "/data"\n')
 
     assert config.preconditions.disk_path == Path("/data")
 
@@ -402,13 +354,13 @@ def as_typed(node: Mapping[str, Any], default: Any) -> object:
 
 
 def test_every_default_applied_equals_the_default_annotation_of_the_schema(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    minimal_toml: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", "/srv/state")
     schema = json.loads(
         resources.files("orchestrator.config").joinpath("config.schema.json").read_text("utf-8")
     )
-    config = load_text(tmp_path, PROFILE)
+    config = load_text(minimal_toml, PROFILE)
 
     checked = 0
     for path, node, actual in schema_defaults(schema, config, "", schema["$defs"]):
@@ -421,11 +373,11 @@ def test_every_default_applied_equals_the_default_annotation_of_the_schema(
     assert checked > 50
 
 
-def test_the_defaults_inside_a_mount_and_a_situation_equal_the_schema(tmp_path: Path) -> None:
+def test_the_defaults_inside_a_mount_and_a_situation_equal_the_schema(minimal_toml: str) -> None:
     schema = json.loads(
         resources.files("orchestrator.config").joinpath("config.schema.json").read_text("utf-8")
     )
-    config = load_text(tmp_path, PROFILE + MOUNTED)
+    config = load_text(minimal_toml, PROFILE + MOUNTED)
     mount_default = schema["$defs"]["mount"]["properties"]["read_only"]["default"]
     situation = schema["$defs"]["situation"]["oneOf"][1]["properties"]
     start = config.runner.situations.start_ticket

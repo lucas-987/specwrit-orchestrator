@@ -1,4 +1,3 @@
-import copy
 import json
 import tomllib
 from importlib import resources
@@ -42,10 +41,9 @@ def _key_path(error: ValidationError) -> str:
     return ".".join(path)
 
 
-def mutated(change: Any) -> dict[str, Any]:
-    config = copy.deepcopy(load_example())
-    change(config)
-    return config
+def mutated(document: dict[str, Any], change: Any) -> dict[str, Any]:
+    change(document)
+    return document
 
 
 def test_the_schema_is_a_valid_draft_2020_12_schema() -> None:
@@ -58,28 +56,30 @@ def test_the_documented_example_validates() -> None:
 
 CASES: list[tuple[str, Any, str]] = [
     ("unknown top-level section", lambda c: c.update(extra={}), "extra"),
-    ("unknown key", lambda c: c["reconcile"].update(intervall="3m"), "reconcile.intervall"),
+    ("unknown key", lambda c: c.update(reconcile={"intervall": "3m"}), "reconcile.intervall"),
     (
         "unknown key in a profile",
-        lambda c: c["runner"]["profiles"]["implement"].update(imag="x"),
+        lambda c: c["runner"].update(profiles={"implement": {"image": "x", "imag": "x"}}),
         "runner.profiles.implement.imag",
     ),
     ("wrong type", lambda c: c.update(orchestrator={"dry_run": "yes"}), "orchestrator.dry_run"),
     (
         "wrong type of a list",
-        lambda c: c["preconditions"].update(containers="proxy"),
+        lambda c: c.update(preconditions={"containers": "proxy"}),
         "preconditions.containers",
     ),
     (
         "enum value",
-        lambda c: c["runner"]["profiles"]["implement"].update(output_format="xml"),
+        lambda c: c["runner"].update(
+            profiles={"implement": {"image": "x", "output_format": "xml"}}
+        ),
         "runner.profiles.implement.output_format",
     ),
     ("log level", lambda c: c.update(logs={"level": "verbose"}), "logs.level"),
     ("tracker kind", lambda c: c["tracker"].update(kind="linear"), "tracker.kind"),
     (
         "notification channel",
-        lambda c: c["notifications"].update(channels=["sms"]),
+        lambda c: c.update(notifications={"channels": ["sms"]}),
         "notifications.channels.0",
     ),
     (
@@ -89,7 +89,7 @@ CASES: list[tuple[str, Any, str]] = [
     ),
     (
         "notification event name",
-        lambda c: c["notifications"].update(events={"ticket.exploded": {"enabled": True}}),
+        lambda c: c.update(notifications={"events": {"ticket.exploded": {"enabled": True}}}),
         "notifications.events.ticket.exploded",
     ),
     ("missing workspace", lambda c: c["runner"].pop("workspace"), "runner.workspace"),
@@ -108,15 +108,15 @@ CASES: list[tuple[str, Any, str]] = [
     ),
     (
         "missing profile image",
-        lambda c: c["runner"]["profiles"]["implement"].pop("image"),
+        lambda c: c["runner"].update(profiles={"implement": {"argv": ["a"]}}),
         "runner.profiles.implement.image",
     ),
     (
         "missing maintenance image",
-        lambda c: c["runner"]["maintenance"]["save-partial-state"].pop("image"),
+        lambda c: c["runner"].update(maintenance={"save-partial-state": {"argv": ["a"]}}),
         "runner.maintenance.save-partial-state.image",
     ),
-    ("jitter above range", lambda c: c["reconcile"].update(jitter=51), "reconcile.jitter"),
+    ("jitter above range", lambda c: c.update(reconcile={"jitter": 51}), "reconcile.jitter"),
     (
         "max_concurrent below range",
         lambda c: c.update(sessions={"max_concurrent": 0}),
@@ -137,7 +137,7 @@ CASES: list[tuple[str, Any, str]] = [
         lambda c: c.update(sessions={"auto_resume": 6}),
         "sessions.auto_resume",
     ),
-    ("bad duration", lambda c: c["reconcile"].update(interval="soon"), "reconcile.interval"),
+    ("bad duration", lambda c: c.update(reconcile={"interval": "soon"}), "reconcile.interval"),
     (
         "bad size",
         lambda c: c.update(logs={"session_max_total": "5 gigs"}),
@@ -146,7 +146,7 @@ CASES: list[tuple[str, Any, str]] = [
     ("bad variable name", lambda c: c["tracker"].update(token_env="my token"), "tracker.token_env"),
     (
         "bad quiet hours",
-        lambda c: c["notifications"].update(quiet_hours="25:00-07:00"),
+        lambda c: c.update(notifications={"quiet_hours": "25:00-07:00"}),
         "notifications.quiet_hours",
     ),
     (
@@ -156,17 +156,19 @@ CASES: list[tuple[str, Any, str]] = [
     ),
     (
         "bad profile name",
-        lambda c: c["runner"]["profiles"].update({"a b": {"image": "x"}}),
+        lambda c: c["runner"].update(profiles={"a b": {"image": "x"}}),
         "runner.profiles.a b",
     ),
     (
         "situation table without profile",
-        lambda c: c["runner"]["situations"].update(start_ticket={"extra_argv": []}),
+        lambda c: c["runner"].update(situations={"start_ticket": {"extra_argv": []}}),
         "runner.situations.start_ticket",
     ),
     (
         "secret value in a mount",
-        lambda c: c["runner"]["profiles"]["implement"].update(mounts=[{"source": "/a"}]),
+        lambda c: c["runner"].update(
+            profiles={"implement": {"image": "x", "mounts": [{"source": "/a"}]}}
+        ),
         "runner.profiles.implement.mounts.0.target",
     ),
     (
@@ -195,8 +197,10 @@ CASES: list[tuple[str, Any, str]] = [
 @pytest.mark.parametrize(
     ("change", "path"), [case[1:] for case in CASES], ids=[case[0] for case in CASES]
 )
-def test_the_schema_refuses_the_faulty_file_at_the_faulty_key(change: Any, path: str) -> None:
-    assert path in faulty_paths(mutated(change))
+def test_the_schema_refuses_the_faulty_file_at_the_faulty_key(
+    minimal_config: dict[str, Any], change: Any, path: str
+) -> None:
+    assert path in faulty_paths(mutated(minimal_config, change))
 
 
 NEW_TRANSITIONS = ["start", "resume", "submit", "block"]
@@ -217,11 +221,13 @@ def _project_transitions(config: dict[str, Any]) -> dict[str, str]:
     "table", [_global_transitions, _project_transitions], ids=["global", "project"]
 )
 @pytest.mark.parametrize("name", NEW_TRANSITIONS, ids=str)
-def test_each_session_transition_is_accepted(table: Any, name: str) -> None:
+def test_each_session_transition_is_accepted(
+    minimal_config: dict[str, Any], table: Any, name: str
+) -> None:
     def change(config: dict[str, Any]) -> None:
         table(config)[name] = "Some move"
 
-    assert faulty_paths(mutated(change)) == set()
+    assert faulty_paths(mutated(minimal_config, change)) == set()
 
 
 @pytest.mark.parametrize(
@@ -232,11 +238,13 @@ def test_each_session_transition_is_accepted(table: Any, name: str) -> None:
     ],
     ids=["global", "project"],
 )
-def test_an_empty_transition_name_is_refused(table: Any, prefix: str) -> None:
+def test_an_empty_transition_name_is_refused(
+    minimal_config: dict[str, Any], table: Any, prefix: str
+) -> None:
     def change(config: dict[str, Any]) -> None:
         table(config)["start"] = ""
 
-    assert faulty_paths(mutated(change)) == {f"{prefix}.start"}
+    assert faulty_paths(mutated(minimal_config, change)) == {f"{prefix}.start"}
 
 
 @pytest.mark.parametrize(
@@ -247,14 +255,18 @@ def test_an_empty_transition_name_is_refused(table: Any, prefix: str) -> None:
     ],
     ids=["global", "project"],
 )
-def test_an_unknown_transition_key_is_refused_with_its_path(table: Any, prefix: str) -> None:
+def test_an_unknown_transition_key_is_refused_with_its_path(
+    minimal_config: dict[str, Any], table: Any, prefix: str
+) -> None:
     def change(config: dict[str, Any]) -> None:
         table(config)["close"] = "Close"
 
-    assert faulty_paths(mutated(change)) == {f"{prefix}.close"}
+    assert faulty_paths(mutated(minimal_config, change)) == {f"{prefix}.close"}
 
 
-def test_a_project_may_override_a_project_scoped_key_and_a_profile() -> None:
+def test_a_project_may_override_a_project_scoped_key_and_a_profile(
+    minimal_config: dict[str, Any],
+) -> None:
     def change(config: dict[str, Any]) -> None:
         config["projects"]["alpha"].update(
             reconcile={"interval": "5m"},
@@ -268,7 +280,7 @@ def test_a_project_may_override_a_project_scoped_key_and_a_profile() -> None:
             milestones=["M1"],
         )
 
-    assert faulty_paths(mutated(change)) == set()
+    assert faulty_paths(mutated(minimal_config, change)) == set()
 
 
 def test_every_default_of_the_configuration_page_is_annotated() -> None:

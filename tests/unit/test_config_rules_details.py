@@ -1,46 +1,34 @@
-from pathlib import Path
+import copy
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
-from orchestrator.config import ConfigError, Kind, Problem, load
+from orchestrator.config import Kind, Problem, from_mapping
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
-BETA = '\n[projects.beta]\ntracker_key = "BETA"\nrepositories = ["beta"]\n'
+type Refused = Callable[[dict[str, Any]], tuple[Problem, ...]]
 
-
-def example_with(tmp_path: Path, *changes: tuple[str, str], append: str = "") -> Path:
-    text = EXAMPLE.read_text(encoding="utf-8")
-    for old, new in changes:
-        assert old in text
-        text = text.replace(old, new, 1)
-    path = tmp_path / "config.toml"
-    path.write_text(text + append, encoding="utf-8")
-    return path
-
-
-def refused(path: Path) -> tuple[Problem, ...]:
-    with pytest.raises(ConfigError) as caught:
-        load(path)
-    return caught.value.problems
+READINESS = {"image": "agent-runner", "argv": ["docker", "-H", "tcp://{sidecar}:2375", "info"]}
 
 
 def test_a_project_situation_may_prepare_with_a_global_maintenance_profile(
-    tmp_path: Path,
+    minimal_config: dict[str, Any],
 ) -> None:
-    append = (
-        "\n[projects.alpha.runner.situations]\n"
-        'start_ticket = { profile = "implement", prepare = ["save-partial-state"] }\n'
-    )
+    minimal_config["runner"]["maintenance"] = {"save-partial-state": {"image": "x"}}
+    minimal_config["projects"]["alpha"]["runner"]["situations"]["start_ticket"] = {
+        "profile": "work",
+        "prepare": ["save-partial-state"],
+    }
 
-    load(example_with(tmp_path, append=append))
+    from_mapping(minimal_config)
 
 
 def test_a_situation_naming_a_missing_profile_says_it_is_not_a_runner_profile(
-    tmp_path: Path,
+    minimal_config: dict[str, Any], refused: Refused
 ) -> None:
-    path = example_with(tmp_path, ('address_review = "address"', 'address_review = "adress"'))
+    minimal_config["runner"]["situations"] = {"address_review": "adress"}
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             "runner.situations.address_review",
             Kind.UNKNOWN_REFERENCE,
@@ -50,17 +38,17 @@ def test_a_situation_naming_a_missing_profile_says_it_is_not_a_runner_profile(
 
 
 def test_a_prepare_entry_naming_a_missing_profile_says_it_is_not_a_maintenance_profile(
-    tmp_path: Path,
+    minimal_config: dict[str, Any], refused: Refused
 ) -> None:
-    path = example_with(
-        tmp_path,
-        (
-            'extra_argv = ["--resume"], prepare = ["save-partial-state"] }\naddress_review',
-            'prepare = ["save-partial-state", "gone"] }\naddress_review',
-        ),
-    )
+    minimal_config["runner"] |= {
+        "profiles": {"implement": {"image": "x"}},
+        "maintenance": {"save-partial-state": {"image": "x"}},
+        "situations": {
+            "resume_ticket": {"profile": "implement", "prepare": ["save-partial-state", "gone"]}
+        },
+    }
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             "runner.situations.resume_ticket.prepare.1",
             Kind.UNKNOWN_REFERENCE,
@@ -69,11 +57,19 @@ def test_a_prepare_entry_naming_a_missing_profile_says_it_is_not_a_maintenance_p
     )
 
 
-def test_every_project_missing_a_situation_is_reported(tmp_path: Path) -> None:
-    path = example_with(tmp_path, ('address_review = "address"\n', ""), append=BETA)
+def test_every_project_missing_a_situation_is_reported(
+    minimal_config: dict[str, Any], refused: Refused
+) -> None:
+    alpha = minimal_config["projects"]["alpha"]
+    del alpha["runner"]["situations"]["address_review"]
+    minimal_config["projects"]["beta"] = {
+        **copy.deepcopy(alpha),
+        "tracker_key": "BETA",
+        "repositories": ["beta"],
+    }
 
     message = "no profile for this situation, globally or for the project"
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem("projects.alpha.runner.situations.address_review", Kind.MISSING, message),
         Problem("projects.beta.runner.situations.address_review", Kind.MISSING, message),
     )
@@ -81,11 +77,12 @@ def test_every_project_missing_a_situation_is_reported(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("group", ["profiles", "maintenance"])
 def test_a_project_entry_without_an_image_says_it_replaces_the_global_one(
-    tmp_path: Path, group: str
+    minimal_config: dict[str, Any], refused: Refused, group: str
 ) -> None:
-    path = example_with(tmp_path, append=f'\n[projects.alpha.runner.{group}.local]\nargv = ["a"]\n')
+    alpha = minimal_config["projects"]["alpha"]["runner"]
+    alpha.setdefault(group, {})["local"] = {"argv": ["a"]}
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             f"projects.alpha.runner.{group}.local.image",
             Kind.MISSING,
@@ -94,20 +91,24 @@ def test_a_project_entry_without_an_image_says_it_replaces_the_global_one(
     )
 
 
-def test_one_unknown_placeholder_is_named_in_the_singular(tmp_path: Path) -> None:
-    path = example_with(tmp_path, ('"/implement-ticket", "{ticket}"', '"/x", "{a}"'))
+def test_one_unknown_placeholder_is_named_in_the_singular(
+    minimal_config: dict[str, Any], refused: Refused
+) -> None:
+    minimal_config["runner"]["profiles"] = {"implement": {"image": "x", "argv": ["/x", "{a}"]}}
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             "runner.profiles.implement.argv.1", Kind.UNKNOWN_PLACEHOLDER, "unknown placeholder {a}"
         ),
     )
 
 
-def test_several_unknown_placeholders_are_named_in_the_plural_in_order(tmp_path: Path) -> None:
-    path = example_with(tmp_path, ('"/implement-ticket", "{ticket}"', '"/x", "{a}-{b}"'))
+def test_several_unknown_placeholders_are_named_in_the_plural_in_order(
+    minimal_config: dict[str, Any], refused: Refused
+) -> None:
+    minimal_config["runner"]["profiles"] = {"implement": {"image": "x", "argv": ["/x", "{a}-{b}"]}}
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             "runner.profiles.implement.argv.1",
             Kind.UNKNOWN_PLACEHOLDER,
@@ -116,13 +117,19 @@ def test_several_unknown_placeholders_are_named_in_the_plural_in_order(tmp_path:
     )
 
 
-def test_a_missing_sidecar_names_the_profiles_asking_for_it(tmp_path: Path) -> None:
-    text = EXAMPLE.read_text(encoding="utf-8").replace('sidecar.image = "docker:dind"\n', "")
-    append = '\n[projects.alpha.runner.profiles.big]\nimage = "x"\nsidecar = true\n'
-    path = tmp_path / "config.toml"
-    path.write_text(text + append, encoding="utf-8")
+def test_a_missing_sidecar_names_the_profiles_asking_for_it(
+    minimal_config: dict[str, Any], refused: Refused
+) -> None:
+    minimal_config["runner"] |= {
+        "profiles": {"implement": {"image": "x", "sidecar": True}},
+        "sidecar": {"readiness": READINESS},
+    }
+    minimal_config["projects"]["alpha"]["runner"]["profiles"]["big"] = {
+        "image": "x",
+        "sidecar": True,
+    }
 
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem(
             "runner.sidecar.image",
             Kind.MISSING,
@@ -131,14 +138,13 @@ def test_a_missing_sidecar_names_the_profiles_asking_for_it(tmp_path: Path) -> N
     )
 
 
-def test_telegram_without_its_variables_says_when_they_are_required(tmp_path: Path) -> None:
-    path = example_with(
-        tmp_path,
-        ('telegram = { token_env = "TELEGRAM_TOKEN", chat_id_env = "TELEGRAM_CHAT_ID" }\n', ""),
-    )
+def test_telegram_without_its_variables_says_when_they_are_required(
+    minimal_config: dict[str, Any], refused: Refused
+) -> None:
+    minimal_config["notifications"] = {"channels": ["telegram"]}
 
     message = "required when telegram is a channel"
-    assert refused(path) == (
+    assert refused(minimal_config) == (
         Problem("notifications.telegram.chat_id_env", Kind.MISSING, message),
         Problem("notifications.telegram.token_env", Kind.MISSING, message),
     )
