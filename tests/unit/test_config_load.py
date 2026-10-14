@@ -1,4 +1,5 @@
 import dataclasses
+import tomllib
 from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -6,7 +7,7 @@ from types import MappingProxyType
 
 import pytest
 
-from orchestrator.config import Config, ConfigError, Kind, Problem, load
+from orchestrator.config import Config, ConfigError, Kind, Problem, from_mapping, load
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
 
@@ -175,6 +176,12 @@ def test_the_documented_example_loads() -> None:
 
 def test_the_path_may_be_given_as_a_string() -> None:
     assert isinstance(load(str(EXAMPLE)), Config)
+
+
+def test_a_parsed_document_builds_the_same_configuration_as_its_file() -> None:
+    document = tomllib.loads(EXAMPLE.read_text(encoding="utf-8"))
+
+    assert from_mapping(document) == load(EXAMPLE)
 
 
 def assert_frozen(value: object, where: str) -> int:

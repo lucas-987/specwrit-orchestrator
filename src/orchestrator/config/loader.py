@@ -25,6 +25,10 @@ def load(path: str | os.PathLike[str]) -> Config:
     document, problems = _read(Path(path))
     if document is None:
         raise ConfigError(problems)
+    return from_mapping(document)
+
+
+def from_mapping(document: dict[str, Any]) -> Config:
     problems = schema_problems(document)
     builder = _Builder(problems)
     config = builder.build(Config, document, "")  # pragma: no mutate
