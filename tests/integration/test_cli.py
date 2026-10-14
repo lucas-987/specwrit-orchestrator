@@ -1,9 +1,9 @@
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "docs-example.toml"
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -22,8 +22,14 @@ def test_a_valid_file_prints_valid_and_exits_zero() -> None:
     assert result.returncode == 0
 
 
-def test_an_invalid_file_lists_every_problem_on_stderr_and_exits_one() -> None:
-    result = run("config", "check", "--config", str(FIXTURES / "invalid-two-faults.toml"))
+def test_an_invalid_file_lists_every_problem_on_stderr_and_exits_one(
+    minimal_toml: str, write_config: Callable[[str], Path]
+) -> None:
+    path = write_config(
+        "unknown_top_level_key = 1\n" + minimal_toml + '\n[reconcile]\ninterval = "10s"\n'
+    )
+
+    result = run("config", "check", "--config", str(path))
     assert result.returncode == 1
     assert result.stdout == ""
     lines = result.stderr.splitlines()
