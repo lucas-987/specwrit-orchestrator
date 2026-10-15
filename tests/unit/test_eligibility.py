@@ -330,9 +330,8 @@ def test_every_ticket_of_every_milestone_gets_its_failing_rules() -> None:
     }
 
 
-@pytest.mark.scenario("M1-S06")
-def test_eligible_tickets_are_taken_in_dependency_order() -> None:
-    """Eligible tickets are taken in dependency order."""
+def test_eligible_tickets_are_ordered_by_dependency() -> None:
+    """The order of a milestone puts a blocker before what it blocks."""
     builder = given().milestone("M3")
     builder.ticket("ALPHA-13").ready()
     builder.ticket("ALPHA-12").ready()
