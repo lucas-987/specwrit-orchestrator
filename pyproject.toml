@@ -43,12 +43,13 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
 python_version = "3.12"
 strict = true
 files = ["src", "tests", "scripts"]
-mypy_path = ["src"]
+mypy_path = ["src", "tests"]
 exclude = ["^mutants/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
+pythonpath = ["tests"]
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
 ]
