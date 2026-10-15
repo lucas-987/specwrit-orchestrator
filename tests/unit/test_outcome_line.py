@@ -26,6 +26,11 @@ from orchestrator.core.values import TicketKey
             id="done-with-body",
         ),
         pytest.param(
+            "DONE: ALPHA-10 In Review\n\nmore\nlines",
+            DoneForTicket(TicketKey("ALPHA-10")),
+            id="done-with-several-lines",
+        ),
+        pytest.param(
             "BLOCKED: Which rounding applies?", Blocked("Which rounding applies?"), id="blocked"
         ),
         pytest.param("BLOCKED: first line\nsecond", Blocked("first line"), id="blocked-with-body"),
