@@ -42,6 +42,8 @@ _STOPPED = re.compile(r"STOPPED: (.*)")
 def parse_outcome_line(text: str) -> OutcomeLine:
     """Parse the first line of `text`; never raises."""
     line = text.partition("\n")[0]
+    if "\r" in line:
+        return Unparsable()
     if (match := _DONE_TICKET.fullmatch(line)) is not None:
         try:
             return DoneForTicket(TicketKey(match.group(1)))

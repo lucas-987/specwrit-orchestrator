@@ -34,6 +34,8 @@ from orchestrator.core.values import TicketKey
             "BLOCKED: Which rounding applies?", Blocked("Which rounding applies?"), id="blocked"
         ),
         pytest.param("BLOCKED: first line\nsecond", Blocked("first line"), id="blocked-with-body"),
+        pytest.param("BLOCKED:  a  q ", Blocked(" a  q "), id="blocked-text-kept-as-written"),
+        pytest.param("STOPPED:  a  r ", Stopped(" a  r "), id="stopped-text-kept-as-written"),
         pytest.param(
             "STOPPED: the spec is ambiguous", Stopped("the spec is ambiguous"), id="stopped"
         ),
@@ -69,6 +71,11 @@ def test_a_line_of_the_grammar_is_parsed(text: str, expected: OutcomeLine) -> No
         pytest.param("DONE: ALPHA-10  In Review", id="double-space-before-in"),
         pytest.param("DONE: ALPHA-10 In Review ", id="trailing-space"),
         pytest.param("DONE: ALPHA-10 In Review\r", id="trailing-carriage-return"),
+        pytest.param("BLOCKED: Which rounding?\r", id="blocked-trailing-carriage-return"),
+        pytest.param("BLOCKED: Which\rrounding?", id="blocked-inner-carriage-return"),
+        pytest.param("STOPPED: the spec is ambiguous\r", id="stopped-trailing-carriage-return"),
+        pytest.param("STOPPED: the spec\ris ambiguous", id="stopped-inner-carriage-return"),
+        pytest.param("DONE: 2 pull requests\r", id="count-trailing-carriage-return"),
         pytest.param(" DONE: ALPHA-10 In Review", id="leading-space"),
         pytest.param("\tDONE: ALPHA-10 In Review", id="leading-tab"),
         pytest.param("DONE: alpha-10 In Review", id="lowercase-key"),
@@ -110,7 +117,7 @@ def test_a_very_long_line_is_parsed_whole() -> None:
 _GRAMMAR = re.compile(
     r"(?:DONE: [A-Z][A-Z0-9]+-[0-9]+ In Review"
     r"|DONE: [1-9][0-9]{0,8} pull requests"
-    r"|(?:BLOCKED|STOPPED): [^\n]*[^\s][^\n]*)"
+    r"|(?:BLOCKED|STOPPED): [^\n\r]*[^\s][^\n\r]*)"
 )
 
 
