@@ -1,5 +1,5 @@
-from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -18,10 +18,18 @@ from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAc
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey
 from support.configs import a_project_config
+from support.histories import (
+    BEFORE_START,
+    FIRST,
+    JUST_FAILED,
+    RESUMED,
+    RESUMED_IN_AN_EARLIER_ENTRY,
+    Past,
+    worked,
+)
 from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 
 ALPHA_10 = TicketKey("ALPHA-10")
-BEFORE_START = ENTERED - timedelta(days=1)
 DELIVERED_LINE = "DONE: ALPHA-10 In Review"
 ADDRESSED = "Changes addressed — see the pull request replies"
 
@@ -367,42 +375,6 @@ def test_a_review_round_is_not_reported_here(message: str) -> None:
     decision = reconcile(collected(Situation.ADDRESS_REVIEW, message=message))
 
     assert [a for a in decision.actions if isinstance(a, Notify)] == []
-
-
-@dataclass(frozen=True)
-class Past:
-    """An attempt of ALPHA-10; `state` None means it has just exited with code 1."""
-
-    situation: Situation
-    requested_entered: datetime
-    state: AttemptState | None = AttemptState.AGENT_STOPPED
-    counts: bool = True
-
-
-FIRST = Past(Situation.START_TICKET, BEFORE_START)
-RESUMED = Past(Situation.RESUME_TICKET, ENTERED)
-RESUMED_IN_AN_EARLIER_ENTRY = Past(Situation.RESUME_TICKET, BEFORE_START)
-JUST_FAILED = Past(Situation.RESUME_TICKET, ENTERED, state=None)
-
-
-def worked(*attempts: Past) -> SnapshotBuilder:
-    """ALPHA-10 entered `being_worked` at ENTERED and went through `attempts`, oldest first."""
-    builder = given().milestone("M3").ticket("ALPHA-10").being_worked()
-    for past in attempts:
-        builder = (
-            builder.attempt_of("ALPHA-10")
-            .in_situation(past.situation)
-            .requested_in_state_entered_at(past.requested_entered)
-        )
-        if past.situation is Situation.START_TICKET:
-            builder = builder.moved_to_state_entered_at(ENTERED)
-        if not past.counts:
-            builder = builder.not_counting_against_the_budget()
-        if past.state is None:
-            builder = builder.ran_for(timedelta(hours=1)).collecting().exit_code(1)
-        else:
-            builder = builder.ended(past.state)
-    return builder
 
 
 def held_notice(attempt: int, outcome: str) -> Notify:
