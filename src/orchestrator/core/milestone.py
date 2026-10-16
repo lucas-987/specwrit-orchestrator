@@ -59,6 +59,7 @@ def _planned(facts: MilestoneFacts) -> bool:
     return all(ticket.state is WorkflowState.NOT_READY for ticket in facts.milestone.tickets)
 
 
+# The catch-all row: whatever no row above selects waits for the human.
 def _awaiting_human(facts: MilestoneFacts) -> bool:
     return True
 
