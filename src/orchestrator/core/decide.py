@@ -21,6 +21,7 @@ from orchestrator.core.decision import (
     Severity,
     StartSession,
     StopSession,
+    TrackerStep,
 )
 from orchestrator.core.eligibility import dependency_order, failing_rules
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
@@ -97,6 +98,10 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
             elif slots > 0 and started is not None:
                 slots -= 1
                 actions += _start(snapshot, config, facts, started)
+        elif phase is MilestonePhase.MERGED:
+            actions += _finish(facts)
+        elif phase is MilestonePhase.DONE:
+            actions.append(_report(snapshot, milestone))
         elif phase is MilestonePhase.AWAITING_HUMAN:
             actions.append(_awaiting_human(snapshot, facts))
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
@@ -457,6 +462,30 @@ def _degraded(snapshot: Snapshot, name: str, reason: str, rule: str) -> Notify:
         severity=Severity.CRITICAL,
         subject=f"{snapshot.project}:{name}",
         one_time=False,
+    )
+
+
+def _finish(facts: MilestoneFacts) -> list[Action]:
+    return [
+        TrackerStep(
+            rule="milestone.finish",
+            reason=f"{ticket.key} is awaiting review and every pull request of "
+            f"{facts.milestone.key} is merged",
+            action=MoveTicket(ticket=ticket.key, transition=TransitionKey.FINISH),
+        )
+        for ticket in facts.tickets
+        if ticket.state is WorkflowState.AWAITING_REVIEW
+    ]
+
+
+def _report(snapshot: Snapshot, milestone: MilestoneSnapshot) -> Notify:
+    return Notify(
+        rule="milestone.report",
+        reason=f"every ticket of {milestone.key} is finished",
+        event="milestone.done",
+        severity=Severity.INFO,
+        subject=f"{snapshot.project}:{milestone.key}",
+        one_time=True,
     )
 
 

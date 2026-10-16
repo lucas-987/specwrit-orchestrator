@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from orchestrator.core.attempts import AttemptRecord
 from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
-from orchestrator.core.snapshot import MilestoneSnapshot, Ticket
+from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
 from orchestrator.core.values import TicketKey
 from orchestrator.core.workflow import WorkflowState
 
@@ -54,6 +54,26 @@ def facts_of(
     )
 
 
+def _done(facts: MilestoneFacts) -> bool:
+    return bool(facts.tickets) and all(
+        ticket.state is WorkflowState.FINISHED for ticket in facts.tickets
+    )
+
+
+def _merged(facts: MilestoneFacts) -> bool:
+    pull_requests = facts.milestone.pull_requests
+    return (
+        bool(pull_requests)
+        and all(pull_request.state is PullRequestState.MERGED for pull_request in pull_requests)
+        and any(ticket.state is not WorkflowState.FINISHED for ticket in facts.tickets)
+    )
+
+
+def _in_review(facts: MilestoneFacts) -> bool:
+    states = {pull_request.state for pull_request in facts.milestone.pull_requests}
+    return PullRequestState.OPEN in states and PullRequestState.NONE not in states
+
+
 def _implementing(facts: MilestoneFacts) -> bool:
     return (
         any(ticket.state is WorkflowState.BEING_WORKED for ticket in facts.tickets)
@@ -74,6 +94,9 @@ def _awaiting_human(facts: MilestoneFacts) -> bool:
 # `planned` comes before `awaiting_human`: a milestone of `not_ready` tickets alone also
 # matches the condition of `awaiting_human`, and the table means it to be `planned`.
 _ROWS: tuple[tuple[MilestonePhase, Callable[[MilestoneFacts], bool]], ...] = (
+    (MilestonePhase.DONE, _done),
+    (MilestonePhase.MERGED, _merged),
+    (MilestonePhase.IN_REVIEW, _in_review),
     (MilestonePhase.IMPLEMENTING, _implementing),
     (MilestonePhase.PLANNED, _planned),
     (MilestonePhase.AWAITING_HUMAN, _awaiting_human),
