@@ -1,0 +1,140 @@
+"""A store keeping everything in memory, with the semantics the protocol states."""
+
+import dataclasses
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from orchestrator.core.attempts import AttemptRecord, AttemptState
+from orchestrator.core.decision import Severity
+from orchestrator.core.snapshot import Hold, Pause
+from orchestrator.core.store import (
+    AttemptTransition,
+    DecisionEntry,
+    NoSuchAttempt,
+    NoSuchNotification,
+    OutboxEntry,
+)
+from orchestrator.core.tracker_actions import TrackerAction
+from orchestrator.core.values import Attempt, ProjectId, SessionId, TicketKey
+
+type _AttemptKey = tuple[SessionId, Attempt]
+
+
+@dataclass
+class FakeStore:
+    _attempts: dict[_AttemptKey, tuple[ProjectId, AttemptRecord]] = field(default_factory=dict)
+    _transitions: dict[_AttemptKey, list[AttemptTransition]] = field(default_factory=dict)
+    _holds: dict[TicketKey, tuple[ProjectId, Hold]] = field(default_factory=dict)
+    _pauses: dict[ProjectId, Pause] = field(default_factory=dict)
+    _kill_switch: bool = False
+    _decisions: list[DecisionEntry] = field(default_factory=list)
+    _outbox: dict[int, OutboxEntry] = field(default_factory=dict)
+
+    def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]:
+        return tuple(record for owner, record in self._attempts.values() if owner == project)
+
+    def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
+        self._attempts[(record.session, record.number)] = (project, record)
+
+    def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
+        project, record = self._attempt(session, attempt)
+        pending = list(record.pending_actions)
+        if action in pending:
+            pending.remove(action)
+        self._attempts[(session, attempt)] = (
+            project,
+            dataclasses.replace(record, pending_actions=tuple(pending)),
+        )
+
+    def record_transition(
+        self,
+        session: SessionId,
+        attempt: Attempt,
+        to_state: AttemptState,
+        at: datetime,
+        reason: str | None,
+    ) -> None:
+        _, record = self._attempt(session, attempt)
+        history = self._transitions.setdefault((session, attempt), [])
+        history.append(
+            AttemptTransition(
+                attempt=record.id,
+                seq=len(history) + 1,
+                from_state=history[-1].to_state if history else None,
+                to_state=to_state,
+                at=at,
+                reason=reason,
+            )
+        )
+
+    def transitions(self, session: SessionId, attempt: Attempt) -> tuple[AttemptTransition, ...]:
+        return tuple(self._transitions.get((session, attempt), ()))
+
+    def holds(self, project: ProjectId) -> tuple[Hold, ...]:
+        return tuple(hold for owner, hold in self._holds.values() if owner == project)
+
+    def put_hold(self, project: ProjectId, hold: Hold) -> None:
+        self._holds[hold.ticket] = (project, hold)
+
+    def release_hold(self, ticket: TicketKey) -> None:
+        self._holds.pop(ticket, None)
+
+    def pause(self, project: ProjectId) -> Pause | None:
+        return self._pauses.get(project)
+
+    def set_pause(self, project: ProjectId, pause: Pause) -> None:
+        self._pauses[project] = pause
+
+    def clear_pause(self, project: ProjectId) -> None:
+        self._pauses.pop(project, None)
+
+    def kill_switch(self) -> bool:
+        return self._kill_switch
+
+    def set_kill_switch(self, on: bool) -> None:
+        self._kill_switch = on
+
+    def record_decision(self, entry: DecisionEntry) -> None:
+        self._decisions.append(entry)
+
+    def decisions(self, project: ProjectId) -> tuple[DecisionEntry, ...]:
+        return tuple(entry for entry in self._decisions if entry.project == project)
+
+    def enqueue(
+        self, event: str, subject: str, severity: Severity, message: str, created_at: datetime
+    ) -> OutboxEntry:
+        entry = OutboxEntry(
+            id=len(self._outbox) + 1,
+            event=event,
+            subject=subject,
+            severity=severity,
+            message=message,
+            created_at=created_at,
+        )
+        self._outbox[entry.id] = entry
+        return entry
+
+    def unsent(self) -> tuple[OutboxEntry, ...]:
+        return tuple(entry for entry in self._outbox.values() if entry.sent_at is None)
+
+    def mark_sent(self, notification: int, at: datetime) -> None:
+        entry = self._notification(notification)
+        self._outbox[notification] = dataclasses.replace(entry, sent_at=at)
+
+    def mark_failed(self, notification: int, error: str) -> None:
+        entry = self._notification(notification)
+        self._outbox[notification] = dataclasses.replace(
+            entry, attempts=entry.attempts + 1, last_error=error
+        )
+
+    def _attempt(self, session: SessionId, attempt: Attempt) -> tuple[ProjectId, AttemptRecord]:
+        found = self._attempts.get((session, attempt))
+        if found is None:
+            raise NoSuchAttempt(f"no attempt {attempt} of the session {session}")
+        return found
+
+    def _notification(self, notification: int) -> OutboxEntry:
+        found = self._outbox.get(notification)
+        if found is None:
+            raise NoSuchNotification(f"no notification {notification} in the outbox")
+        return found

@@ -2,6 +2,7 @@
 
 from support.fakes.engine import FakeEngine, Stopped
 from support.fakes.misc import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier
+from support.fakes.store import FakeStore
 from support.fakes.tracker import (
     BOARD,
     STATUSES,
@@ -20,6 +21,7 @@ __all__ = [
     "FakeEngine",
     "FakeHeartbeat",
     "FakeNotifier",
+    "FakeStore",
     "FakeTracker",
     "MoveMade",
     "Stopped",
