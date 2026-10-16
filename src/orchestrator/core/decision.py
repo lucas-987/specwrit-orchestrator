@@ -85,9 +85,11 @@ class EndPause(Action):
 
 @dataclass(frozen=True, kw_only=True)
 class RecordOutcome(Action):
-    """The outcome of a collected attempt, stored with the tracker actions it owes, in order."""
+    """The outcome of a collected attempt, stored with the tracker actions it owes, in order.
 
-    ticket: TicketKey
+    `ticket` is None for a publishing session."""
+
+    ticket: TicketKey | None
     session: SessionId
     attempt: Attempt
     outcome: AttemptState

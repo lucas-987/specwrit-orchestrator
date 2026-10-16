@@ -33,7 +33,12 @@ from orchestrator.core.eligibility import dependency_order, failing_rules
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.profiles import Value, render
 from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.session import actions_after, compute_outcome, reached_timeout
+from orchestrator.core.session import (
+    actions_after,
+    compute_outcome,
+    publication_links,
+    reached_timeout,
+)
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
@@ -229,7 +234,10 @@ def _in_order(snapshot: Snapshot) -> list[MilestoneSnapshot]:
 def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     actions: list[Action] = []
     for attempt in snapshot.attempts:
-        if attempt.state is not AttemptState.COLLECTING or attempt.ticket is None:
+        if attempt.state is not AttemptState.COLLECTING:
+            continue
+        if attempt.ticket is None:
+            actions += _collect_publication(snapshot, attempt)
             continue
         outcome = compute_outcome(
             situation=attempt.situation,
@@ -253,6 +261,79 @@ def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
         if attempt.situation is not Situation.ADDRESS_REVIEW:
             actions += _react(snapshot, config, attempt, outcome)
     return actions
+
+
+def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
+    milestone = next((m for m in snapshot.milestones if m.key == attempt.milestone), None)
+    outcome = compute_outcome(
+        situation=attempt.situation,
+        ticket=None,
+        exit_code=attempt.exit_code,
+        output=attempt.output,
+        pull_requests=() if milestone is None else milestone.pull_requests,
+        cancelled=attempt.stop is StopCause.OPERATOR,
+        timed_out=attempt.stop is StopCause.TIMEOUT,
+    )
+    if milestone is None:
+        return [_publication_record(attempt, outcome, ())]
+    if outcome is not AttemptState.DELIVERED:
+        return [
+            _publication_record(attempt, outcome, ()),
+            *_hold_publication(snapshot, attempt, milestone, outcome),
+        ]
+    links = publication_links(milestone)
+    return [
+        _publication_record(attempt, outcome, (PostComment(issue=milestone.issue, text=links),)),
+        Notify(
+            rule="milestone.published",
+            reason=f"{attempt.id} ended {outcome.value}",
+            event="milestone.published",
+            severity=Severity.INFO,
+            subject=f"{snapshot.project}:{milestone.key}",
+            one_time=True,
+            message=links,
+        ),
+    ]
+
+
+def _publication_record(
+    attempt: AttemptRecord, outcome: AttemptState, tracker_actions: tuple[TrackerAction, ...]
+) -> RecordOutcome:
+    return RecordOutcome(
+        rule="attempt.collect",
+        reason=f"{attempt.id} ended {outcome.value}",
+        ticket=None,
+        session=attempt.session,
+        attempt=attempt.number,
+        outcome=outcome,
+        tracker_actions=tracker_actions,
+    )
+
+
+def _hold_publication(
+    snapshot: Snapshot, attempt: AttemptRecord, milestone: MilestoneSnapshot, outcome: AttemptState
+) -> list[Action]:
+    return [
+        HoldTicket(
+            rule="ticket.hold",
+            reason=f"{attempt.id} ended {outcome.value}: publishing is not retried",
+            ticket=milestone.issue,
+            hold=HoldReason.PUBLISH_FAILED,
+            state_entered_at=attempt.requested_at,
+        ),
+        Notify(
+            rule="ticket.held",
+            reason=HoldReason.PUBLISH_FAILED.value,
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:{milestone.issue}",
+            one_time=False,
+            message=(
+                f"{milestone.issue} is held: publishing {milestone.key} ended "
+                f"{outcome.value}, not retried"
+            ),
+        ),
+    ]
 
 
 def _react(

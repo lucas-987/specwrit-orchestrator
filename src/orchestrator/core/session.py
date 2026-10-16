@@ -11,7 +11,7 @@ from orchestrator.core.outcome_line import (
     parse_outcome_line,
 )
 from orchestrator.core.output import ParsedOutput
-from orchestrator.core.snapshot import PullRequest, PullRequestState
+from orchestrator.core.snapshot import MilestoneSnapshot, PullRequest, PullRequestState
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import TicketKey
 from orchestrator.core.workflow import TransitionKey
@@ -80,3 +80,12 @@ def actions_after(
     if situation is Situation.ADDRESS_REVIEW:
         return (submit, PostComment(issue=ticket, text=ADDRESSED))
     return (submit,)
+
+
+def publication_links(milestone: MilestoneSnapshot) -> str:
+    """The fixed text and the links of the milestone's pull requests, by repository name."""
+    lines = [f"Pull requests of {milestone.key}:"]
+    for pull_request in sorted(milestone.pull_requests, key=lambda p: p.repository):
+        assert pull_request.url is not None  # a published milestone has every pull request open
+        lines.append(f"- {pull_request.repository}: {pull_request.url}")
+    return "\n".join(lines)

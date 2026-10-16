@@ -185,12 +185,6 @@ def test_an_attempt_already_ended_is_not_collected_again() -> None:
     assert recorded(reconcile(builder)) == []
 
 
-def test_a_publishing_attempt_is_left_to_the_publication() -> None:
-    builder = given().milestone("M3").ticket("ALPHA-10").finished().publish_attempt().collecting()
-
-    assert recorded(reconcile(builder.exit_code(0))) == []
-
-
 @pytest.mark.parametrize(
     "overlay",
     ["paused", "kill_switch", "failing_precondition"],
