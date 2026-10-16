@@ -48,6 +48,9 @@ _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 _RESUMED_AFTER = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
+_TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
+_REVIEW_ROUNDS = frozenset((Situation.ADDRESS_REVIEW,))
+_ROUND_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
 
 
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
@@ -109,6 +112,12 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
             elif slots > 0 and started is not None:
                 slots -= 1
                 actions += _start(snapshot, config, facts, started)
+        elif phase is MilestonePhase.ADDRESSING_REVIEW:
+            if slots > 0 and not facts.active:
+                round_ = _review_round(snapshot, config, facts, order.tickets)
+                if round_ is not None:
+                    slots -= 1
+                    actions.append(round_)
         elif phase is MilestonePhase.MERGED:
             actions += _finish(facts)
         elif phase is MilestonePhase.READY_TO_PUBLISH:
@@ -260,6 +269,8 @@ def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
         )
         if attempt.situation is not Situation.ADDRESS_REVIEW:
             actions += _react(snapshot, config, attempt, outcome)
+        elif outcome in _ROUND_RUN_AGAIN_AFTER:
+            actions += _hold_if_spent(snapshot, config, attempt, outcome)
     return actions
 
 
@@ -461,27 +472,46 @@ def _resumptions(snapshot: Snapshot, session: SessionId, entered: datetime) -> i
 def _resumable(
     snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
 ) -> dict[TicketKey, AttemptState]:
+    return {
+        ticket.key: last.state
+        for ticket, last in _interrupted(snapshot, milestone, _TICKET_SESSIONS, _RESUMED_AFTER)
+        if _may_run_again(snapshot, config, ticket, last)
+    }
+
+
+def _interrupted(
+    snapshot: Snapshot,
+    milestone: MilestoneSnapshot,
+    situations: frozenset[Situation],
+    states: frozenset[AttemptState],
+) -> list[tuple[Ticket, AttemptRecord]]:
     held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
-    resumable: dict[TicketKey, AttemptState] = {}
+    interrupted: list[tuple[Ticket, AttemptRecord]] = []
     for ticket in milestone.tickets:
         last = _latest_attempt(snapshot, ticket.key)
-        entered = ticket.state_entered_at
         if (
             ticket.state is WorkflowState.BEING_WORKED
-            and held.get(ticket.key) != entered
+            and held.get(ticket.key) != ticket.state_entered_at
             and last is not None
-            and last.state in _RESUMED_AFTER
-            and last.situation in (Situation.START_TICKET, Situation.RESUME_TICKET)
-            and last.ended_at is not None
-            and last.ended_at + config.retry_backoff <= snapshot.now
-            and _created_entry(last, entered)
-            and (
-                last.state is AttemptState.USAGE_LIMITED
-                or _resumptions(snapshot, last.session, entered) < config.auto_resume
-            )
+            and last.state in states
+            and last.situation in situations
+            and _created_entry(last, ticket.state_entered_at)
         ):
-            resumable[ticket.key] = last.state
-    return resumable
+            interrupted.append((ticket, last))
+    return interrupted
+
+
+def _may_run_again(
+    snapshot: Snapshot, config: ProjectConfig, ticket: Ticket, last: AttemptRecord
+) -> bool:
+    return (
+        last.ended_at is not None
+        and last.ended_at + config.retry_backoff <= snapshot.now
+        and (
+            last.state is AttemptState.USAGE_LIMITED
+            or _resumptions(snapshot, last.session, ticket.state_entered_at) < config.auto_resume
+        )
+    )
 
 
 def _latest_attempt(snapshot: Snapshot, ticket: TicketKey) -> AttemptRecord | None:
@@ -668,6 +698,70 @@ def _resume(
         reason=f"{ticket} can be resumed: attempt {attempt} ended and the backoff passed",
         tracker_actions=(PostComment(issue=ticket, text="Resumed"),),
         counts_against_budget=after is not AttemptState.USAGE_LIMITED,
+    )
+
+
+def _review_round(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    order: tuple[TicketKey, ...],
+) -> StartSession | None:
+    interrupted = {
+        ticket.key: (ticket, last)
+        for ticket, last in _interrupted(
+            snapshot, facts.milestone, _REVIEW_ROUNDS, _ROUND_RUN_AGAIN_AFTER
+        )
+    }
+    if interrupted:
+        again = next(
+            (
+                key
+                for key in order
+                if key in interrupted and _may_run_again(snapshot, config, *interrupted[key])
+            ),
+            None,
+        )
+        return None if again is None else _address_again(snapshot, config, facts, again)
+    waiting = {t.key for t in facts.tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
+    first = next((key for key in order if key in waiting), None)
+    return None if first is None else _address_next(snapshot, config, facts, first)
+
+
+def _address_next(
+    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+) -> StartSession:
+    milestone = facts.milestone.key
+    return _session(
+        snapshot,
+        config,
+        milestone,
+        ticket,
+        Situation.ADDRESS_REVIEW,
+        rule="review.address_next",
+        reason=f"{ticket} has changes to address and comes first in {milestone}",
+        tracker_actions=(
+            MoveTicket(ticket=ticket, transition=TransitionKey.RESUME),
+            PostComment(issue=ticket, text="Addressing review"),
+        ),
+    )
+
+
+def _address_again(
+    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+) -> StartSession:
+    session = SessionId(str(ticket))
+    attempt = sum(1 for a in snapshot.attempts if a.session == session)
+    return _session(
+        snapshot,
+        config,
+        facts.milestone.key,
+        ticket,
+        Situation.ADDRESS_REVIEW,
+        rule="review.address_again",
+        reason=f"{ticket} can address its review again: attempt {attempt} ended and the "
+        "backoff passed",
+        tracker_actions=(),
     )
 
 

@@ -11,7 +11,7 @@ from orchestrator.core.attempts import AttemptRecord, Situation
 from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
 from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
-from orchestrator.core.values import TicketKey
+from orchestrator.core.values import SessionId, TicketKey
 from orchestrator.core.workflow import WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
@@ -26,6 +26,7 @@ class MilestoneFacts:
     milestone: MilestoneSnapshot
     startable: tuple[TicketKey, ...]
     active: tuple[AttemptRecord, ...]
+    reviewing: frozenset[TicketKey]
 
     @property
     def tickets(self) -> tuple[Ticket, ...]:
@@ -40,6 +41,9 @@ def facts_of(
     failing: Mapping[TicketKey, tuple[EligibilityRule, ...]],
     attempts: Sequence[AttemptRecord],
 ) -> MilestoneFacts:
+    latest = {
+        attempt.session: attempt for attempt in sorted(attempts, key=lambda a: a.number.number)
+    }
     return MilestoneFacts(
         milestone=milestone,
         startable=tuple(
@@ -51,6 +55,12 @@ def facts_of(
             attempt
             for attempt in attempts
             if attempt.milestone == milestone.key and not attempt.state.is_terminal
+        ),
+        reviewing=frozenset(
+            ticket.key
+            for ticket in milestone.tickets
+            if SessionId(str(ticket.key)) in latest
+            and latest[SessionId(str(ticket.key))].situation is Situation.ADDRESS_REVIEW
         ),
     )
 
@@ -67,6 +77,17 @@ def _merged(facts: MilestoneFacts) -> bool:
         bool(pull_requests)
         and all(pull_request.state is PullRequestState.MERGED for pull_request in pull_requests)
         and any(ticket.state is not WorkflowState.FINISHED for ticket in facts.tickets)
+    )
+
+
+def _addressing_review(facts: MilestoneFacts) -> bool:
+    return _in_review(facts) and (
+        any(ticket.state is WorkflowState.CHANGES_TO_ADDRESS for ticket in facts.tickets)
+        or any(attempt.situation is Situation.ADDRESS_REVIEW for attempt in facts.active)
+        or any(
+            ticket.state is WorkflowState.BEING_WORKED and ticket.key in facts.reviewing
+            for ticket in facts.tickets
+        )
     )
 
 
@@ -115,6 +136,7 @@ def _awaiting_human(facts: MilestoneFacts) -> bool:
 _ROWS: tuple[tuple[MilestonePhase, Callable[[MilestoneFacts], bool]], ...] = (
     (MilestonePhase.DONE, _done),
     (MilestonePhase.MERGED, _merged),
+    (MilestonePhase.ADDRESSING_REVIEW, _addressing_review),
     (MilestonePhase.IN_REVIEW, _in_review),
     (MilestonePhase.PUBLISHING, _publishing),
     (MilestonePhase.READY_TO_PUBLISH, _ready_to_publish),

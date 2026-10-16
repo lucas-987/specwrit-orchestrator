@@ -1,0 +1,593 @@
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from orchestrator.core.attempts import AttemptState, Situation
+from orchestrator.core.decide import decide
+from orchestrator.core.decision import (
+    Action,
+    Decision,
+    HoldTicket,
+    MilestonePhase,
+    Notify,
+    RecordOutcome,
+    Severity,
+    StartSession,
+)
+from orchestrator.core.project_config import ProjectConfig
+from orchestrator.core.snapshot import HoldReason, PullRequestState
+from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.workflow import TransitionKey
+from support.configs import a_project_config, with_situation
+from support.histories import BEFORE_START, FIRST, Past, worked
+from support.snapshots import ENTERED, SnapshotBuilder, given
+
+M3 = Milestone("M3")
+BACKOFF = timedelta(minutes=10)
+ROUND_STOPPED_A_WHILE_AGO = Past(Situation.ADDRESS_REVIEW, BEFORE_START, ended_ago=BACKOFF)
+ANOTHER_ROUND = Past(Situation.ADDRESS_REVIEW, ENTERED, ended_ago=BACKOFF)
+ADDRESSING = (
+    MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.RESUME),
+    PostComment(issue=TicketKey("ALPHA-10"), text="Addressing review"),
+)
+
+
+def a_config(**changes: object) -> ProjectConfig:
+    return with_situation(
+        a_project_config(
+            **({"retry_backoff": BACKOFF, "repositories": ("alpha", "alpha-spec")} | changes)
+        ),
+        Situation.ADDRESS_REVIEW,
+        profile="address",
+        argv=("--address", "{ticket}", "--tag", "{session}-a{attempt}"),
+        prepare=("reset-workspace",),
+        timeout=timedelta(hours=2),
+    )
+
+
+def in_review() -> SnapshotBuilder:
+    return given(repositories=("alpha", "alpha-spec")).milestone("M3").pull_requests_open()
+
+
+def reconcile(builder: SnapshotBuilder, **changes: object) -> Decision:
+    return decide(builder.build(), a_config(**changes))
+
+
+def actions_of(builder: SnapshotBuilder, **changes: object) -> tuple[Action, ...]:
+    return reconcile(builder, **changes).actions
+
+
+def round_of(
+    ticket: str,
+    *,
+    attempt: int = 1,
+    rule: str = "review.address_next",
+    reason: str | None = None,
+    tracker_actions: tuple[TrackerAction, ...] | None = None,
+) -> StartSession:
+    key = TicketKey(ticket)
+    return StartSession(
+        rule=rule,
+        reason=reason or f"{ticket} has changes to address and comes first in {M3}",
+        situation=Situation.ADDRESS_REVIEW,
+        ticket=key,
+        milestone=M3,
+        session=SessionId(ticket),
+        attempt=Attempt(attempt),
+        profile="address",
+        argv=("--address", ticket, "--tag", f"{ticket}-a{attempt}"),
+        prepare=("reset-workspace",),
+        timeout=timedelta(hours=2),
+        tracker_actions=(
+            (
+                MoveTicket(ticket=key, transition=TransitionKey.RESUME),
+                PostComment(issue=key, text="Addressing review"),
+            )
+            if tracker_actions is None
+            else tracker_actions
+        ),
+    )
+
+
+def second_round(attempt: int) -> StartSession:
+    return round_of(
+        "ALPHA-10",
+        attempt=attempt,
+        rule="review.address_again",
+        reason=f"ALPHA-10 can address its review again: attempt {attempt - 1} ended and the "
+        "backoff passed",
+        tracker_actions=(),
+    )
+
+
+@pytest.mark.scenario("M1-S10")
+def test_changes_requested_are_addressed_one_ticket_at_a_time_in_dependency_order() -> None:
+    """Changes requested are addressed one ticket at a time, in dependency order."""
+    both = (
+        in_review()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+        .ticket("ALPHA-10")
+        .changes_to_address()
+        .blocks("ALPHA-11")
+    )
+
+    first = reconcile(both)
+
+    assert first.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert first.actions == (
+        round_of(
+            "ALPHA-10",
+            reason="ALPHA-10 has changes to address and comes first in M3",
+        ),
+    )
+
+    delivered = (
+        in_review()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+        .ticket("ALPHA-10")
+        .awaiting_review()
+        .blocks("ALPHA-11")
+        .attempt_of("ALPHA-10")
+        .in_situation(Situation.ADDRESS_REVIEW)
+        .ended(AttemptState.DELIVERED)
+    )
+
+    second = reconcile(delivered)
+
+    assert second.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert second.actions == (round_of("ALPHA-11"),)
+
+
+def row_start_ticket() -> SnapshotBuilder:
+    return given().milestone("M3").ticket("ALPHA-10").ready()
+
+
+def row_resume_ticket() -> SnapshotBuilder:
+    return worked(replace(FIRST, ended_ago=BACKOFF))
+
+
+def row_address_review() -> SnapshotBuilder:
+    return given().milestone("M3").pull_requests_open().ticket("ALPHA-10").changes_to_address()
+
+
+@pytest.mark.scenario("M1-S28")
+@pytest.mark.parametrize(
+    ("builder", "situation", "tracker_actions"),
+    [
+        pytest.param(
+            row_start_ticket,
+            Situation.START_TICKET,
+            (
+                MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.START),
+                PostComment(issue=TicketKey("ALPHA-10"), text="Picked up"),
+            ),
+            id="ready-to-pick",
+        ),
+        pytest.param(
+            row_resume_ticket,
+            Situation.RESUME_TICKET,
+            (PostComment(issue=TicketKey("ALPHA-10"), text="Resumed"),),
+            id="being-worked-after-a-stopped-attempt",
+        ),
+        pytest.param(
+            row_address_review,
+            Situation.ADDRESS_REVIEW,
+            ADDRESSING,
+            id="changes-to-address-with-pull-requests-open",
+        ),
+    ],
+)
+def test_the_moves_before_a_session_depend_on_its_situation(
+    builder: Callable[[], SnapshotBuilder],
+    situation: Situation,
+    tracker_actions: tuple[TrackerAction, ...],
+) -> None:
+    """The moves before a session depend on its situation."""
+    (start,) = [
+        action
+        for action in actions_of(builder(), repositories=("alpha",))
+        if isinstance(action, StartSession) and action.ticket == TicketKey("ALPHA-10")
+    ]
+
+    assert (start.situation, start.tracker_actions) == (situation, tracker_actions)
+
+
+def test_a_review_round_active_starts_no_second_round() -> None:
+    running = (
+        in_review()
+        .ticket("ALPHA-10")
+        .being_worked()
+        .attempt_of("ALPHA-10")
+        .in_situation(Situation.ADDRESS_REVIEW)
+        .requested_in_state_entered_at(BEFORE_START)
+        .moved_to_state_entered_at(ENTERED)
+        .running()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+    )
+
+    decision = reconcile(running, max_concurrent=2)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == ()
+
+
+def test_a_session_of_another_kind_active_in_the_milestone_starts_no_round() -> None:
+    busy = (
+        in_review()
+        .ticket("ALPHA-10")
+        .changes_to_address()
+        .ticket("ALPHA-12")
+        .being_worked()
+        .attempt_of("ALPHA-12")
+        .running()
+    )
+
+    assert actions_of(busy, max_concurrent=2) == ()
+
+
+def test_a_round_needs_a_free_session_slot() -> None:
+    busy = (
+        in_review()
+        .ticket("ALPHA-10")
+        .changes_to_address()
+        .milestone("M4")
+        .ticket("ALPHA-20")
+        .being_worked()
+        .attempt_of("ALPHA-20")
+        .running()
+    )
+
+    assert actions_of(busy) == ()
+    assert actions_of(busy, max_concurrent=2) == (round_of("ALPHA-10"),)
+
+
+@pytest.mark.parametrize("overlay", ["paused", "kill_switch"])
+def test_a_paused_project_or_the_kill_switch_starts_no_round(overlay: str) -> None:
+    builder = getattr(in_review().ticket("ALPHA-10").changes_to_address(), overlay)()
+
+    decision = reconcile(builder)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == ()
+
+
+def test_a_ticket_to_address_while_one_pull_request_is_merged_and_another_open() -> None:
+    builder = (
+        given(repositories=("alpha", "alpha-spec"))
+        .milestone("M3")
+        .pull_request("alpha", PullRequestState.MERGED)
+        .pull_request("alpha-spec", PullRequestState.OPEN)
+        .ticket("ALPHA-10")
+        .changes_to_address()
+    )
+
+    decision = reconcile(builder)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == (round_of("ALPHA-10"),)
+
+
+@pytest.mark.parametrize(
+    ("alpha", "spec", "phase"),
+    [
+        pytest.param(
+            PullRequestState.OPEN,
+            PullRequestState.NONE,
+            MilestonePhase.AWAITING_HUMAN,
+            id="one-pull-request-missing",
+        ),
+        pytest.param(
+            PullRequestState.MERGED, PullRequestState.MERGED, MilestonePhase.MERGED, id="all-merged"
+        ),
+    ],
+)
+def test_without_an_open_pull_request_in_every_repository_no_round_starts(
+    alpha: PullRequestState, spec: PullRequestState, phase: MilestonePhase
+) -> None:
+    builder = (
+        given(repositories=("alpha", "alpha-spec"))
+        .milestone("M3")
+        .pull_request("alpha", alpha)
+        .pull_request("alpha-spec", spec)
+        .ticket("ALPHA-10")
+        .changes_to_address()
+    )
+
+    decision = reconcile(builder)
+
+    assert decision.phases == {M3: phase}
+    assert [a for a in decision.actions if isinstance(a, StartSession)] == []
+
+
+def test_a_review_round_wins_over_a_ticket_ready_to_pick() -> None:
+    builder = in_review().ticket("ALPHA-10").changes_to_address().ticket("ALPHA-11").ready()
+
+    decision = reconcile(builder, max_concurrent=2)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == (round_of("ALPHA-10"),)
+
+
+def test_two_tickets_without_dependency_are_taken_by_tracker_rank() -> None:
+    builder = (
+        in_review()
+        .ticket("ALPHA-10")
+        .changes_to_address()
+        .rank("0002")
+        .ticket("ALPHA-11")
+        .changes_to_address()
+        .rank("0001")
+    )
+
+    assert actions_of(builder) == (round_of("ALPHA-11"),)
+
+
+def test_only_a_ticket_to_address_gets_a_round() -> None:
+    builder = (
+        in_review()
+        .ticket("ALPHA-9")
+        .awaiting_review()
+        .ticket("ALPHA-10")
+        .needs_human()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+    )
+
+    assert actions_of(builder) == (round_of("ALPHA-11"),)
+
+
+def test_a_round_is_not_started_in_a_milestone_with_a_dependency_cycle() -> None:
+    cycle = (
+        in_review()
+        .ticket("ALPHA-10")
+        .changes_to_address()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+        .depends_on("ALPHA-10")
+        .ticket("ALPHA-10")
+        .depends_on("ALPHA-11")
+    )
+
+    assert [a.rule for a in actions_of(cycle)] == ["milestone.dependency_cycle"]
+
+
+@pytest.mark.parametrize("state", [AttemptState.AGENT_STOPPED, AttemptState.FAILED])
+def test_a_round_that_stopped_or_failed_is_run_again_after_the_backoff(
+    state: AttemptState,
+) -> None:
+    stopped = worked(replace(ROUND_STOPPED_A_WHILE_AGO, state=state)).pull_requests_open()
+
+    decision = reconcile(stopped)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == (second_round(2),)
+
+
+@pytest.mark.parametrize(
+    ("since_the_end", "starts"),
+    [
+        pytest.param(BACKOFF - timedelta(seconds=1), False, id="one-second-before"),
+        pytest.param(BACKOFF, True, id="at-the-backoff"),
+    ],
+)
+def test_the_round_is_run_again_at_the_end_of_the_backoff(
+    since_the_end: timedelta, starts: bool
+) -> None:
+    stopped = worked(
+        replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=since_the_end)
+    ).pull_requests_open()
+
+    decision = reconcile(stopped)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == ((second_round(2),) if starts else ())
+
+
+def test_the_interrupted_round_is_run_again_before_a_new_one_starts() -> None:
+    builder = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+    )
+
+    assert actions_of(builder, max_concurrent=2) == (second_round(2),)
+
+
+def test_while_the_backoff_runs_no_other_round_starts() -> None:
+    builder = (
+        worked(replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=timedelta(minutes=1)))
+        .pull_requests_open()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+    )
+
+    assert actions_of(builder, max_concurrent=2) == ()
+
+
+def test_the_second_run_is_the_next_attempt_of_the_session() -> None:
+    twice = worked(
+        replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=BACKOFF * 3),
+        replace(ANOTHER_ROUND, ended_ago=BACKOFF),
+    ).pull_requests_open()
+
+    assert actions_of(twice, auto_resume=2) == (second_round(3),)
+
+
+def test_a_round_run_again_waits_for_a_free_session_slot() -> None:
+    busy = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .milestone("M4")
+        .ticket("ALPHA-20")
+        .being_worked()
+        .attempt_of("ALPHA-20")
+        .running()
+    )
+
+    assert actions_of(busy) == ()
+
+
+def test_a_round_whose_budget_is_spent_is_not_run_again() -> None:
+    spent = worked(
+        replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=BACKOFF * 3),
+        replace(ANOTHER_ROUND, ended_ago=BACKOFF),
+    ).pull_requests_open()
+
+    decision = reconcile(spent)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == ()
+
+
+def test_a_held_ticket_is_not_run_again() -> None:
+    held = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .ticket("ALPHA-10")
+        .held(HoldReason.BUDGET_EXHAUSTED, ENTERED)
+    )
+
+    decision = reconcile(held)
+
+    assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
+    assert decision.actions == ()
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        AttemptState.DELIVERED,
+        AttemptState.HANDED_TO_HUMAN,
+        AttemptState.TIMED_OUT,
+        AttemptState.CANCELLED,
+        AttemptState.USAGE_LIMITED,
+    ],
+)
+def test_only_a_stopped_or_failed_round_is_run_again(state: AttemptState) -> None:
+    ended = worked(replace(ROUND_STOPPED_A_WHILE_AGO, state=state)).pull_requests_open()
+
+    assert actions_of(ended) == ()
+
+
+def test_a_stopped_ticket_session_under_open_pull_requests_is_not_a_review_round() -> None:
+    plain = worked(replace(FIRST, ended_ago=BACKOFF)).pull_requests_open()
+
+    decision = reconcile(plain)
+
+    assert decision.phases == {M3: MilestonePhase.IN_REVIEW}
+    assert decision.actions == ()
+
+
+FIRST_ROUND_FAILED = Past(Situation.ADDRESS_REVIEW, BEFORE_START, state=None)
+SECOND_ROUND_FAILED = Past(Situation.ADDRESS_REVIEW, ENTERED, state=None)
+
+
+def stopped_round(attempt: int, outcome: AttemptState) -> RecordOutcome:
+    return RecordOutcome(
+        rule="attempt.collect",
+        reason=f"ALPHA-10-a{attempt} ended {outcome.value}",
+        ticket=TicketKey("ALPHA-10"),
+        session=SessionId("ALPHA-10"),
+        attempt=Attempt(attempt),
+        outcome=outcome,
+        tracker_actions=(),
+    )
+
+
+def held_after(attempt: int, outcome: AttemptState, spent: int, allowed: int) -> tuple[Action, ...]:
+    return (
+        HoldTicket(
+            rule="ticket.hold",
+            reason=f"retry budget exhausted: {spent} of {allowed} automatic resumptions used",
+            ticket=TicketKey("ALPHA-10"),
+            hold=HoldReason.BUDGET_EXHAUSTED,
+            state_entered_at=ENTERED,
+        ),
+        Notify(
+            rule="ticket.held",
+            reason="budget_exhausted",
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject="alpha:ALPHA-10",
+            one_time=False,
+            message=(
+                "ALPHA-10 is held: retry budget exhausted after "
+                f"ALPHA-10-a{attempt} ended {outcome.value}"
+            ),
+        ),
+    )
+
+
+def test_a_failed_round_within_the_budget_is_recorded_and_not_held() -> None:
+    assert actions_of(worked(FIRST_ROUND_FAILED).pull_requests_open()) == (
+        stopped_round(1, AttemptState.FAILED),
+    )
+
+
+def test_a_stopped_round_within_the_budget_is_recorded_and_not_held() -> None:
+    stopped = worked(Past(Situation.ADDRESS_REVIEW, BEFORE_START, state=None)).pull_requests_open()
+    snapshot = stopped.build()
+    record = replace(snapshot.attempts[0], exit_code=0)
+    agent_stopped = replace(snapshot, attempts=(record,))
+
+    assert decide(agent_stopped, a_config()).actions == (
+        stopped_round(1, AttemptState.AGENT_STOPPED),
+    )
+
+
+def test_a_round_that_fails_with_the_budget_spent_holds_the_ticket() -> None:
+    again = worked(
+        replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=BACKOFF * 2), SECOND_ROUND_FAILED
+    ).pull_requests_open()
+
+    assert actions_of(again) == (
+        stopped_round(2, AttemptState.FAILED),
+        *held_after(2, AttemptState.FAILED, spent=1, allowed=1),
+    )
+
+
+def test_a_round_that_fails_with_no_automatic_resumption_allowed_holds_the_ticket() -> None:
+    assert actions_of(worked(FIRST_ROUND_FAILED).pull_requests_open(), auto_resume=0) == (
+        stopped_round(1, AttemptState.FAILED),
+        *held_after(1, AttemptState.FAILED, spent=0, allowed=0),
+    )
+
+
+def test_a_ticket_session_active_under_open_pull_requests_is_not_a_review_round() -> None:
+    working = in_review().ticket("ALPHA-12").being_worked().attempt_of("ALPHA-12").running()
+
+    decision = reconcile(working)
+
+    assert decision.phases == {M3: MilestonePhase.IN_REVIEW}
+    assert decision.actions == ()
+
+
+@pytest.mark.parametrize(
+    ("max_concurrent", "started"),
+    [
+        pytest.param(1, ["ALPHA-30"], id="one-slot"),
+        pytest.param(2, ["ALPHA-30", "ALPHA-40"], id="two-slots"),
+        pytest.param(3, ["ALPHA-30", "ALPHA-40", "ALPHA-50"], id="three-slots"),
+    ],
+)
+def test_each_round_takes_a_slot_in_the_order_of_the_milestones(
+    max_concurrent: int, started: list[str]
+) -> None:
+    builder = given(repositories=("alpha", "alpha-spec"))
+    for milestone, ticket in (("M3", "ALPHA-30"), ("M4", "ALPHA-40"), ("M5", "ALPHA-50")):
+        builder = (
+            builder.milestone(milestone).pull_requests_open().ticket(ticket).changes_to_address()
+        )
+
+    decision = reconcile(builder, max_concurrent=max_concurrent)
+
+    assert [a.ticket for a in decision.actions if isinstance(a, StartSession)] == [
+        TicketKey(key) for key in started
+    ]

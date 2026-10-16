@@ -35,7 +35,9 @@ def worked(*attempts: Past) -> SnapshotBuilder:
             .in_situation(past.situation)
             .requested_in_state_entered_at(past.requested_entered)
         )
-        if past.situation is Situation.START_TICKET:
+        if past.situation is Situation.START_TICKET or (
+            past.situation is Situation.ADDRESS_REVIEW and past.requested_entered != ENTERED
+        ):
             builder = builder.moved_to_state_entered_at(ENTERED)
         if not past.counts:
             builder = builder.not_counting_against_the_budget()

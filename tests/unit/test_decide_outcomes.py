@@ -524,22 +524,6 @@ def test_an_attempt_of_a_ticket_the_snapshot_does_not_list_holds_nothing() -> No
     )
 
 
-def test_a_review_round_that_failed_is_not_held_here() -> None:
-    round_ = Past(Situation.ADDRESS_REVIEW, ENTERED, state=None)
-
-    assert collect_with(0, round_) == (
-        RecordOutcome(
-            rule="attempt.collect",
-            reason="ALPHA-10-a1 ended failed",
-            ticket=ALPHA_10,
-            session=SessionId("ALPHA-10"),
-            attempt=Attempt(1),
-            outcome=AttemptState.FAILED,
-            tracker_actions=(),
-        ),
-    )
-
-
 def test_an_attempt_that_is_not_collected_does_not_hide_the_next_one() -> None:
     snapshot = (
         given()
