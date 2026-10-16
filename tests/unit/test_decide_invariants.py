@@ -28,7 +28,7 @@ from orchestrator.core.decision import (
 from orchestrator.core.snapshot import PullRequestState, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket
 from orchestrator.core.values import Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.workflow import MOVES, TransitionKey, WorkflowState
 from support.generators import Scenario, scenarios
 
 # Fixed seeds keep the run reproducible; the example count is what the milestone asks for.
@@ -343,6 +343,17 @@ def test_pending_tracker_actions_come_first(scenario: Scenario) -> None:
             other_seen_anywhere = True
             if milestone is not None:
                 other_seen.add(milestone)
+
+
+@PROPERTY
+@given(scenarios())
+def test_a_pending_transition_is_made_only_from_its_source_state(scenario: Scenario) -> None:
+    snapshot, config = scenario
+    tickets = _tickets(snapshot)
+    sources = {move.name: move.source for move in MOVES}
+    for action in decide(snapshot, config).actions:
+        if isinstance(action, ReapplyStep) and isinstance(action.action, MoveTicket):
+            assert tickets[action.action.ticket][1].state is sources[action.action.transition]
 
 
 @PROPERTY
