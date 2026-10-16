@@ -5,11 +5,12 @@ import pytest
 
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
-from orchestrator.core.decision import Action, Notify, RecordOutcome, StartSession
+from orchestrator.core.decision import Action, Notify, RecordOutcome, Severity, StartSession
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import HoldReason
-from orchestrator.core.tracker_actions import PostComment
+from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.workflow import TransitionKey
 from support.configs import a_project_config, with_situation
 from support.histories import (
     BEFORE_START,
@@ -271,7 +272,41 @@ def test_a_resumption_is_not_a_first_session_of_the_milestone() -> None:
     assert [a for a in actions if isinstance(a, Notify)] == []
 
 
-def test_a_resumption_comes_before_the_start_of_another_milestone() -> None:
-    two = worked(STOPPED_A_WHILE_AGO).milestone("M4").ticket("ALPHA-20").ready()
+def start_of_alpha_20() -> StartSession:
+    key = TicketKey("ALPHA-20")
+    return StartSession(
+        rule="ticket.start",
+        reason="ALPHA-20 is the first eligible ticket of M4",
+        situation=Situation.START_TICKET,
+        ticket=key,
+        milestone=Milestone("M4"),
+        session=SessionId("ALPHA-20"),
+        attempt=Attempt(1),
+        profile="work",
+        argv=(),
+        prepare=(),
+        timeout=timedelta(hours=3),
+        tracker_actions=(
+            MoveTicket(ticket=key, transition=TransitionKey.START),
+            PostComment(issue=key, text="Picked up"),
+        ),
+    )
 
-    assert actions_of(two, max_concurrent=2)[0] == resumption(2)
+
+def test_a_resumption_takes_a_slot_and_leaves_the_others_to_the_other_milestones() -> None:
+    two = worked(STOPPED_A_WHILE_AGO).milestone("M4").ticket("ALPHA-20").ready()
+    first_session_of_m4 = Notify(
+        rule="milestone.started",
+        reason="first session of M4",
+        event="milestone.started",
+        severity=Severity.INFO,
+        subject="alpha:M4",
+        one_time=True,
+    )
+
+    assert actions_of(two, max_concurrent=2) == (
+        resumption(2),
+        start_of_alpha_20(),
+        first_session_of_m4,
+    )
+    assert actions_of(two, max_concurrent=1) == (resumption(2),)

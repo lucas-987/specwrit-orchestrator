@@ -523,3 +523,44 @@ def test_a_review_round_that_failed_is_not_held_here() -> None:
             tracker_actions=(),
         ),
     )
+
+
+def test_an_attempt_that_is_not_collected_does_not_hide_the_next_one() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-9")
+        .awaiting_review()
+        .attempt_of("ALPHA-9")
+        .ended(AttemptState.DELIVERED)
+        .ticket("ALPHA-10")
+        .being_worked()
+        .attempt_of("ALPHA-10")
+        .requested_in_state_entered_at(BEFORE_START)
+        .moved_to_state_entered_at(ENTERED)
+        .collecting()
+        .exit_code(1)
+    )
+
+    assert recorded(reconcile(snapshot)) == [outcome_of(AttemptState.FAILED)]
+
+
+def test_an_outcome_left_to_its_own_reaction_does_not_hide_the_next_attempt() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-9")
+        .being_worked()
+        .attempt_of("ALPHA-9")
+        .collecting()
+        .usage_limit()
+        .ticket("ALPHA-10")
+        .being_worked()
+        .attempt_of("ALPHA-10")
+        .requested_in_state_entered_at(BEFORE_START)
+        .moved_to_state_entered_at(ENTERED)
+        .collecting()
+        .exit_code(1)
+    )
+
+    assert recorded(reconcile(snapshot)) == [outcome_of(AttemptState.FAILED)]
