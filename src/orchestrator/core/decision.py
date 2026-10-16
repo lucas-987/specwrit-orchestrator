@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 
-from orchestrator.core.attempts import AttemptState, Situation
+from orchestrator.core.attempts import AttemptState, Situation, StopCause
 from orchestrator.core.eligibility import EligibilityRule
 from orchestrator.core.snapshot import HoldReason
 from orchestrator.core.tracker_actions import TrackerAction
@@ -56,6 +56,15 @@ class StartSession(Action):
     @property
     def attempt_id(self) -> str:
         return f"{self.session}-a{self.attempt}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class StopSession(Action):
+    """The container of a running session is stopped; the attempt is then collected."""
+
+    session: SessionId
+    attempt: Attempt
+    cause: StopCause
 
 
 @dataclass(frozen=True, kw_only=True)

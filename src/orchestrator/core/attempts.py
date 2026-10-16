@@ -46,6 +46,13 @@ _ACTIVE = frozenset(
 )
 
 
+class StopCause(StrEnum):
+    """Why a running session was stopped: the orchestrator at its timeout, or the operator."""
+
+    TIMEOUT = "timeout"
+    OPERATOR = "operator"
+
+
 def publish_session(project: ProjectId, milestone: Milestone) -> SessionId:
     return SessionId(f"{project}-{milestone.lower}-publish")
 
@@ -55,7 +62,8 @@ class AttemptRecord:
     """One row of the `attempt` table.
 
     `ticket` is None for a publishing session. `output` is what the parsers made of the
-    session's output; the record's final message is `output.final_message`.
+    session's output; the record's final message is `output.final_message`. `stop` is set
+    once the session was asked to stop, and is what the outcome reads at collection.
     """
 
     session: SessionId
@@ -74,6 +82,7 @@ class AttemptRecord:
     ended_at: datetime | None = None
     exit_code: int | None = None
     output: ParsedOutput | None = None
+    stop: StopCause | None = None
 
     @property
     def id(self) -> str:

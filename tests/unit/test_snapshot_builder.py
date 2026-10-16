@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
+from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
 from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.core.snapshot import (
     Dependency,
@@ -364,7 +364,7 @@ def test_a_running_attempt_of_a_ticket_is_in_its_situation_with_a_container() ->
             state=AttemptState.RUNNING,
             requested_at=NOW - timedelta(hours=2),
             request_state_entered_at=ENTERED,
-            started_at=NOW - timedelta(hours=2),
+            started_at=NOW - timedelta(hours=1),
         ),
     )
     assert snapshot.containers == frozenset({SessionId("ALPHA-10")})
@@ -453,6 +453,20 @@ def test_a_publishing_attempt_given_before_any_milestone_is_refused() -> None:
 def test_an_attempt_given_before_any_attempt_cannot_be_changed() -> None:
     with pytest.raises(BuilderError, match="no attempt"):
         given().milestone("M3").running()
+
+
+def test_an_attempt_can_say_who_stopped_it() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .attempt_of("ALPHA-10")
+        .stopped_by(StopCause.TIMEOUT)
+        .attempt_of("ALPHA-10")
+        .build()
+    )
+
+    assert [record.stop for record in snapshot.attempts] == [StopCause.TIMEOUT, None]
 
 
 def test_a_collected_attempt_has_its_exit_code_and_final_message() -> None:

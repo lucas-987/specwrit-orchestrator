@@ -1,6 +1,7 @@
 """How a session attempt ended, from what the orchestrator knows of it."""
 
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.outcome_line import (
@@ -55,6 +56,10 @@ def compute_outcome(
     elif isinstance(line, Blocked):
         return AttemptState.HANDED_TO_HUMAN
     return AttemptState.AGENT_STOPPED
+
+
+def reached_timeout(started_at: datetime, timeout: timedelta, now: datetime) -> bool:
+    return started_at + timeout <= now
 
 
 def _all_open(pull_requests: Sequence[PullRequest]) -> bool:

@@ -7,7 +7,7 @@ milestone, in the order of its number, gets the action of its phase.
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
+from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
 from orchestrator.core.decision import (
     Action,
     Decision,
@@ -17,12 +17,13 @@ from orchestrator.core.decision import (
     RecordOutcome,
     Severity,
     StartSession,
+    StopSession,
 )
 from orchestrator.core.eligibility import dependency_order, failing_rules
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.profiles import render
 from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.session import actions_after, compute_outcome
+from orchestrator.core.session import actions_after, compute_outcome, reached_timeout
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
@@ -36,6 +37,7 @@ _COLLECTED = frozenset(
         AttemptState.HANDED_TO_HUMAN,
         AttemptState.AGENT_STOPPED,
         AttemptState.FAILED,
+        AttemptState.TIMED_OUT,
     )
 )
 
@@ -50,6 +52,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
         for name in snapshot.preconditions.failures
     ]
+    actions += _stop_at_timeout(snapshot, config)
     actions += _collect(snapshot, config)
     slots = config.max_concurrent - len(
         {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
@@ -87,6 +90,29 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
 
 
+def _stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
+    actions: list[Action] = []
+    for attempt in snapshot.attempts:
+        if (
+            attempt.state is not AttemptState.RUNNING
+            or attempt.stop is not None
+            or attempt.started_at is None
+        ):
+            continue
+        timeout = config.situations[attempt.situation].timeout
+        if reached_timeout(attempt.started_at, timeout, snapshot.now):
+            actions.append(
+                StopSession(
+                    rule="session.stop",
+                    reason=f"{attempt.id} reached its timeout of {_hms(timeout)}",
+                    session=attempt.session,
+                    attempt=attempt.number,
+                    cause=StopCause.TIMEOUT,
+                )
+            )
+    return actions
+
+
 def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     actions: list[Action] = []
     for attempt in snapshot.attempts:
@@ -97,6 +123,8 @@ def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
             ticket=attempt.ticket,
             exit_code=attempt.exit_code,
             output=attempt.output,
+            cancelled=attempt.stop is StopCause.OPERATOR,
+            timed_out=attempt.stop is StopCause.TIMEOUT,
         )
         if outcome not in _COLLECTED:
             continue
@@ -129,11 +157,45 @@ def _react(
         assert attempt.output is not None  # only a final message hands a ticket to the human
         message = attempt.output.final_message
         return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
+    if outcome is AttemptState.TIMED_OUT:
+        return _react_to_timeout(snapshot, attempt)
     return _hold_if_spent(snapshot, config, attempt, outcome)
+
+
+def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
+    cause = f"{attempt.id} was stopped at its timeout"
+    alert = Notify(
+        rule="session.timed_out",
+        reason=f"{attempt.id} ended {AttemptState.TIMED_OUT.value}",
+        event="session.timed_out",
+        severity=Severity.CRITICAL,
+        subject=f"{snapshot.project}:{attempt.id}",
+        one_time=True,
+        message=cause,
+    )
+    return [alert, *_hold_of_attempt(snapshot, attempt, HoldReason.TIMED_OUT, cause, cause)]
 
 
 def _hold_if_spent(
     snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
+    ticket = _ticket_of(snapshot, attempt)
+    if ticket is None:
+        return []
+    spent = _resumptions(snapshot, attempt.session, ticket.state_entered_at)
+    if spent < config.auto_resume:
+        return []
+    return _hold_of_attempt(
+        snapshot,
+        attempt,
+        HoldReason.BUDGET_EXHAUSTED,
+        f"retry budget exhausted: {spent} of {config.auto_resume} automatic resumptions used",
+        f"retry budget exhausted after {attempt.id} ended {outcome.value}",
+    )
+
+
+def _hold_of_attempt(
+    snapshot: Snapshot, attempt: AttemptRecord, hold: HoldReason, reason: str, message: str
 ) -> list[Action]:
     ticket = _ticket_of(snapshot, attempt)
     if ticket is None or ticket.state is not WorkflowState.BEING_WORKED:
@@ -141,31 +203,22 @@ def _hold_if_spent(
     entered = ticket.state_entered_at
     if not _created_entry(attempt, entered):
         return []
-    spent = _resumptions(snapshot, attempt.session, entered)
-    if spent < config.auto_resume:
-        return []
     return [
         HoldTicket(
             rule="ticket.hold",
-            reason=(
-                f"retry budget exhausted: {spent} of {config.auto_resume} "
-                "automatic resumptions used"
-            ),
+            reason=reason,
             ticket=ticket.key,
-            hold=HoldReason.BUDGET_EXHAUSTED,
+            hold=hold,
             state_entered_at=entered,
         ),
         Notify(
             rule="ticket.held",
-            reason=HoldReason.BUDGET_EXHAUSTED.value,
+            reason=hold.value,
             event="ticket.held",
             severity=Severity.WARNING,
             subject=f"{snapshot.project}:{ticket.key}",
             one_time=False,
-            message=(
-                f"{ticket.key} is held: retry budget exhausted after "
-                f"{attempt.id} ended {outcome.value}"
-            ),
+            message=f"{ticket.key} is held: {message}",
         ),
     ]
 

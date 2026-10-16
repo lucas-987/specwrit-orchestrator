@@ -14,6 +14,7 @@ from orchestrator.core.attempts import (
     AttemptRecord,
     AttemptState,
     Situation,
+    StopCause,
     publish_session,
 )
 from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
@@ -43,6 +44,7 @@ from orchestrator.core.workflow import WorkflowState
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
 ENTERED = NOW - timedelta(days=1)
 REQUESTED_AGO = timedelta(hours=2)
+RUNNING_FOR = timedelta(hours=1)
 HELD_AGO = timedelta(minutes=30)
 PAUSED_AGO = timedelta(hours=1)
 
@@ -105,6 +107,7 @@ class _Attempt:
     final_message: str | None = None
     usage_limit: UsageLimitNotice | None = None
     usage: Usage = field(default_factory=Usage)
+    stop: StopCause | None = None
 
 
 def given(project: str = "alpha", repositories: tuple[str, ...] = ("alpha",)) -> "SnapshotBuilder":
@@ -235,7 +238,7 @@ class SnapshotBuilder:
         return self
 
     def running(self) -> Self:
-        return self.running_for(REQUESTED_AGO)
+        return self.running_for(RUNNING_FOR)
 
     def running_for(self, duration: timedelta) -> Self:
         attempt = self._current_attempt()
@@ -259,6 +262,10 @@ class SnapshotBuilder:
 
     def ended_ago(self, duration: timedelta) -> Self:
         self._current_attempt().ended_ago = duration
+        return self
+
+    def stopped_by(self, cause: StopCause) -> Self:
+        self._current_attempt().stop = cause
         return self
 
     def exit_code(self, code: int) -> Self:
@@ -441,6 +448,7 @@ class SnapshotBuilder:
             ended_at=self._now - attempt.ended_ago if attempt.ended else None,
             exit_code=attempt.exit_code,
             output=output,
+            stop=attempt.stop,
         )
 
     def _hold(self, ticket: _Ticket) -> Hold:
