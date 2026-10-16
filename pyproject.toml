@@ -20,6 +20,7 @@ orchestrator = "orchestrator.cli:main"
 dev = [
     "pytest",
     "pytest-cov",
+    "pytest-asyncio",
     "hypothesis",
     "ruff",
     "mypy",
@@ -49,6 +50,7 @@ exclude = ["^mutants/"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
+asyncio_mode = "auto"
 pythonpath = ["tests"]
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",

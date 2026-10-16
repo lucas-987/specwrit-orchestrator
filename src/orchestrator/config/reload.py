@@ -19,7 +19,7 @@ from orchestrator.config.effective import plain
 from orchestrator.config.errors import ConfigError, Problem
 from orchestrator.config.loader import load
 from orchestrator.config.model import Config
-from orchestrator.config.tracker_check import validate_against_tracker
+from orchestrator.config.tracker_check import read_workflows, validate_against_workflows
 from orchestrator.core.tracker import Tracker
 
 logger = logging.getLogger(__name__)
@@ -70,12 +70,14 @@ class RunningConfig:
         """The keys whose file value differs from the running one and waits for a restart."""
         return self._pending
 
-    def reload(self, path: str | os.PathLike[str], tracker: Tracker, audit: AuditLog) -> Outcome:
+    async def reload(
+        self, path: str | os.PathLike[str], tracker: Tracker, audit: AuditLog
+    ) -> Outcome:
         try:
             candidate = load(path)
         except ConfigError as error:
             return self._refuse(error.problems, audit)
-        problems = validate_against_tracker(candidate, tracker)
+        problems = validate_against_workflows(candidate, await read_workflows(candidate, tracker))
         if problems:
             return self._refuse(tuple(problems), audit)
         changes = diff(self._config, candidate)

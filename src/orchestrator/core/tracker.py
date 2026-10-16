@@ -12,13 +12,23 @@ class Transition:
     target: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class Workflow:
+    """What one tracker project defines, read once; names are the tracker's own."""
+
+    statuses: Sequence[str]
+    transitions: Sequence[Transition]
+    issue_types: Sequence[str]
+    link_types: Sequence[str]
+
+
 class Tracker(Protocol):
     """What the tracker project `project_key` defines; names are the tracker's own."""
 
-    def statuses(self, project_key: str) -> Sequence[str]: ...
+    async def statuses(self, project_key: str) -> Sequence[str]: ...
 
-    def transitions(self, project_key: str) -> Sequence[Transition]: ...
+    async def transitions(self, project_key: str) -> Sequence[Transition]: ...
 
-    def issue_types(self, project_key: str) -> Sequence[str]: ...
+    async def issue_types(self, project_key: str) -> Sequence[str]: ...
 
-    def link_types(self, project_key: str) -> Sequence[str]: ...
+    async def link_types(self, project_key: str) -> Sequence[str]: ...
