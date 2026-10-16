@@ -13,6 +13,7 @@ from orchestrator.core.decision import (
     MilestonePhase,
     Notify,
     RecordOutcome,
+    ReleaseHold,
     Severity,
     StartSession,
 )
@@ -155,16 +156,41 @@ def row_address_review() -> SnapshotBuilder:
     return given().milestone("M3").pull_requests_open().ticket("ALPHA-10").changes_to_address()
 
 
+def a_work_session(*, rule: str, reason: str, situation: Situation, attempt: int) -> StartSession:
+    """The session of a situation the test configuration leaves at its defaults."""
+    return StartSession(
+        rule=rule,
+        reason=reason,
+        situation=situation,
+        ticket=TicketKey("ALPHA-10"),
+        milestone=M3,
+        session=SessionId("ALPHA-10"),
+        attempt=Attempt(attempt),
+        profile="work",
+        argv=(),
+        prepare=(),
+        timeout=timedelta(hours=3),
+        tracker_actions=(),
+    )
+
+
 @pytest.mark.scenario("M1-S28")
 @pytest.mark.parametrize(
-    ("builder", "situation", "tracker_actions", "notices"),
+    ("builder", "start", "notices"),
     [
         pytest.param(
             row_start_ticket,
-            Situation.START_TICKET,
-            (
-                MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.START),
-                PostComment(issue=TicketKey("ALPHA-10"), text="Picked up"),
+            replace(
+                a_work_session(
+                    rule="ticket.start",
+                    reason="ALPHA-10 is the first eligible ticket of M3",
+                    situation=Situation.START_TICKET,
+                    attempt=1,
+                ),
+                tracker_actions=(
+                    MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.START),
+                    PostComment(issue=TicketKey("ALPHA-10"), text="Picked up"),
+                ),
             ),
             (
                 Notify(
@@ -180,15 +206,21 @@ def row_address_review() -> SnapshotBuilder:
         ),
         pytest.param(
             row_resume_ticket,
-            Situation.RESUME_TICKET,
-            (PostComment(issue=TicketKey("ALPHA-10"), text="Resumed"),),
+            replace(
+                a_work_session(
+                    rule="ticket.resume",
+                    reason="ALPHA-10 can be resumed: attempt 1 ended and the backoff passed",
+                    situation=Situation.RESUME_TICKET,
+                    attempt=2,
+                ),
+                tracker_actions=(PostComment(issue=TicketKey("ALPHA-10"), text="Resumed"),),
+            ),
             (),
             id="being-worked-after-a-stopped-attempt",
         ),
         pytest.param(
             row_address_review,
-            Situation.ADDRESS_REVIEW,
-            ADDRESSING,
+            round_of("ALPHA-10"),
             (),
             id="changes-to-address-with-pull-requests-open",
         ),
@@ -196,16 +228,11 @@ def row_address_review() -> SnapshotBuilder:
 )
 def test_the_moves_before_a_session_depend_on_its_situation(
     builder: Callable[[], SnapshotBuilder],
-    situation: Situation,
-    tracker_actions: tuple[TrackerAction, ...],
+    start: StartSession,
     notices: tuple[Action, ...],
 ) -> None:
     """The moves before a session depend on its situation."""
-    actions = actions_of(builder(), repositories=("alpha",))
-
-    (start,) = [action for action in actions if isinstance(action, StartSession)]
-    assert actions == (start, *notices)
-    assert (start.situation, start.tracker_actions) == (situation, tracker_actions)
+    assert actions_of(builder(), repositories=("alpha",)) == (start, *notices)
 
 
 def test_a_review_round_active_starts_no_second_round() -> None:
@@ -518,6 +545,37 @@ def test_a_held_round_blocks_every_other_round() -> None:
     assert actions_of(held, max_concurrent=2) == ()
 
 
+def test_a_hold_of_an_earlier_state_entry_does_not_stop_the_round_being_run_again() -> None:
+    old_hold = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .ticket("ALPHA-10")
+        .held(HoldReason.BUDGET_EXHAUSTED, BEFORE_START)
+    )
+
+    assert actions_of(old_hold) == (
+        ReleaseHold(
+            rule="ticket.release",
+            reason="ALPHA-10 left the state entry it was held in (budget_exhausted)",
+            ticket=TicketKey("ALPHA-10"),
+            hold=HoldReason.BUDGET_EXHAUSTED,
+        ),
+        second_round(2),
+    )
+
+
+def test_a_hold_of_another_ticket_does_not_stop_the_round_being_run_again() -> None:
+    other_held = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .ticket("ALPHA-11")
+        .changes_to_address()
+        .held(HoldReason.BUDGET_EXHAUSTED, ENTERED)
+    )
+
+    assert actions_of(other_held) == (second_round(2),)
+
+
 def test_with_two_interrupted_rounds_only_the_first_in_order_is_run_again() -> None:
     second_stopped = (
         worked(replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=timedelta(minutes=1)))
@@ -607,6 +665,8 @@ def test_a_failed_round_within_the_budget_is_recorded_and_not_held() -> None:
 
 
 def test_a_stopped_round_within_the_budget_is_recorded_and_not_held() -> None:
+    # `state=None` is a round that has just exited with code 1; with exit code 0 and no final
+    # message the same record is collected as `agent_stopped`.
     stopped = worked(Past(Situation.ADDRESS_REVIEW, BEFORE_START, state=None)).pull_requests_open()
     snapshot = stopped.build()
     record = replace(snapshot.attempts[0], exit_code=0)
