@@ -131,6 +131,18 @@ def test_a_backoff_of_zero_resumes_at_the_next_reconcile() -> None:
     assert actions_of(stopped, retry_backoff=timedelta(0)) == (resumption(2),)
 
 
+def test_an_interrupted_ticket_waits_while_another_session_of_the_milestone_is_active() -> None:
+    other_running = (
+        worked(STOPPED_A_WHILE_AGO)
+        .ticket("ALPHA-11")
+        .being_worked()
+        .attempt_of("ALPHA-11")
+        .running()
+    )
+
+    assert actions_of(other_running, max_concurrent=2) == ()
+
+
 def test_the_resumption_carries_the_comment_resumed_and_no_transition() -> None:
     (start,) = actions_of(worked(STOPPED_A_WHILE_AGO))
 

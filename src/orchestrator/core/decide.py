@@ -108,7 +108,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
             resumable = _resumable(snapshot, config, milestone)
             resumed = next((key for key in order.tickets if key in resumable), None)
             started = next((key for key in order.tickets if key in facts.startable), None)
-            if slots > 0 and resumed is not None:
+            if slots > 0 and not facts.active and resumed is not None:
                 slots -= 1
                 actions.append(_resume(snapshot, config, facts, resumed, resumable[resumed]))
             elif slots > 0 and started is not None:
