@@ -5,6 +5,7 @@ import pytest
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
 from orchestrator.core.decision import (
+    Action,
     Decision,
     MilestonePhase,
     Notify,
@@ -12,11 +13,12 @@ from orchestrator.core.decision import (
     StartSession,
 )
 from orchestrator.core.eligibility import EligibilityRule
+from orchestrator.core.profiles import MissingValue
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import HoldReason, Snapshot
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey
+from orchestrator.core.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config, with_situation
 from support.snapshots import NOW, SnapshotBuilder, given
 
@@ -36,10 +38,6 @@ def a_config(max_concurrent: int = 1) -> ProjectConfig:
 
 def reconcile(builder: SnapshotBuilder, max_concurrent: int = 1) -> Decision:
     return decide(builder.build(), a_config(max_concurrent))
-
-
-def starts(decision: Decision) -> list[str]:
-    return [str(a.ticket) for a in decision.actions if isinstance(a, StartSession)]
 
 
 def start_of(ticket: str, milestone: str, attempt: int = 1) -> StartSession:
@@ -121,7 +119,7 @@ def test_a_dependency_awaiting_review_in_the_same_milestone_does_not_block() -> 
         m3().ticket("ALPHA-10").awaiting_review().ticket("ALPHA-11").ready().depends_on("ALPHA-10")
     )
 
-    assert starts(reconcile(builder)) == ["ALPHA-11"]
+    assert reconcile(builder).actions == (start_of("ALPHA-11", "M3"), first_session_of("M3"))
 
 
 @pytest.mark.scenario("M1-S03")
@@ -140,7 +138,7 @@ def test_a_dependency_in_another_milestone_must_be_finished() -> None:
 
     decision = reconcile(builder)
 
-    assert starts(decision) == []
+    assert [a for a in decision.actions if isinstance(a, StartSession)] == []
     assert decision.failing_rules[TicketKey("ALPHA-11")] == (EligibilityRule.OTHER_BLOCKERS,)
 
 
@@ -180,7 +178,7 @@ def test_a_ticket_waiting_for_the_human_stops_only_its_dependants() -> None:
 
     decision = reconcile(builder)
 
-    assert starts(decision) == ["ALPHA-12"]
+    assert decision.actions == (start_of("ALPHA-12", "M3"), first_session_of("M3"))
     assert decision.failing_rules[TicketKey("ALPHA-11")] == (
         EligibilityRule.SAME_MILESTONE_BLOCKERS,
     )
@@ -198,14 +196,16 @@ def ready_tickets_of_s06(delivered: tuple[str, ...]) -> SnapshotBuilder:
 @pytest.mark.scenario("M1-S06")
 def test_eligible_tickets_are_taken_in_dependency_order() -> None:
     """Eligible tickets are taken in dependency order."""
-    delivered: tuple[str, ...] = ()
-    order: list[str] = []
-    for _ in range(3):
-        picked = starts(reconcile(ready_tickets_of_s06(delivered)))
-        order += picked
-        delivered += tuple(picked)
+    rounds = [
+        ((), "ALPHA-13"),
+        (("ALPHA-13",), "ALPHA-14"),
+        (("ALPHA-13", "ALPHA-14"), "ALPHA-12"),
+    ]
 
-    assert order == ["ALPHA-13", "ALPHA-14", "ALPHA-12"]
+    for delivered, expected in rounds:
+        decision = reconcile(ready_tickets_of_s06(delivered))
+
+        assert decision.actions == (start_of(expected, "M3"), first_session_of("M3"))
 
 
 @pytest.mark.scenario("M1-S07")
@@ -302,7 +302,7 @@ def test_milestones_are_taken_in_numeric_order() -> None:
         .ready()
     )
 
-    assert starts(reconcile(builder)) == ["ALPHA-5"]
+    assert reconcile(builder).actions == (start_of("ALPHA-5", "M2"), first_session_of("M2"))
 
 
 def test_a_session_running_in_another_milestone_takes_the_only_slot() -> None:
@@ -339,28 +339,37 @@ def test_milestone_started_is_emitted_with_the_first_session_of_a_milestone_only
         .ended(AttemptState.DELIVERED)
     )
 
-    assert first_session_of("M3") in first.actions
+    assert first.actions == (start_of("ALPHA-10", "M3"), first_session_of("M3"))
     assert later.actions == (start_of("ALPHA-11", "M3"),)
 
 
-def test_a_manually_paused_project_starts_nothing() -> None:
-    assert reconcile(m3().ticket("ALPHA-10").ready().paused()).actions == ()
+def test_a_manually_paused_project_starts_nothing_and_still_derives_the_phases() -> None:
+    decision = reconcile(m3().ticket("ALPHA-10").ready().paused())
+
+    assert decision.actions == ()
+    assert decision.phases == {M3: MilestonePhase.IMPLEMENTING}
 
 
 @pytest.mark.parametrize(
     ("until", "expected"),
     [
-        pytest.param(timedelta(seconds=-1), ["ALPHA-10"], id="passed"),
-        pytest.param(timedelta(0), ["ALPHA-10"], id="equal-to-now"),
-        pytest.param(timedelta(seconds=1), [], id="not-yet"),
+        pytest.param(
+            timedelta(seconds=-1),
+            (start_of("ALPHA-10", "M3"), first_session_of("M3")),
+            id="passed",
+        ),
+        pytest.param(
+            timedelta(0), (start_of("ALPHA-10", "M3"), first_session_of("M3")), id="equal-to-now"
+        ),
+        pytest.param(timedelta(seconds=1), (), id="not-yet"),
     ],
 )
 def test_a_usage_limit_pause_blocks_until_its_reset_time(
-    until: timedelta, expected: list[str]
+    until: timedelta, expected: tuple[Action, ...]
 ) -> None:
     builder = m3().ticket("ALPHA-10").ready().paused_until(NOW + until)
 
-    assert starts(reconcile(builder)) == expected
+    assert reconcile(builder).actions == expected
 
 
 def test_the_kill_switch_stops_starts_with_no_session_running() -> None:
@@ -557,3 +566,79 @@ def test_a_session_of_another_milestone_does_not_keep_a_milestone_implementing()
         M3: MilestonePhase.IMPLEMENTING,
         M4: MilestonePhase.AWAITING_HUMAN,
     }
+
+
+@pytest.mark.parametrize("delivered", [WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED])
+def test_the_report_of_a_milestone_waiting_for_the_human_leaves_out_delivered_tickets(
+    delivered: WorkflowState,
+) -> None:
+    builder = m3().ticket("ALPHA-9")
+    builder = (
+        builder.awaiting_review()
+        if delivered is WorkflowState.AWAITING_REVIEW
+        else builder.finished()
+    )
+    builder = builder.ticket("ALPHA-10").needs_human()
+
+    assert reconcile(builder).actions == (awaiting_human_of("M3", "ALPHA-10 needs_human"),)
+
+
+@pytest.mark.parametrize(
+    ("overlay", "notices"),
+    [
+        pytest.param("paused", (), id="paused"),
+        pytest.param("kill-switch", (), id="kill-switch"),
+        pytest.param(
+            "precondition",
+            (degraded("workspace_missing", "precondition failed: workspace_missing"),),
+            id="failed-precondition",
+        ),
+    ],
+)
+def test_a_dependency_cycle_is_reported_whatever_the_overlay(
+    overlay: str, notices: tuple[Notify, ...]
+) -> None:
+    builder = a_cycle_in_m3()
+    if overlay == "paused":
+        builder = builder.paused()
+    elif overlay == "kill-switch":
+        builder = builder.kill_switch()
+    else:
+        builder = builder.failing_precondition("workspace_missing")
+
+    assert reconcile(builder).actions == (*notices, cycle_notice("M3", "ALPHA-10, ALPHA-11"))
+
+
+def test_the_kill_switch_with_a_failed_precondition_reports_the_precondition_only() -> None:
+    builder = m3().ticket("ALPHA-10").ready().kill_switch().failing_precondition("image_missing")
+
+    assert reconcile(builder).actions == (
+        degraded("image_missing", "precondition failed: image_missing"),
+    )
+
+
+def test_a_session_with_two_live_attempts_takes_one_slot() -> None:
+    builder = (
+        m3()
+        .ticket("ALPHA-10")
+        .being_worked()
+        .attempt_of("ALPHA-10")
+        .running()
+        .attempt_of("ALPHA-10")
+        .collecting()
+        .milestone("M4")
+        .ticket("ALPHA-20")
+        .ready()
+    )
+
+    assert reconcile(builder, max_concurrent=2).actions == (
+        start_of("ALPHA-20", "M4"),
+        first_session_of("M4"),
+    )
+
+
+def test_a_start_argv_with_a_placeholder_decide_does_not_provide_is_refused() -> None:
+    config = with_situation(a_config(), Situation.START_TICKET, argv=("{workspace}",))
+
+    with pytest.raises(MissingValue, match=r"no value for the placeholder \{workspace\}"):
+        decide(m3().ticket("ALPHA-10").ready().build(), config)
