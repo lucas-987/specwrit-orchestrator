@@ -39,6 +39,28 @@ class TrackerStep(Action):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ReapplyStep(TrackerStep):
+    """An action still pending in the record of `attempt` of `session`, made again.
+
+    The record drops it once it succeeded."""
+
+    session: SessionId
+    attempt: Attempt
+
+
+@dataclass(frozen=True, kw_only=True)
+class DropPending(Action):
+    """Actions cleared from the record of `attempt` of `session` without being made.
+
+    The rule says why: `tracker.action_made` when the ticket already has the target status,
+    `tracker.action_superseded` (a warning in the log) when a human moved it elsewhere."""
+
+    session: SessionId
+    attempt: Attempt
+    dropped: tuple[TrackerAction, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class StartSession(Action):
     """A session to start: `argv` is rendered, `tracker_actions` are made while preparing.
 

@@ -17,11 +17,13 @@ from orchestrator.core.attempts import (
 from orchestrator.core.decision import (
     Action,
     Decision,
+    DropPending,
     EndPause,
     HoldTicket,
     MilestonePhase,
     Notify,
     PauseProject,
+    ReapplyStep,
     RecordOutcome,
     ReleaseHold,
     Severity,
@@ -42,7 +44,7 @@ from orchestrator.core.session import (
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.workflow import MOVES, TransitionKey, WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 _RESUMED_AFTER = frozenset(
@@ -57,7 +59,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     pause = snapshot.pause
     snapshot = _without_passed_pause(snapshot)
     failing = failing_rules(snapshot, config)
-    actions: list[Action] = []
+    actions: list[Action] = _reapply(snapshot)
     if pause is not None and snapshot.pause is None:
         assert pause.until is not None  # only a pause with a reset time can pass
         actions.append(
@@ -129,6 +131,76 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         elif phase is MilestonePhase.AWAITING_HUMAN:
             actions.append(_awaiting_human(snapshot, facts))
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
+
+
+def _reapply(snapshot: Snapshot) -> list[Action]:
+    """The actions still pending in the records, before anything else of their milestone."""
+    actions: list[Action] = []
+    for milestone in _in_order(snapshot):
+        states = {ticket.key: ticket.state for ticket in milestone.tickets}
+        for attempt in snapshot.attempts:
+            if attempt.milestone == milestone.key:
+                actions += _reapply_attempt(attempt, states)
+    return actions
+
+
+def _reapply_attempt(
+    attempt: AttemptRecord, states: dict[TicketKey, WorkflowState]
+) -> list[Action]:
+    actions: list[Action] = []
+    for index, pending in enumerate(attempt.pending_actions):
+        if isinstance(pending, PostComment):
+            actions.append(_reapplied(attempt, pending, f"a comment on {pending.issue}"))
+            continue
+        state = states.get(pending.ticket, WorkflowState.UNKNOWN)
+        if state is WorkflowState.UNKNOWN:
+            break
+        move = next(move for move in MOVES if move.name is pending.transition)
+        name = f'the transition "{pending.transition.value}" of {pending.ticket}'
+        if state is move.source:
+            actions.append(_reapplied(attempt, pending, name))
+        elif state is move.target:
+            actions.append(
+                _dropped(
+                    attempt,
+                    "tracker.action_made",
+                    f"{name} is already made: the ticket is {state.value}",
+                    (pending,),
+                )
+            )
+        else:
+            actions.append(
+                _dropped(
+                    attempt,
+                    "tracker.action_superseded",
+                    f"{name} is overtaken: the ticket is {state.value}, not {move.source.value}",
+                    attempt.pending_actions[index:],
+                )
+            )
+            break
+    return actions
+
+
+def _reapplied(attempt: AttemptRecord, pending: TrackerAction, what: str) -> ReapplyStep:
+    return ReapplyStep(
+        rule="tracker.reapply",
+        reason=f"{attempt.id} still owes {what}",
+        action=pending,
+        session=attempt.session,
+        attempt=attempt.number,
+    )
+
+
+def _dropped(
+    attempt: AttemptRecord, rule: str, reason: str, dropped: tuple[TrackerAction, ...]
+) -> DropPending:
+    return DropPending(
+        rule=rule,
+        reason=reason,
+        session=attempt.session,
+        attempt=attempt.number,
+        dropped=dropped,
+    )
 
 
 def _stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
