@@ -676,6 +676,29 @@ def test_a_hold_keeps_the_entry_time_the_ticket_had_when_it_was_set() -> None:
     assert snapshot.holds[0].held_state_entered_at == before
 
 
+def test_the_issue_of_a_milestone_is_held_since_the_publishing_attempt_was_requested() -> None:
+    snapshot = (
+        given()
+        .milestone("M3", issue="ALPHA-903")
+        .milestone_held(HoldReason.PUBLISH_FAILED)
+        .build()
+    )
+
+    assert snapshot.holds == (
+        Hold(
+            ticket=key("ALPHA-903"),
+            reason=HoldReason.PUBLISH_FAILED,
+            held_at=NOW - timedelta(minutes=30),
+            held_state_entered_at=NOW - timedelta(hours=2),
+        ),
+    )
+
+
+def test_a_milestone_held_before_any_milestone_is_refused() -> None:
+    with pytest.raises(BuilderError):
+        given().milestone_held(HoldReason.PUBLISH_FAILED)
+
+
 def test_the_project_is_paused_by_the_operator() -> None:
     snapshot = given().paused().build()
 

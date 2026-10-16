@@ -85,6 +85,7 @@ class _Milestone:
     issue: TicketKey
     pull_requests: dict[str, PullRequestState] = field(default_factory=dict)
     every_pull_request: PullRequestState = PullRequestState.NONE
+    hold: HoldReason | None = None
 
 
 @dataclass
@@ -199,6 +200,10 @@ class SnapshotBuilder:
 
     def held(self, reason: HoldReason, state_entered_at: datetime | None = None) -> Self:
         self._current_ticket().hold = (reason, state_entered_at)
+        return self
+
+    def milestone_held(self, reason: HoldReason) -> Self:
+        self._current_milestone().hold = reason
         return self
 
     def pull_requests_open(self) -> Self:
@@ -329,7 +334,10 @@ class SnapshotBuilder:
             milestones=tuple(self._milestone_snapshot(m) for m in self._milestones.values()),
             containers=frozenset(self._containers),
             attempts=tuple(self._attempt_record(a) for a in self._attempts),
-            holds=tuple(self._hold(t) for t in self._tickets.values() if t.hold is not None),
+            holds=(
+                *(self._hold(t) for t in self._tickets.values() if t.hold is not None),
+                *(self._milestone_hold(m) for m in self._milestones.values() if m.hold),
+            ),
             pause=self._pause,
             kill_switch=self._kill_switch,
             preconditions=Preconditions(failures=tuple(self._failures)),
@@ -459,4 +467,13 @@ class SnapshotBuilder:
             reason=reason,
             held_at=self._now - HELD_AGO,
             held_state_entered_at=entered or ticket.entered_at,
+        )
+
+    def _milestone_hold(self, milestone: _Milestone) -> Hold:
+        assert milestone.hold is not None
+        return Hold(
+            ticket=milestone.issue,
+            reason=milestone.hold,
+            held_at=self._now - HELD_AGO,
+            held_state_entered_at=self._now - REQUESTED_AGO,
         )
