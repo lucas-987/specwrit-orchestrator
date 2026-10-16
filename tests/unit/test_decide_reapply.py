@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from hypothesis import given as generated
@@ -14,7 +15,7 @@ from orchestrator.core.decision import (
     StartSession,
 )
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, SessionId, TicketKey
+from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config
 from support.histories import BEFORE_START
@@ -66,9 +67,60 @@ def reapply(action: MoveTicket | PostComment, reason: str) -> ReapplyStep:
     )
 
 
-def pending_of(decision: Decision) -> tuple[Action, ...]:
-    """What the decision does about pending actions, leaving the other actions of the milestone."""
-    return tuple(a for a in decision.actions if isinstance(a, ReapplyStep | DropPending))
+def lead(decision: Decision, *expected: Action) -> None:
+    """The decision opens with exactly `expected`; the rest is other rules' and holds no pending."""
+    assert decision.actions[: len(expected)] == expected
+    assert [
+        a for a in decision.actions[len(expected) :] if isinstance(a, ReapplyStep | DropPending)
+    ] == []
+
+
+def started_again() -> StartSession:
+    """The second attempt of ALPHA-10, started once a human put the ticket back to ready."""
+    return StartSession(
+        rule="ticket.start",
+        reason="ALPHA-10 is the first eligible ticket of M3",
+        situation=Situation.START_TICKET,
+        ticket=TEN,
+        milestone=Milestone("M3"),
+        session=SESSION,
+        attempt=Attempt(2),
+        profile="work",
+        argv=(),
+        prepare=(),
+        timeout=timedelta(hours=3),
+        tracker_actions=(
+            MoveTicket(ticket=TEN, transition=TransitionKey.START),
+            PostComment(issue=TEN, text="Picked up"),
+        ),
+    )
+
+
+def made_already(action: MoveTicket, state: str) -> DropPending:
+    return DropPending(
+        rule="tracker.action_made",
+        reason=(
+            f'the transition "{action.transition.value}" of ALPHA-10 is already made: '
+            f"the ticket is {state}"
+        ),
+        session=SESSION,
+        attempt=ONE,
+        dropped=(action,),
+    )
+
+
+def overtaken(action: MoveTicket, state: str, *dropped: MoveTicket | PostComment) -> DropPending:
+    source = "being_worked"
+    return DropPending(
+        rule="tracker.action_superseded",
+        reason=(
+            f'the transition "{action.transition.value}" of ALPHA-10 is overtaken: '
+            f"the ticket is {state}, not {source}"
+        ),
+        session=SESSION,
+        attempt=ONE,
+        dropped=dropped,
+    )
 
 
 def step_of(action: Action) -> object:
@@ -106,7 +158,7 @@ def test_two_pending_actions_are_made_again_in_their_recorded_order() -> None:
 def test_a_pending_comment_alone_is_made_again_whatever_the_state_of_its_ticket() -> None:
     decision = reconcile(owing("awaiting_review", ADDRESSED, situation=Situation.ADDRESS_REVIEW))
 
-    assert pending_of(decision) == (reapply(ADDRESSED, COMMENT_OWED),)
+    lead(decision, reapply(ADDRESSED, COMMENT_OWED))
 
 
 def test_a_pending_block_is_made_again_while_the_ticket_is_being_worked() -> None:
@@ -120,17 +172,7 @@ def test_a_move_already_made_is_not_made_again() -> None:
     """A move already made is not made again."""
     decision = reconcile(owing("awaiting_review", SUBMIT))
 
-    assert pending_of(decision) == (
-        DropPending(
-            rule="tracker.action_made",
-            reason=(
-                'the transition "submit" of ALPHA-10 is already made: the ticket is awaiting_review'
-            ),
-            session=SESSION,
-            attempt=ONE,
-            dropped=(SUBMIT,),
-        ),
-    )
+    lead(decision, made_already(SUBMIT, "awaiting_review"))
 
 
 def test_a_move_already_made_is_dropped_and_the_comment_after_it_is_made() -> None:
@@ -138,27 +180,13 @@ def test_a_move_already_made_is_dropped_and_the_comment_after_it_is_made() -> No
         owing("awaiting_review", SUBMIT, ADDRESSED, situation=Situation.ADDRESS_REVIEW)
     )
 
-    assert [a for a in decision.actions if isinstance(a, ReapplyStep)] == [
-        reapply(ADDRESSED, COMMENT_OWED)
-    ]
-    assert [(a.rule, a.dropped) for a in decision.actions if isinstance(a, DropPending)] == [
-        ("tracker.action_made", (SUBMIT,))
-    ]
-    assert [type(a) for a in pending_of(decision)] == [DropPending, ReapplyStep]
+    lead(decision, made_already(SUBMIT, "awaiting_review"), reapply(ADDRESSED, COMMENT_OWED))
 
 
 def test_a_block_already_made_is_dropped() -> None:
     decision = reconcile(owing("needs_human", BLOCK, outcome=AttemptState.HANDED_TO_HUMAN))
 
-    assert pending_of(decision) == (
-        DropPending(
-            rule="tracker.action_made",
-            reason='the transition "block" of ALPHA-10 is already made: the ticket is needs_human',
-            session=SESSION,
-            attempt=ONE,
-            dropped=(BLOCK,),
-        ),
-    )
+    lead(decision, made_already(BLOCK, "needs_human"))
 
 
 @pytest.mark.scenario("M1-S34")
@@ -178,11 +206,7 @@ def test_a_move_overtaken_by_a_human_move_is_dropped_not_made_on_a_later_session
         attempt=ONE,
         dropped=(SUBMIT, ADDRESSED),
     )
-    assert superseded in decision.actions
-    assert not any(isinstance(a, ReapplyStep) for a in decision.actions)
-    assert not any(
-        isinstance(a, StartSession) and a.tracker_actions[:1] == (SUBMIT,) for a in decision.actions
-    )
+    assert decision.actions == (superseded, started_again())
 
 
 @pytest.mark.parametrize(
@@ -194,48 +218,32 @@ def test_a_pending_submit_on_a_ticket_a_human_moved_is_dropped_with_the_comment_
 ) -> None:
     decision = reconcile(owing(state, SUBMIT, ADDRESSED, situation=Situation.ADDRESS_REVIEW))
 
-    assert decision.actions[0] == DropPending(
-        rule="tracker.action_superseded",
-        reason=(
-            f'the transition "submit" of ALPHA-10 is overtaken: the ticket is '
-            f"{STATE_OF[state].value}, not being_worked"
-        ),
-        session=SESSION,
-        attempt=ONE,
-        dropped=(SUBMIT, ADDRESSED),
-    )
-    assert not any(isinstance(a, ReapplyStep) for a in decision.actions)
+    lead(decision, overtaken(SUBMIT, STATE_OF[state].value, SUBMIT, ADDRESSED))
 
 
 def test_a_pending_block_on_a_ticket_a_human_moved_is_dropped() -> None:
     decision = reconcile(owing("awaiting_review", BLOCK, outcome=AttemptState.HANDED_TO_HUMAN))
 
-    assert pending_of(decision) == (
-        DropPending(
-            rule="tracker.action_superseded",
-            reason=(
-                'the transition "block" of ALPHA-10 is overtaken: the ticket is '
-                "awaiting_review, not being_worked"
-            ),
-            session=SESSION,
-            attempt=ONE,
-            dropped=(BLOCK,),
-        ),
+    lead(decision, overtaken(BLOCK, "awaiting_review", BLOCK))
+
+
+def test_a_move_made_and_a_move_overtaken_of_one_record_are_each_dropped_for_their_reason() -> None:
+    decision = reconcile(owing("awaiting_review", SUBMIT, BLOCK))
+
+    lead(
+        decision,
+        made_already(SUBMIT, "awaiting_review"),
+        overtaken(BLOCK, "awaiting_review", BLOCK),
     )
 
 
 def test_a_ticket_a_human_moved_back_to_ready_is_started_again_in_the_same_decision() -> None:
     decision = reconcile(owing("ready", SUBMIT, ADDRESSED, situation=Situation.ADDRESS_REVIEW))
 
-    assert [type(a) for a in decision.actions] == [DropPending, StartSession]
-    started = decision.actions[1]
-    assert isinstance(started, StartSession)
-    assert (started.ticket, started.attempt, started.situation) == (
-        TEN,
-        Attempt(2),
-        Situation.START_TICKET,
+    assert decision.actions == (
+        overtaken(SUBMIT, "ready_to_pick", SUBMIT, ADDRESSED),
+        started_again(),
     )
-    assert started.tracker_actions[0] == MoveTicket(ticket=TEN, transition=TransitionKey.START)
 
 
 def test_a_pending_transition_of_a_ticket_in_an_unknown_status_is_kept() -> None:
@@ -250,7 +258,7 @@ def test_a_pending_transition_of_a_ticket_in_an_unknown_status_is_kept() -> None
 
     decision = reconcile(builder)
 
-    assert [a for a in decision.actions if isinstance(a, (ReapplyStep, DropPending))] == []
+    lead(decision)
 
 
 def test_a_pending_transition_of_a_ticket_the_snapshot_lacks_is_kept() -> None:
@@ -265,7 +273,7 @@ def test_a_pending_transition_of_a_ticket_the_snapshot_lacks_is_kept() -> None:
 
     decision = decide(replace(snapshot, attempts=(attempt,)), a_project_config())
 
-    assert [a for a in decision.actions if isinstance(a, (ReapplyStep, DropPending))] == []
+    lead(decision)
 
 
 def test_a_pending_publishing_comment_on_the_milestone_issue_is_made_again() -> None:
@@ -341,7 +349,7 @@ def test_pending_actions_are_made_again_under_the_kill_switch() -> None:
 def test_an_attempt_with_nothing_pending_decides_nothing() -> None:
     decision = reconcile(owing("awaiting_review"))
 
-    assert [a for a in decision.actions if isinstance(a, (ReapplyStep, DropPending))] == []
+    lead(decision)
 
 
 @generated(
@@ -363,7 +371,4 @@ def test_a_pending_transition_is_decided_only_while_its_ticket_is_in_its_source_
 def test_a_comment_recorded_before_a_transition_does_not_stop_the_transition() -> None:
     decision = reconcile(owing("being_worked", ADDRESSED, SUBMIT))
 
-    assert pending_of(decision) == (
-        reapply(ADDRESSED, COMMENT_OWED),
-        reapply(SUBMIT, SUBMIT_OWED),
-    )
+    lead(decision, reapply(ADDRESSED, COMMENT_OWED), reapply(SUBMIT, SUBMIT_OWED))
