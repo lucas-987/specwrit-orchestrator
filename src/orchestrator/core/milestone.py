@@ -7,13 +7,14 @@ review and publication of the milestone and are added at the top of `_ROWS`.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from orchestrator.core.attempts import AttemptRecord
+from orchestrator.core.attempts import AttemptRecord, Situation
 from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
 from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
 from orchestrator.core.values import TicketKey
 from orchestrator.core.workflow import WorkflowState
 
+_DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 _PROJECT_WIDE = frozenset((EligibilityRule.PROJECT_RUNNING, EligibilityRule.CAPACITY))
 
 
@@ -74,6 +75,24 @@ def _in_review(facts: MilestoneFacts) -> bool:
     return PullRequestState.OPEN in states and PullRequestState.NONE not in states
 
 
+def _publishing(facts: MilestoneFacts) -> bool:
+    return any(attempt.situation is Situation.PUBLISH_MILESTONE for attempt in facts.active)
+
+
+# An active ticket session keeps the milestone `implementing`: at most one session is active
+# per milestone.
+def _ready_to_publish(facts: MilestoneFacts) -> bool:
+    return (
+        bool(facts.tickets)
+        and all(ticket.state in _DELIVERED for ticket in facts.tickets)
+        and all(
+            pull_request.state is not PullRequestState.OPEN
+            for pull_request in facts.milestone.pull_requests
+        )
+        and not facts.active
+    )
+
+
 def _implementing(facts: MilestoneFacts) -> bool:
     return (
         any(ticket.state is WorkflowState.BEING_WORKED for ticket in facts.tickets)
@@ -97,6 +116,8 @@ _ROWS: tuple[tuple[MilestonePhase, Callable[[MilestoneFacts], bool]], ...] = (
     (MilestonePhase.DONE, _done),
     (MilestonePhase.MERGED, _merged),
     (MilestonePhase.IN_REVIEW, _in_review),
+    (MilestonePhase.PUBLISHING, _publishing),
+    (MilestonePhase.READY_TO_PUBLISH, _ready_to_publish),
     (MilestonePhase.IMPLEMENTING, _implementing),
     (MilestonePhase.PLANNED, _planned),
     (MilestonePhase.AWAITING_HUMAN, _awaiting_human),

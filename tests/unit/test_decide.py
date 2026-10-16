@@ -144,7 +144,8 @@ def test_a_dependency_in_another_milestone_must_be_finished() -> None:
 
     decision = reconcile(builder)
 
-    assert [a for a in decision.actions if isinstance(a, StartSession)] == []
+    started = [a for a in decision.actions if isinstance(a, StartSession)]
+    assert [a.ticket for a in started] == [None]
     assert decision.failing_rules[TicketKey("ALPHA-11")] == (EligibilityRule.OTHER_BLOCKERS,)
 
 

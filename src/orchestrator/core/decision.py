@@ -42,10 +42,11 @@ class TrackerStep(Action):
 class StartSession(Action):
     """A session to start: `argv` is rendered, `tracker_actions` are made while preparing.
 
-    `counts_against_budget` is False for a resumption after a usage limit."""
+    `ticket` is None for a publishing session. `counts_against_budget` is False for a
+    resumption after a usage limit."""
 
     situation: Situation
-    ticket: TicketKey
+    ticket: TicketKey | None
     milestone: Milestone
     session: SessionId
     attempt: Attempt

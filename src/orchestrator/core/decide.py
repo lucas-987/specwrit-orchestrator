@@ -7,7 +7,13 @@ milestone, in the order of its number, gets the action of its phase.
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.attempts import (
+    AttemptRecord,
+    AttemptState,
+    Situation,
+    StopCause,
+    publish_session,
+)
 from orchestrator.core.decision import (
     Action,
     Decision,
@@ -25,7 +31,7 @@ from orchestrator.core.decision import (
 )
 from orchestrator.core.eligibility import dependency_order, failing_rules
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
-from orchestrator.core.profiles import render
+from orchestrator.core.profiles import Value, render
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.session import actions_after, compute_outcome, reached_timeout
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
@@ -100,6 +106,10 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
                 actions += _start(snapshot, config, facts, started)
         elif phase is MilestonePhase.MERGED:
             actions += _finish(facts)
+        elif phase is MilestonePhase.READY_TO_PUBLISH:
+            if slots > 0 and not _publishing_held(snapshot, milestone):
+                slots -= 1
+                actions.append(_publish(snapshot, config, milestone))
         elif phase is MilestonePhase.DONE:
             actions.append(_report(snapshot, milestone))
         elif phase is MilestonePhase.AWAITING_HUMAN:
@@ -465,6 +475,25 @@ def _degraded(snapshot: Snapshot, name: str, reason: str, rule: str) -> Notify:
     )
 
 
+def _publishing_held(snapshot: Snapshot, milestone: MilestoneSnapshot) -> bool:
+    return any(hold.ticket == milestone.issue for hold in snapshot.holds)
+
+
+def _publish(
+    snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
+) -> StartSession:
+    return _session(
+        snapshot,
+        config,
+        milestone.key,
+        None,
+        Situation.PUBLISH_MILESTONE,
+        rule="milestone.publish",
+        reason=f"every ticket of {milestone.key} is delivered and no pull request is open",
+        tracker_actions=(),
+    )
+
+
 def _finish(facts: MilestoneFacts) -> list[Action]:
     return [
         TrackerStep(
@@ -565,7 +594,7 @@ def _session(
     snapshot: Snapshot,
     config: ProjectConfig,
     milestone: Milestone,
-    ticket: TicketKey,
+    ticket: TicketKey | None,
     situation: Situation,
     *,
     rule: str,
@@ -573,19 +602,20 @@ def _session(
     tracker_actions: tuple[TrackerAction, ...],
     counts_against_budget: bool = True,
 ) -> StartSession:
-    session = SessionId(str(ticket))
+    session = (
+        publish_session(snapshot.project, milestone) if ticket is None else SessionId(str(ticket))
+    )
     attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
     settings = config.situations[situation]
-    argv = render(
-        settings.argv,
-        {
-            "ticket": ticket,
-            "project": snapshot.project,
-            "milestone": milestone,
-            "session": session,
-            "attempt": attempt,
-        },
-    )
+    values: dict[str, Value] = {
+        "project": snapshot.project,
+        "milestone": milestone,
+        "session": session,
+        "attempt": attempt,
+    }
+    if ticket is not None:
+        values["ticket"] = ticket
+    argv = render(settings.argv, values)
     return StartSession(
         rule=rule,
         reason=reason,

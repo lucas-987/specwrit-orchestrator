@@ -170,7 +170,7 @@ def test_no_ticket_is_finished_for_a_milestone_that_requires_no_repository() -> 
 
     decision = decide(builder.build(), a_project_config(repositories=()))
 
-    assert decision.phases == {M3: MilestonePhase.AWAITING_HUMAN}
+    assert decision.phases == {M3: MilestonePhase.READY_TO_PUBLISH}
     assert [a for a in decision.actions if isinstance(a, TrackerStep)] == []
 
 
