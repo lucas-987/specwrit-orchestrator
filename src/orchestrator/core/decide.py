@@ -17,6 +17,7 @@ from orchestrator.core.decision import (
     Notify,
     PauseProject,
     RecordOutcome,
+    ReleaseHold,
     Severity,
     StartSession,
     StopSession,
@@ -56,6 +57,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     ]
     actions += _stop_at_timeout(snapshot, config)
     actions += _collect(snapshot, config)
+    actions += _release_holds(snapshot)
     actions += _hold_orphans(snapshot)
     stopped = (
         snapshot.pause is not None
@@ -120,6 +122,24 @@ def _stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
                 )
             )
     return actions
+
+
+def _release_holds(snapshot: Snapshot) -> list[Action]:
+    entered = {
+        ticket.key: ticket.state_entered_at
+        for milestone in snapshot.milestones
+        for ticket in milestone.tickets
+    }
+    return [
+        ReleaseHold(
+            rule="ticket.release",
+            reason=f"{hold.ticket} left the state entry it was held in ({hold.reason.value})",
+            ticket=hold.ticket,
+            hold=hold.reason,
+        )
+        for hold in snapshot.holds
+        if hold.ticket in entered and entered[hold.ticket] != hold.held_state_entered_at
+    ]
 
 
 def _hold_orphans(snapshot: Snapshot) -> list[Action]:

@@ -102,6 +102,14 @@ class HoldTicket(Action):
     state_entered_at: datetime
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReleaseHold(Action):
+    """The hold of `ticket` is lifted: its state entry changed since it was held."""
+
+    ticket: TicketKey
+    hold: HoldReason
+
+
 class Severity(StrEnum):
     INFO = "info"
     WARNING = "warning"

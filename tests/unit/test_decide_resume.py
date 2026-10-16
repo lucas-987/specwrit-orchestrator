@@ -10,6 +10,7 @@ from orchestrator.core.decision import (
     HoldTicket,
     Notify,
     RecordOutcome,
+    ReleaseHold,
     Severity,
     StartSession,
 )
@@ -187,7 +188,15 @@ def test_a_hold_of_an_earlier_state_entry_does_not_stop_the_resumption() -> None
         .held(HoldReason.BUDGET_EXHAUSTED, BEFORE_START)
     )
 
-    assert actions_of(old_hold) == (resumption(2),)
+    assert actions_of(old_hold) == (
+        ReleaseHold(
+            rule="ticket.release",
+            reason="ALPHA-10 left the state entry it was held in (budget_exhausted)",
+            ticket=ALPHA_10,
+            hold=HoldReason.BUDGET_EXHAUSTED,
+        ),
+        resumption(2),
+    )
 
 
 def test_a_resumption_waits_for_the_session_still_running() -> None:
