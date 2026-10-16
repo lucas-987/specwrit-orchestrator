@@ -218,7 +218,7 @@ def test_only_a_stopped_or_failed_attempt_is_followed_by_a_resumption(state: Att
     assert actions_of(worked(replace(FIRST, state=state, ended_ago=BACKOFF))) == ()
 
 
-def test_a_stopped_review_round_is_left_to_its_own_retry() -> None:
+def test_a_stopped_review_round_is_not_resumed_as_a_ticket_session() -> None:
     round_ = Past(Situation.ADDRESS_REVIEW, ENTERED, ended_ago=BACKOFF)
 
     assert actions_of(worked(round_)) == ()

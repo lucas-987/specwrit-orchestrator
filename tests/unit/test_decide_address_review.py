@@ -157,7 +157,7 @@ def row_address_review() -> SnapshotBuilder:
 
 @pytest.mark.scenario("M1-S28")
 @pytest.mark.parametrize(
-    ("builder", "situation", "tracker_actions"),
+    ("builder", "situation", "tracker_actions", "notices"),
     [
         pytest.param(
             row_start_ticket,
@@ -166,18 +166,30 @@ def row_address_review() -> SnapshotBuilder:
                 MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.START),
                 PostComment(issue=TicketKey("ALPHA-10"), text="Picked up"),
             ),
+            (
+                Notify(
+                    rule="milestone.started",
+                    reason="first session of M3",
+                    event="milestone.started",
+                    severity=Severity.INFO,
+                    subject="alpha:M3",
+                    one_time=True,
+                ),
+            ),
             id="ready-to-pick",
         ),
         pytest.param(
             row_resume_ticket,
             Situation.RESUME_TICKET,
             (PostComment(issue=TicketKey("ALPHA-10"), text="Resumed"),),
+            (),
             id="being-worked-after-a-stopped-attempt",
         ),
         pytest.param(
             row_address_review,
             Situation.ADDRESS_REVIEW,
             ADDRESSING,
+            (),
             id="changes-to-address-with-pull-requests-open",
         ),
     ],
@@ -186,14 +198,13 @@ def test_the_moves_before_a_session_depend_on_its_situation(
     builder: Callable[[], SnapshotBuilder],
     situation: Situation,
     tracker_actions: tuple[TrackerAction, ...],
+    notices: tuple[Action, ...],
 ) -> None:
     """The moves before a session depend on its situation."""
-    (start,) = [
-        action
-        for action in actions_of(builder(), repositories=("alpha",))
-        if isinstance(action, StartSession) and action.ticket == TicketKey("ALPHA-10")
-    ]
+    actions = actions_of(builder(), repositories=("alpha",))
 
+    (start,) = [action for action in actions if isinstance(action, StartSession)]
+    assert actions == (start, *notices)
     assert (start.situation, start.tracker_actions) == (situation, tracker_actions)
 
 
@@ -274,21 +285,38 @@ def test_a_ticket_to_address_while_one_pull_request_is_merged_and_another_open()
 
 
 @pytest.mark.parametrize(
-    ("alpha", "spec", "phase"),
+    ("alpha", "spec", "phase", "actions"),
     [
         pytest.param(
             PullRequestState.OPEN,
             PullRequestState.NONE,
             MilestonePhase.AWAITING_HUMAN,
+            (
+                Notify(
+                    rule="milestone.awaiting_human",
+                    reason="M3 waits for the human: ALPHA-10 changes_to_address",
+                    event="milestone.awaiting_human",
+                    severity=Severity.INFO,
+                    subject="alpha:M3",
+                    one_time=True,
+                ),
+            ),
             id="one-pull-request-missing",
         ),
         pytest.param(
-            PullRequestState.MERGED, PullRequestState.MERGED, MilestonePhase.MERGED, id="all-merged"
+            PullRequestState.MERGED,
+            PullRequestState.MERGED,
+            MilestonePhase.MERGED,
+            (),
+            id="all-merged",
         ),
     ],
 )
 def test_without_an_open_pull_request_in_every_repository_no_round_starts(
-    alpha: PullRequestState, spec: PullRequestState, phase: MilestonePhase
+    alpha: PullRequestState,
+    spec: PullRequestState,
+    phase: MilestonePhase,
+    actions: tuple[Action, ...],
 ) -> None:
     builder = (
         given(repositories=("alpha", "alpha-spec"))
@@ -302,7 +330,7 @@ def test_without_an_open_pull_request_in_every_repository_no_round_starts(
     decision = reconcile(builder)
 
     assert decision.phases == {M3: phase}
-    assert [a for a in decision.actions if isinstance(a, StartSession)] == []
+    assert decision.actions == actions
 
 
 def test_a_review_round_wins_over_a_ticket_ready_to_pick() -> None:
@@ -354,7 +382,16 @@ def test_a_round_is_not_started_in_a_milestone_with_a_dependency_cycle() -> None
         .depends_on("ALPHA-11")
     )
 
-    assert [a.rule for a in actions_of(cycle)] == ["milestone.dependency_cycle"]
+    assert actions_of(cycle) == (
+        Notify(
+            rule="milestone.dependency_cycle",
+            reason="M3 has a dependency cycle between ALPHA-10, ALPHA-11",
+            event="project.degraded",
+            severity=Severity.CRITICAL,
+            subject="alpha:dependency_cycle:M3",
+            one_time=False,
+        ),
+    )
 
 
 @pytest.mark.parametrize("state", [AttemptState.AGENT_STOPPED, AttemptState.FAILED])
@@ -434,16 +471,24 @@ def test_a_round_run_again_waits_for_a_free_session_slot() -> None:
     assert actions_of(busy) == ()
 
 
-def test_a_round_whose_budget_is_spent_is_not_run_again() -> None:
-    spent = worked(
+def a_budget_spent_round() -> SnapshotBuilder:
+    return worked(
         replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=BACKOFF * 3),
         replace(ANOTHER_ROUND, ended_ago=BACKOFF),
     ).pull_requests_open()
 
-    decision = reconcile(spent)
+
+def test_a_round_whose_budget_is_spent_is_not_run_again() -> None:
+    decision = reconcile(a_budget_spent_round())
 
     assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
     assert decision.actions == ()
+
+
+def test_a_round_whose_budget_is_spent_blocks_every_other_round() -> None:
+    builder = a_budget_spent_round().ticket("ALPHA-11").changes_to_address()
+
+    assert actions_of(builder, max_concurrent=2) == ()
 
 
 def test_a_held_ticket_is_not_run_again() -> None:
@@ -458,6 +503,36 @@ def test_a_held_ticket_is_not_run_again() -> None:
 
     assert decision.phases == {M3: MilestonePhase.ADDRESSING_REVIEW}
     assert decision.actions == ()
+
+
+def test_a_held_round_blocks_every_other_round() -> None:
+    held = (
+        worked(ROUND_STOPPED_A_WHILE_AGO)
+        .pull_requests_open()
+        .ticket("ALPHA-10")
+        .held(HoldReason.BUDGET_EXHAUSTED, ENTERED)
+        .ticket("ALPHA-11")
+        .changes_to_address()
+    )
+
+    assert actions_of(held, max_concurrent=2) == ()
+
+
+def test_with_two_interrupted_rounds_only_the_first_in_order_is_run_again() -> None:
+    second_stopped = (
+        worked(replace(ROUND_STOPPED_A_WHILE_AGO, ended_ago=timedelta(minutes=1)))
+        .pull_requests_open()
+        .ticket("ALPHA-11")
+        .being_worked()
+        .attempt_of("ALPHA-11")
+        .in_situation(Situation.ADDRESS_REVIEW)
+        .requested_in_state_entered_at(BEFORE_START)
+        .moved_to_state_entered_at(ENTERED)
+        .ended(AttemptState.AGENT_STOPPED)
+        .ended_ago(BACKOFF)
+    )
+
+    assert actions_of(second_stopped, max_concurrent=2) == ()
 
 
 @pytest.mark.parametrize(
