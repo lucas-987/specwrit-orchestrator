@@ -236,7 +236,16 @@ def test_an_attempt_without_an_end_time_is_not_resumed() -> None:
 def test_a_ticket_that_is_not_being_worked_is_not_resumed() -> None:
     blocked = worked(STOPPED_A_WHILE_AGO).ticket("ALPHA-10").needs_human()
 
-    assert [a for a in actions_of(blocked) if isinstance(a, StartSession)] == []
+    assert actions_of(blocked) == (
+        Notify(
+            rule="milestone.awaiting_human",
+            reason="M3 waits for the human: ALPHA-10 needs_human",
+            event="milestone.awaiting_human",
+            severity=Severity.INFO,
+            subject="alpha:M3",
+            one_time=True,
+        ),
+    )
 
 
 @pytest.mark.parametrize("overlay", ["paused", "kill_switch"])
@@ -249,7 +258,16 @@ def test_a_paused_project_or_the_kill_switch_resumes_nothing(overlay: str) -> No
 def test_a_failed_precondition_resumes_nothing() -> None:
     builder = worked(STOPPED_A_WHILE_AGO).failing_precondition("tracker")
 
-    assert [a for a in actions_of(builder) if isinstance(a, StartSession)] == []
+    assert actions_of(builder) == (
+        Notify(
+            rule="project.degraded",
+            reason="precondition failed: tracker",
+            event="project.degraded",
+            severity=Severity.CRITICAL,
+            subject="alpha:tracker",
+            one_time=False,
+        ),
+    )
 
 
 def test_a_resumption_needs_a_free_session_slot() -> None:
@@ -267,9 +285,7 @@ def test_a_resumption_needs_a_free_session_slot() -> None:
 
 
 def test_a_resumption_is_not_a_first_session_of_the_milestone() -> None:
-    actions = actions_of(worked(STOPPED_A_WHILE_AGO))
-
-    assert [a for a in actions if isinstance(a, Notify)] == []
+    assert actions_of(worked(STOPPED_A_WHILE_AGO)) == (resumption(2),)
 
 
 def start_of_alpha_20() -> StartSession:
