@@ -5,9 +5,9 @@ import pytest
 
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
-from orchestrator.core.decision import Decision, RecordOutcome
+from orchestrator.core.decision import Decision, Notify, RecordOutcome, Severity, StartSession
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import Attempt, SessionId, TicketKey
+from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey
 from support.configs import a_project_config
 from support.snapshots import ENTERED, SnapshotBuilder, given
@@ -194,3 +194,168 @@ def test_a_finished_attempt_is_collected_whatever_the_overlay(overlay: str) -> N
     )
 
     assert recorded(reconcile(builder)) == [outcome_of(AttemptState.DELIVERED, (SUBMIT,))]
+
+
+def delivered_notice(message: str) -> Notify:
+    return Notify(
+        rule="ticket.delivered",
+        reason="ALPHA-10-a1 ended delivered",
+        event="ticket.delivered",
+        severity=Severity.INFO,
+        subject="alpha:ALPHA-10-a1",
+        one_time=True,
+        message=message,
+    )
+
+
+def handed_notice(message: str, attempt: int = 1) -> Notify:
+    return Notify(
+        rule="ticket.handed_to_human",
+        reason=f"ALPHA-10-a{attempt} ended handed_to_human",
+        event="ticket.handed_to_human",
+        severity=Severity.WARNING,
+        subject=f"alpha:ALPHA-10-a{attempt}",
+        one_time=True,
+        message=message,
+    )
+
+
+@pytest.mark.scenario("M1-S21")
+def test_a_delivered_ticket_is_moved_to_review_reported_and_the_next_one_starts() -> None:
+    """A delivered ticket is moved to review, reported, and the next one starts."""
+    waiting = (
+        collected(message=DELIVERED_LINE)
+        .ticket("ALPHA-11")
+        .ready()
+        .depends_on("ALPHA-10")
+        .used_tokens(input_tokens=1000, output_tokens=500)
+    )
+    collecting = reconcile(waiting)
+
+    assert collecting.actions == (
+        outcome_of(AttemptState.DELIVERED, (SUBMIT,)),
+        delivered_notice("ALPHA-10 is in review (wall time 2:00:00, 1500 tokens)"),
+    )
+
+    after = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .awaiting_review()
+        .attempt_of("ALPHA-10")
+        .ended(AttemptState.DELIVERED)
+        .ticket("ALPHA-11")
+        .ready()
+        .depends_on("ALPHA-10")
+    )
+    assert reconcile(after).actions == (
+        StartSession(
+            rule="ticket.start",
+            reason="ALPHA-11 is the first eligible ticket of M3",
+            situation=Situation.START_TICKET,
+            ticket=TicketKey("ALPHA-11"),
+            milestone=Milestone("M3"),
+            session=SessionId("ALPHA-11"),
+            attempt=Attempt(1),
+            profile="work",
+            argv=(),
+            prepare=(),
+            timeout=timedelta(hours=3),
+            tracker_actions=(
+                MoveTicket(ticket=TicketKey("ALPHA-11"), transition=TransitionKey.START),
+                PostComment(issue=TicketKey("ALPHA-11"), text="Picked up"),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("tokens", "ran_for", "message"),
+    [
+        pytest.param(
+            (1000, 500),
+            timedelta(hours=1, minutes=5, seconds=3),
+            "ALPHA-10 is in review (wall time 1:05:03, 1500 tokens)",
+            id="wall-time-and-tokens",
+        ),
+        pytest.param(
+            (1000, None),
+            timedelta(minutes=1),
+            "ALPHA-10 is in review (wall time 0:01:00, 1000 tokens)",
+            id="one-token-count",
+        ),
+        pytest.param(
+            (None, 500),
+            timedelta(minutes=1),
+            "ALPHA-10 is in review (wall time 0:01:00, 500 tokens)",
+            id="the-other-token-count",
+        ),
+        pytest.param(
+            (None, None),
+            timedelta(minutes=1),
+            "ALPHA-10 is in review (wall time 0:01:00)",
+            id="no-tokens",
+        ),
+        pytest.param((1000, 500), None, "ALPHA-10 is in review (1500 tokens)", id="no-start-time"),
+        pytest.param((None, None), None, "ALPHA-10 is in review", id="nothing-known"),
+    ],
+)
+def test_the_delivery_notice_gives_the_wall_time_and_tokens_when_known(
+    tokens: tuple[int | None, int | None], ran_for: timedelta | None, message: str
+) -> None:
+    builder = collected(message=DELIVERED_LINE)
+    if ran_for is not None:
+        builder = builder.ran_for(ran_for)
+    snapshot = builder.used_tokens(*tokens).build()
+    if ran_for is None:
+        snapshot = replace(snapshot, attempts=(replace(snapshot.attempts[0], started_at=None),))
+
+    decision = decide(snapshot, a_project_config())
+
+    assert decision.actions[1:] == (delivered_notice(message),)
+
+
+@pytest.mark.scenario("M1-S22")
+def test_a_ticket_handed_to_the_human_is_moved_and_reported_with_the_agents_question() -> None:
+    """A ticket handed to the human is moved and reported with the agent's question."""
+    final = "BLOCKED: Which currency rounding applies?"
+
+    decision = reconcile(collected(message=final))
+
+    assert decision.actions == (
+        outcome_of(AttemptState.HANDED_TO_HUMAN, (BLOCK,)),
+        handed_notice(final),
+    )
+
+
+def test_the_whole_final_message_goes_to_the_notice_and_not_to_the_tracker() -> None:
+    final = "BLOCKED: Which rounding?\nOptions: half-up or half-even."
+
+    decision = reconcile(collected(Situation.RESUME_TICKET, message=final, number=2))
+
+    assert decision.actions == (
+        outcome_of(AttemptState.HANDED_TO_HUMAN, (BLOCK,), attempt=2),
+        handed_notice(final, attempt=2),
+    )
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "message"),
+    [
+        pytest.param(0, "STOPPED: the build fails", id="stopped"),
+        pytest.param(1, DELIVERED_LINE, id="crashed"),
+    ],
+)
+def test_an_attempt_that_stopped_or_crashed_is_not_reported_as_an_outcome(
+    exit_code: int, message: str
+) -> None:
+    decision = reconcile(collected(exit_code=exit_code, message=message))
+
+    assert [a for a in decision.actions if isinstance(a, Notify)] == []
+
+
+@pytest.mark.parametrize("message", [DELIVERED_LINE, "BLOCKED: Which rounding?"])
+def test_a_review_round_is_not_reported_here(message: str) -> None:
+    decision = reconcile(collected(Situation.ADDRESS_REVIEW, message=message))
+
+    assert [a for a in decision.actions if isinstance(a, Notify)] == []

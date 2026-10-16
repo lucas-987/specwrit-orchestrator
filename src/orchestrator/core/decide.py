@@ -5,8 +5,9 @@ milestone, in the order of its number, gets the action of its phase.
 """
 
 from dataclasses import replace
+from datetime import timedelta
 
-from orchestrator.core.attempts import AttemptState, Situation
+from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.decision import (
     Action,
     Decision,
@@ -90,19 +91,68 @@ def _collect(snapshot: Snapshot) -> list[Action]:
             exit_code=attempt.exit_code,
             output=attempt.output,
         )
-        if outcome in _COLLECTED:
-            actions.append(
-                RecordOutcome(
-                    rule="attempt.collect",
-                    reason=f"{attempt.id} ended {outcome.value}",
-                    ticket=attempt.ticket,
-                    session=attempt.session,
-                    attempt=attempt.number,
-                    outcome=outcome,
-                    tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
-                )
+        if outcome not in _COLLECTED:
+            continue
+        actions.append(
+            RecordOutcome(
+                rule="attempt.collect",
+                reason=f"{attempt.id} ended {outcome.value}",
+                ticket=attempt.ticket,
+                session=attempt.session,
+                attempt=attempt.number,
+                outcome=outcome,
+                tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
             )
+        )
+        if attempt.situation is not Situation.ADDRESS_REVIEW:
+            actions += _react(snapshot, attempt, outcome)
     return actions
+
+
+def _react(snapshot: Snapshot, attempt: AttemptRecord, outcome: AttemptState) -> list[Action]:
+    if outcome is AttemptState.DELIVERED:
+        return [
+            _attempt_notice(
+                snapshot, attempt, outcome, Severity.INFO, _delivery_message(snapshot, attempt)
+            )
+        ]
+    if outcome is AttemptState.HANDED_TO_HUMAN:
+        assert attempt.output is not None  # only a final message hands a ticket to the human
+        message = attempt.output.final_message
+        return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
+    return []
+
+
+def _attempt_notice(
+    snapshot: Snapshot,
+    attempt: AttemptRecord,
+    outcome: AttemptState,
+    severity: Severity,
+    message: str | None,
+) -> Notify:
+    return Notify(
+        rule=f"ticket.{outcome.value}",
+        reason=f"{attempt.id} ended {outcome.value}",
+        event=f"ticket.{outcome.value}",
+        severity=severity,
+        subject=f"{snapshot.project}:{attempt.id}",
+        one_time=True,
+        message=message,
+    )
+
+
+def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord) -> str:
+    assert attempt.output is not None  # only a final message delivers a ticket
+    details: list[str] = []
+    if attempt.started_at is not None:
+        wall_time = (snapshot.now - attempt.started_at).total_seconds()
+        details.append(f"wall time {timedelta(seconds=int(wall_time))}")
+    usage = attempt.output.usage
+    counts = [n for n in (usage.input_tokens, usage.output_tokens) if n is not None]
+    if counts:
+        details.append(f"{sum(counts)} tokens")
+    suffix = f" ({', '.join(details)})" if details else ""
+    return f"{attempt.ticket} is in review{suffix}"
 
 
 def _without_passed_pause(snapshot: Snapshot) -> Snapshot:
