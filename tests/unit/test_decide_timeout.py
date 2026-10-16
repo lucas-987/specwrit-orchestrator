@@ -195,3 +195,59 @@ def test_a_timed_out_attempt_of_a_ticket_moved_since_holds_nothing() -> None:
     )
 
     assert actions_of(moved) == (timed_out_record(), timed_out_alert())
+
+
+def test_a_session_left_alone_does_not_hide_the_next_one_past_its_timeout() -> None:
+    builder = (
+        session_of_alpha_10()
+        .running_for(TIMEOUT)
+        .stopped_by(StopCause.TIMEOUT)
+        .milestone("M4")
+        .ticket("ALPHA-20")
+        .being_worked()
+        .attempt_of("ALPHA-20")
+        .requested_in_state_entered_at(ENTERED)
+        .running_for(TIMEOUT)
+    )
+
+    assert actions_of(builder) == (
+        StopSession(
+            rule="session.stop",
+            reason="ALPHA-20-a1 reached its timeout of 3:00:00",
+            session=SessionId("ALPHA-20"),
+            attempt=Attempt(1),
+            cause=StopCause.TIMEOUT,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("stop", "expected"),
+    [
+        pytest.param(StopCause.TIMEOUT, (timed_out_record(), timed_out_alert()), id="timed-out"),
+        pytest.param(
+            StopCause.OPERATOR,
+            (
+                replace(
+                    timed_out_record(),
+                    reason="ALPHA-10-a1 ended cancelled",
+                    outcome=AttemptState.CANCELLED,
+                ),
+            ),
+            id="cancelled",
+        ),
+    ],
+)
+def test_a_stopped_session_of_a_ticket_no_longer_being_worked_holds_nothing(
+    stop: StopCause, expected: tuple[Action, ...]
+) -> None:
+    left = (
+        session_of_alpha_10()
+        .ran_for(TIMEOUT)
+        .collecting()
+        .stopped_by(stop)
+        .ticket("ALPHA-10")
+        .needs_human()
+    )
+
+    assert actions_of(left) == expected
