@@ -1,0 +1,105 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from orchestrator.core.session import Moved, Posted, Refused
+from orchestrator.core.snapshot import Dependency, Ticket
+from orchestrator.core.tracker import TrackedMilestone, Tracker
+from orchestrator.core.values import Milestone, TicketKey
+from orchestrator.core.workflow import TransitionKey, WorkflowState
+from support.fakes import CommentMade, FakeTracker, MoveMade
+
+ENTERED = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
+ALPHA_10 = TicketKey("ALPHA-10")
+ALPHA_11 = TicketKey("ALPHA-11")
+
+
+def tracker_with(**statuses: str) -> FakeTracker:
+    tracker = FakeTracker(now=NOW)
+    for key, status in statuses.items():
+        tracker.add_issue(TicketKey(key.replace("_", "-")), status, ENTERED)
+    return tracker
+
+
+def test_the_fake_is_accepted_where_the_protocol_is_expected() -> None:
+    tracker: Tracker = FakeTracker()
+
+    assert tracker is not None
+
+
+async def test_a_move_from_the_source_status_changes_the_status_and_is_recorded_as_sent() -> None:
+    tracker = tracker_with(ALPHA_10="Ready")
+
+    result = await tracker.move(ALPHA_10, TransitionKey.START)
+
+    assert result == Moved(entered_at=NOW)
+    assert tracker.status_of(ALPHA_10) == "In Progress"
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.START, sent=True)]
+
+
+async def test_a_move_on_an_issue_already_in_the_target_state_is_recorded_as_not_sent() -> None:
+    tracker = tracker_with(ALPHA_10="In Progress")
+
+    result = await tracker.move(ALPHA_10, TransitionKey.START)
+
+    assert result == Moved(entered_at=ENTERED)
+    assert tracker.status_of(ALPHA_10) == "In Progress"
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.START, sent=False)]
+
+
+@pytest.mark.parametrize("status", ["Backlog", "Done"], ids=["unrelated", "later state"])
+async def test_a_move_the_issue_does_not_offer_is_refused_and_changes_nothing(status: str) -> None:
+    tracker = tracker_with(ALPHA_10=status)
+
+    result = await tracker.move(ALPHA_10, TransitionKey.START)
+
+    assert result == Refused()
+    assert tracker.status_of(ALPHA_10) == status
+    assert tracker.written == []
+
+
+async def test_a_move_on_an_unknown_issue_is_refused() -> None:
+    tracker = FakeTracker()
+
+    assert await tracker.move(ALPHA_10, TransitionKey.START) == Refused()
+    assert tracker.written == []
+
+
+async def test_comments_and_moves_are_recorded_in_the_order_they_were_made() -> None:
+    tracker = tracker_with(ALPHA_10="In Progress", ALPHA_11="Ready")
+
+    assert await tracker.comment(ALPHA_10, "first") == Posted()
+    await tracker.move(ALPHA_10, TransitionKey.SUBMIT)
+    await tracker.comment(ALPHA_11, "second")
+
+    assert tracker.written == [
+        CommentMade(ALPHA_10, "first"),
+        MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True),
+        CommentMade(ALPHA_11, "second"),
+    ]
+
+
+async def test_a_comment_on_an_unknown_issue_is_refused_and_not_recorded() -> None:
+    tracker = FakeTracker()
+
+    assert await tracker.comment(ALPHA_10, "text") == Refused()
+    assert tracker.written == []
+
+
+async def test_the_milestones_of_a_project_are_returned_as_given() -> None:
+    ticket = Ticket(
+        key=ALPHA_10,
+        state=WorkflowState.READY_TO_PICK,
+        status="Ready",
+        dependencies=(
+            Dependency(key=ALPHA_11, milestone=Milestone("M1"), state=WorkflowState.FINISHED),
+        ),
+        rank="0|a",
+        state_entered_at=ENTERED - timedelta(days=1),
+    )
+    milestone = TrackedMilestone(key=Milestone("M1"), issue=TicketKey("ALPHA-1"), tickets=(ticket,))
+    tracker = FakeTracker(now=NOW, milestones_of={"ALPHA": [milestone]})
+
+    assert await tracker.milestones("ALPHA") == [milestone]
+    assert await tracker.milestones("BETA") == []

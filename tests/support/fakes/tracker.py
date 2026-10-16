@@ -1,9 +1,21 @@
 """A tracker holding the workflow of each project it knows."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
-from orchestrator.core.tracker import Transition, Workflow
+from orchestrator.core.session import Moved, Posted, Refused
+from orchestrator.core.tracker import TrackedMilestone, Transition, Workflow
+from orchestrator.core.values import TicketKey
+from orchestrator.core.workflow import TransitionKey, normalise
+
+TRANSITION_NAMES = {
+    TransitionKey.START: "Start",
+    TransitionKey.RESUME: "Resume",
+    TransitionKey.SUBMIT: "Submit for review",
+    TransitionKey.BLOCK: "Block",
+    TransitionKey.FINISH: "Complete",
+}
 
 STATUSES = (
     "Backlog",
@@ -40,14 +52,50 @@ def workflow(
     )
 
 
+@dataclass(frozen=True)
+class MoveMade:
+    """`sent` is False when the issue was already in the target state, so nothing was sent."""
+
+    ticket: TicketKey
+    transition: TransitionKey
+    sent: bool
+
+
+@dataclass(frozen=True)
+class CommentMade:
+    issue: TicketKey
+    text: str
+
+
+@dataclass
+class _Issue:
+    status: str
+    entered_at: datetime
+
+
 @dataclass
 class FakeTracker:
-    """`read` lists the project keys whose statuses were read, in order."""
+    """A tracker of in-memory projects.
+
+    `read` lists the project keys whose statuses were read, in order. `written` lists the
+    moves and comments made, in order; a refused call is not recorded. An issue belongs to the
+    project named by its key's prefix, and its moves follow that project's workflow.
+    """
 
     projects: dict[str, Workflow] = field(
         default_factory=lambda: {"ALPHA": workflow(), "BETA": workflow()}
     )
+    milestones_of: Mapping[str, Sequence[TrackedMilestone]] = field(default_factory=dict)
+    now: datetime = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
     read: list[str] = field(default_factory=list)
+    written: list[MoveMade | CommentMade] = field(default_factory=list)
+    _issues: dict[TicketKey, _Issue] = field(default_factory=dict)
+
+    def add_issue(self, key: TicketKey, status: str, entered_at: datetime) -> None:
+        self._issues[key] = _Issue(status, entered_at)
+
+    def status_of(self, key: TicketKey) -> str:
+        return self._issues[key].status
 
     async def statuses(self, project_key: str) -> Sequence[str]:
         self.read.append(project_key)
@@ -61,3 +109,31 @@ class FakeTracker:
 
     async def link_types(self, project_key: str) -> Sequence[str]:
         return self.projects[project_key].link_types
+
+    async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
+        return self.milestones_of.get(project_key, [])
+
+    async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
+        issue = self._issues.get(ticket)
+        if issue is None:
+            return Refused()
+        name = normalise(TRANSITION_NAMES[transition])
+        board = self.projects[ticket.text.rsplit("-", 1)[0]].transitions
+        named = [t for t in board if normalise(t.name) == name]
+        status = normalise(issue.status)
+        if any(normalise(t.target) == status for t in named):
+            self.written.append(MoveMade(ticket, transition, sent=False))
+            return Moved(entered_at=issue.entered_at)
+        offered = [t for t in named if normalise(t.source) == status]
+        if not offered:
+            return Refused()
+        issue.status = offered[0].target
+        issue.entered_at = self.now
+        self.written.append(MoveMade(ticket, transition, sent=True))
+        return Moved(entered_at=self.now)
+
+    async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
+        if issue not in self._issues:
+            return Refused()
+        self.written.append(CommentMade(issue, text))
+        return Posted()
