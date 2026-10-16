@@ -38,6 +38,7 @@ _COLLECTED = frozenset(
         AttemptState.AGENT_STOPPED,
         AttemptState.FAILED,
         AttemptState.TIMED_OUT,
+        AttemptState.CANCELLED,
     )
 )
 
@@ -159,6 +160,9 @@ def _react(
         return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
     if outcome is AttemptState.TIMED_OUT:
         return _react_to_timeout(snapshot, attempt)
+    if outcome is AttemptState.CANCELLED:
+        cause = f"{attempt.id} was cancelled by the operator"
+        return _hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
     return _hold_if_spent(snapshot, config, attempt, outcome)
 
 
