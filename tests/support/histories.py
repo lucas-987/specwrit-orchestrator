@@ -44,3 +44,20 @@ def worked(*attempts: Past) -> SnapshotBuilder:
         else:
             builder = builder.ended(past.state).ended_ago(past.ended_ago)
     return builder
+
+
+def session_of_alpha_10(situation: Situation = Situation.START_TICKET) -> SnapshotBuilder:
+    """ALPHA-10 is being worked and its latest attempt, of `situation`, created that state entry."""
+    builder = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .being_worked()
+        .attempt_of("ALPHA-10")
+        .in_situation(situation)
+    )
+    if situation is Situation.START_TICKET:
+        return builder.requested_in_state_entered_at(BEFORE_START).moved_to_state_entered_at(
+            ENTERED
+        )
+    return builder.requested_in_state_entered_at(ENTERED)
