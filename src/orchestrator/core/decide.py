@@ -11,6 +11,7 @@ from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.decision import (
     Action,
     Decision,
+    HoldTicket,
     MilestonePhase,
     Notify,
     RecordOutcome,
@@ -22,7 +23,7 @@ from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.profiles import render
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.session import actions_after, compute_outcome
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
+from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
@@ -48,7 +49,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
         for name in snapshot.preconditions.failures
     ]
-    actions += _collect(snapshot)
+    actions += _collect(snapshot, config)
     slots = config.max_concurrent - len(
         {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
     )
@@ -80,7 +81,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
 
 
-def _collect(snapshot: Snapshot) -> list[Action]:
+def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     actions: list[Action] = []
     for attempt in snapshot.attempts:
         if attempt.state is not AttemptState.COLLECTING or attempt.ticket is None:
@@ -105,11 +106,13 @@ def _collect(snapshot: Snapshot) -> list[Action]:
             )
         )
         if attempt.situation is not Situation.ADDRESS_REVIEW:
-            actions += _react(snapshot, attempt, outcome)
+            actions += _react(snapshot, config, attempt, outcome)
     return actions
 
 
-def _react(snapshot: Snapshot, attempt: AttemptRecord, outcome: AttemptState) -> list[Action]:
+def _react(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
     if outcome is AttemptState.DELIVERED:
         return [
             _attempt_notice(
@@ -120,7 +123,63 @@ def _react(snapshot: Snapshot, attempt: AttemptRecord, outcome: AttemptState) ->
         assert attempt.output is not None  # only a final message hands a ticket to the human
         message = attempt.output.final_message
         return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
-    return []
+    return _hold_if_spent(snapshot, config, attempt, outcome)
+
+
+def _hold_if_spent(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
+    ticket = _ticket_of(snapshot, attempt)
+    if ticket is None or ticket.state is not WorkflowState.BEING_WORKED:
+        return []
+    entered = ticket.state_entered_at
+    if entered not in (attempt.moved_state_entered_at, attempt.request_state_entered_at):
+        return []
+    spent = sum(
+        1
+        for other in snapshot.attempts
+        if other.session == attempt.session
+        and other.request_state_entered_at == entered
+        and other.counts_against_budget
+    )
+    if spent < config.auto_resume:
+        return []
+    return [
+        HoldTicket(
+            rule="ticket.hold",
+            reason=(
+                f"retry budget exhausted: {spent} of {config.auto_resume} "
+                "automatic resumptions used"
+            ),
+            ticket=ticket.key,
+            hold=HoldReason.BUDGET_EXHAUSTED,
+            state_entered_at=entered,
+        ),
+        Notify(
+            rule="ticket.held",
+            reason=HoldReason.BUDGET_EXHAUSTED.value,
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:{ticket.key}",
+            one_time=False,
+            message=(
+                f"{ticket.key} is held: retry budget exhausted after "
+                f"{attempt.id} ended {outcome.value}"
+            ),
+        ),
+    ]
+
+
+def _ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
+    return next(
+        (
+            ticket
+            for milestone in snapshot.milestones
+            for ticket in milestone.tickets
+            if ticket.key == attempt.ticket
+        ),
+        None,
+    )
 
 
 def _attempt_notice(

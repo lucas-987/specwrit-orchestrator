@@ -68,10 +68,6 @@ class RecordOutcome(Action):
     outcome: AttemptState
     tracker_actions: tuple[TrackerAction, ...]
 
-    @property
-    def attempt_id(self) -> str:
-        return f"{self.session}-a{self.attempt}"
-
 
 @dataclass(frozen=True, kw_only=True)
 class HoldTicket(Action):

@@ -1,16 +1,24 @@
-from dataclasses import replace
-from datetime import timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
 import pytest
 
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
-from orchestrator.core.decision import Decision, Notify, RecordOutcome, Severity, StartSession
+from orchestrator.core.decision import (
+    Decision,
+    HoldTicket,
+    Notify,
+    RecordOutcome,
+    Severity,
+    StartSession,
+)
+from orchestrator.core.snapshot import HoldReason
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey
 from support.configs import a_project_config
-from support.snapshots import ENTERED, SnapshotBuilder, given
+from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 
 ALPHA_10 = TicketKey("ALPHA-10")
 BEFORE_START = ENTERED - timedelta(days=1)
@@ -359,3 +367,187 @@ def test_a_review_round_is_not_reported_here(message: str) -> None:
     decision = reconcile(collected(Situation.ADDRESS_REVIEW, message=message))
 
     assert [a for a in decision.actions if isinstance(a, Notify)] == []
+
+
+@dataclass(frozen=True)
+class Past:
+    """An attempt of ALPHA-10; `state` None means it has just exited with code 1."""
+
+    situation: Situation
+    requested_entered: datetime
+    state: AttemptState | None = AttemptState.AGENT_STOPPED
+    counts: bool = True
+
+
+FIRST = Past(Situation.START_TICKET, BEFORE_START)
+RESUMED = Past(Situation.RESUME_TICKET, ENTERED)
+RESUMED_IN_AN_EARLIER_ENTRY = Past(Situation.RESUME_TICKET, BEFORE_START)
+JUST_FAILED = Past(Situation.RESUME_TICKET, ENTERED, state=None)
+
+
+def worked(*attempts: Past) -> SnapshotBuilder:
+    """ALPHA-10 entered `being_worked` at ENTERED and went through `attempts`, oldest first."""
+    builder = given().milestone("M3").ticket("ALPHA-10").being_worked()
+    for past in attempts:
+        builder = (
+            builder.attempt_of("ALPHA-10")
+            .in_situation(past.situation)
+            .requested_in_state_entered_at(past.requested_entered)
+        )
+        if past.situation is Situation.START_TICKET:
+            builder = builder.moved_to_state_entered_at(ENTERED)
+        if not past.counts:
+            builder = builder.not_counting_against_the_budget()
+        if past.state is None:
+            builder = builder.ran_for(timedelta(hours=1)).collecting().exit_code(1)
+        else:
+            builder = builder.ended(past.state)
+    return builder
+
+
+def held_notice(attempt: int, outcome: str) -> Notify:
+    return Notify(
+        rule="ticket.held",
+        reason="budget_exhausted",
+        event="ticket.held",
+        severity=Severity.WARNING,
+        subject="alpha:ALPHA-10",
+        one_time=False,
+        message=(
+            f"ALPHA-10 is held: retry budget exhausted after ALPHA-10-a{attempt} ended {outcome}"
+        ),
+    )
+
+
+def hold_of(spent: int, allowed: int) -> HoldTicket:
+    return HoldTicket(
+        rule="ticket.hold",
+        reason=f"retry budget exhausted: {spent} of {allowed} automatic resumptions used",
+        ticket=ALPHA_10,
+        hold=HoldReason.BUDGET_EXHAUSTED,
+        state_entered_at=ENTERED,
+    )
+
+
+def collect_with(auto_resume: int, *attempts: Past) -> tuple[object, ...]:
+    return decide(worked(*attempts).build(), a_project_config(auto_resume=auto_resume)).actions
+
+
+@pytest.mark.scenario("M1-S18")
+def test_the_retry_budget_exhausted_the_ticket_is_held() -> None:
+    """The retry budget exhausted, the ticket is held."""
+    assert collect_with(1, FIRST, JUST_FAILED) == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+        hold_of(spent=1, allowed=1),
+        held_notice(2, "failed"),
+    )
+
+
+def test_a_held_ticket_gets_no_start_at_the_next_reconcile() -> None:
+    after = worked(FIRST, replace(RESUMED, state=AttemptState.FAILED)).ticket("ALPHA-10")
+    after = after.held(HoldReason.BUDGET_EXHAUSTED, ENTERED)
+
+    assert decide(after.build(), a_project_config()).actions == ()
+
+
+def test_with_no_automatic_resumption_the_first_stop_holds_the_ticket() -> None:
+    assert collect_with(0, replace(FIRST, state=None)) == (
+        outcome_of(AttemptState.FAILED),
+        hold_of(spent=0, allowed=0),
+        held_notice(1, "failed"),
+    )
+
+
+def test_a_stop_holds_the_ticket_as_a_crash_does() -> None:
+    snapshot = collected(message="STOPPED: the build fails").build()
+
+    assert decide(snapshot, a_project_config(auto_resume=0)).actions == (
+        outcome_of(AttemptState.AGENT_STOPPED),
+        hold_of(spent=0, allowed=0),
+        held_notice(1, "agent_stopped"),
+    )
+
+
+def test_two_automatic_resumptions_are_allowed_and_the_third_failure_holds() -> None:
+    assert collect_with(2, replace(FIRST, state=None)) == (outcome_of(AttemptState.FAILED),)
+    assert collect_with(2, FIRST, JUST_FAILED) == (outcome_of(AttemptState.FAILED, attempt=2),)
+    assert collect_with(2, FIRST, RESUMED, JUST_FAILED) == (
+        outcome_of(AttemptState.FAILED, attempt=3),
+        hold_of(spent=2, allowed=2),
+        held_notice(3, "failed"),
+    )
+
+
+def test_the_budget_counts_only_attempts_requested_in_the_current_state_entry() -> None:
+    assert collect_with(2, FIRST, RESUMED_IN_AN_EARLIER_ENTRY, JUST_FAILED) == (
+        outcome_of(AttemptState.FAILED, attempt=3),
+    )
+
+
+def test_the_budget_is_counted_per_ticket() -> None:
+    other = (
+        worked(FIRST, JUST_FAILED)
+        .ticket("ALPHA-11")
+        .being_worked()
+        .attempt_of("ALPHA-11")
+        .in_situation(Situation.RESUME_TICKET)
+        .requested_in_state_entered_at(ENTERED)
+        .ended(AttemptState.AGENT_STOPPED)
+    )
+
+    assert decide(other.build(), a_project_config(auto_resume=2)).actions == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+    )
+
+
+def test_an_attempt_that_does_not_count_against_the_budget_is_not_counted() -> None:
+    not_counted = replace(RESUMED, counts=False)
+
+    assert collect_with(2, FIRST, not_counted, JUST_FAILED) == (
+        outcome_of(AttemptState.FAILED, attempt=3),
+    )
+    assert collect_with(1, FIRST, replace(JUST_FAILED, counts=False)) == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+    )
+
+
+def test_a_ticket_the_human_moved_since_is_not_held() -> None:
+    moved = worked(FIRST, JUST_FAILED).ticket("ALPHA-10").ready()
+
+    assert decide(moved.build(), a_project_config()).actions == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+    )
+
+
+def test_a_ticket_the_human_moved_to_another_entry_of_the_same_state_is_not_held() -> None:
+    moved_again = worked(FIRST, JUST_FAILED).ticket("ALPHA-10").entered(NOW)
+
+    assert decide(moved_again.build(), a_project_config()).actions == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+    )
+
+
+def test_an_attempt_of_a_ticket_the_snapshot_does_not_list_holds_nothing() -> None:
+    snapshot = worked(FIRST, JUST_FAILED).build()
+    milestone = snapshot.milestones[0]
+    unlisted = replace(snapshot, milestones=(replace(milestone, tickets=()),))
+
+    assert decide(unlisted, a_project_config()).actions == (
+        outcome_of(AttemptState.FAILED, attempt=2),
+    )
+
+
+def test_a_review_round_that_failed_is_not_held_here() -> None:
+    round_ = Past(Situation.ADDRESS_REVIEW, ENTERED, state=None)
+
+    assert collect_with(0, round_) == (
+        RecordOutcome(
+            rule="attempt.collect",
+            reason="ALPHA-10-a1 ended failed",
+            ticket=ALPHA_10,
+            session=SessionId("ALPHA-10"),
+            attempt=Attempt(1),
+            outcome=AttemptState.FAILED,
+            tracker_actions=(),
+        ),
+    )

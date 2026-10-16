@@ -21,7 +21,7 @@ from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config, with_situation
-from support.snapshots import NOW, SnapshotBuilder, given
+from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 
 M3 = Milestone("M3")
 M4 = Milestone("M4")
@@ -626,6 +626,7 @@ def test_a_session_with_two_live_attempts_takes_one_slot() -> None:
         .attempt_of("ALPHA-10")
         .running()
         .attempt_of("ALPHA-10")
+        .requested_in_state_entered_at(ENTERED - timedelta(days=1))
         .collecting()
         .milestone("M4")
         .ticket("ALPHA-20")
