@@ -160,13 +160,14 @@ def prepare(
     the maintenance steps in order, each only when everything before it succeeded.
 
     A refused move, or a lost one on a ticket not being worked, fails the attempt; a refused or
-    lost comment does not. `exit_codes` are those of the steps run, in order.
+    lost comment does not. `exit_codes` are those of the steps run, in order. Results beyond
+    the plan, and codes after the first failing step, are ignored.
     """
     if not preconditions.satisfied:
         failed = ", ".join(preconditions.failures)
         return _failed(f"precondition failed: {failed}")
     entered_at: datetime | None = None
-    for index, result in enumerate(action_results):
+    for index, result in enumerate(action_results[: len(start.tracker_actions)]):
         action = start.tracker_actions[index]
         if isinstance(action, MoveTicket):
             entered_at = _entry_of_move(result)
@@ -180,13 +181,15 @@ def prepare(
             moved_state_entered_at=entered_at,
         )
     steps = maintenance_steps(start)
-    ran = tuple(step.output_file for step in steps[: len(exit_codes)])
-    for index, code in enumerate(exit_codes):
+    ran: list[str] = []
+    for index, code in enumerate(exit_codes[: len(steps)]):
+        step = steps[index]
+        ran.append(step.output_file)
         if code != 0:
             return _failed(
-                f"the maintenance step {steps[index].name} exited with code {code}",
+                f"the maintenance step {step.name} exited with code {code}",
                 entered_at,
-                ran,
+                tuple(ran),
             )
     if len(exit_codes) < len(steps):
         return Preparation(
@@ -194,13 +197,13 @@ def prepare(
             reason="preparing",
             next=steps[len(exit_codes)],
             moved_state_entered_at=entered_at,
-            output_files=ran,
+            output_files=tuple(ran),
         )
     return Preparation(
         state=AttemptState.STARTING,
         reason="preparation succeeded",
         moved_state_entered_at=entered_at,
-        output_files=ran,
+        output_files=tuple(ran),
     )
 
 

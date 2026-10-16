@@ -6,6 +6,7 @@ from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
 from orchestrator.core.decision import StartSession
 from orchestrator.core.session import (
+    ActionResult,
     MaintenanceStep,
     Moved,
     Posted,
@@ -155,27 +156,71 @@ def test_a_refused_move_before_a_session_starts_no_container() -> None:
     ]
 
     refused = prepare(session, OK, [Refused()], [])
+    reason = "preparation failed: the transition start of ALPHA-10 was refused"
+    after = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .ready()
+        .attempt_of("ALPHA-10")
+        .ended(refused.state, refused.reason)
+        .build()
+    )
+    again = [
+        action
+        for action in decide(
+            after, with_situation(a_project_config(), Situation.START_TICKET)
+        ).actions
+        if isinstance(action, StartSession)
+    ]
 
     assert session.tracker_actions[0] == START
-    assert refused == Preparation(
-        state=AttemptState.FAILED,
-        reason="preparation failed: the transition start of ALPHA-10 was refused",
-    )
+    assert refused == Preparation(state=AttemptState.FAILED, reason=reason)
+    assert [(a.rule, a.ticket, a.attempt) for a in again] == [("ticket.start", KEY, Attempt(2))]
 
 
-def test_a_refused_comment_does_not_stop_the_session() -> None:
-    assert prepare(a_start(), OK, [moved(), Refused()], []).next == SAVE
-    assert prepare(a_start(prepare_with=()), OK, [moved(), Refused()], []) == Preparation(
-        state=AttemptState.STARTING,
-        reason="preparation succeeded",
-        moved_state_entered_at=MOVED_AT,
-    )
+@pytest.mark.parametrize(
+    ("prepare_with", "expected"),
+    [
+        (
+            ("save-partial-state", "reset-workspace"),
+            Preparation(
+                state=AttemptState.PREPARING,
+                reason="preparing",
+                next=SAVE,
+                moved_state_entered_at=MOVED_AT,
+            ),
+        ),
+        (
+            (),
+            Preparation(
+                state=AttemptState.STARTING,
+                reason="preparation succeeded",
+                moved_state_entered_at=MOVED_AT,
+            ),
+        ),
+    ],
+)
+def test_a_refused_comment_does_not_stop_the_session(
+    prepare_with: tuple[str, ...], expected: Preparation
+) -> None:
+    assert prepare(a_start(prepare_with=prepare_with), OK, [moved(), Refused()], []) == expected
 
 
 def test_a_refused_resume_before_an_address_review_runs_no_step() -> None:
     start = a_start(Situation.ADDRESS_REVIEW, (RESUME, ADDRESSING))
 
     assert prepare(start, OK, [Refused()], []) == Preparation(
+        state=AttemptState.FAILED,
+        reason="preparation failed: the transition resume of ALPHA-10 was refused",
+    )
+
+
+def test_a_lost_resume_on_a_ticket_left_in_changes_to_address_fails_the_attempt() -> None:
+    start = a_start(Situation.ADDRESS_REVIEW, (RESUME, ADDRESSING))
+    lost = ResultLost(state=WorkflowState.CHANGES_TO_ADDRESS, entered_at=MOVED_AT)
+
+    assert prepare(start, OK, [lost], []) == Preparation(
         state=AttemptState.FAILED,
         reason="preparation failed: the transition resume of ALPHA-10 was refused",
     )
@@ -213,7 +258,12 @@ def test_a_move_whose_result_was_lost_on_a_ticket_not_moved_fails_the_attempt() 
 def test_a_comment_whose_result_was_lost_does_not_stop_the_session() -> None:
     lost = ResultLost(state=WorkflowState.BEING_WORKED, entered_at=MOVED_AT)
 
-    assert prepare(a_start(), OK, [moved(), lost], []).next == SAVE
+    assert prepare(a_start(), OK, [moved(), lost], []) == Preparation(
+        state=AttemptState.PREPARING,
+        reason="preparing",
+        next=SAVE,
+        moved_state_entered_at=MOVED_AT,
+    )
 
 
 def test_preconditions_checked_again_fail_the_attempt_before_any_tracker_action() -> None:
@@ -235,6 +285,34 @@ def test_a_failed_preparation_reason_is_not_an_exit_code_reason() -> None:
         True,
         True,
     ]
+
+
+def test_results_beyond_the_plan_are_ignored() -> None:
+    results: list[ActionResult] = [moved(), Posted(), Posted()]
+
+    assert prepare(a_start(prepare_with=()), OK, results, [0]) == Preparation(
+        state=AttemptState.STARTING,
+        reason="preparation succeeded",
+        moved_state_entered_at=MOVED_AT,
+    )
+
+
+def test_a_failing_step_hides_the_files_of_the_steps_after_it() -> None:
+    assert prepare(a_start(), OK, [moved(), Posted()], [1, 0]) == Preparation(
+        state=AttemptState.FAILED,
+        reason="preparation failed: the maintenance step save-partial-state exited with code 1",
+        moved_state_entered_at=MOVED_AT,
+        output_files=("save-partial-state.log",),
+    )
+
+
+def test_exit_codes_beyond_the_steps_are_ignored() -> None:
+    assert prepare(a_start(), OK, [moved(), Posted()], [0, 0, 1]) == Preparation(
+        state=AttemptState.STARTING,
+        reason="preparation succeeded",
+        moved_state_entered_at=MOVED_AT,
+        output_files=("save-partial-state.log", "reset-workspace.log"),
+    )
 
 
 def test_the_reconcile_after_a_refused_start_starts_the_ticket_again_as_a_new_attempt() -> None:
