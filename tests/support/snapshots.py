@@ -16,7 +16,7 @@ from orchestrator.core.attempts import (
     Situation,
     publish_session,
 )
-from orchestrator.core.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.core.snapshot import (
     Dependency,
     Hold,
@@ -100,9 +100,11 @@ class _Attempt:
     counts_against_budget: bool = True
     running_for: timedelta | None = None
     ended: bool = False
+    ended_ago: timedelta = timedelta(0)
     exit_code: int | None = None
     final_message: str | None = None
     usage_limit: UsageLimitNotice | None = None
+    usage: Usage = field(default_factory=Usage)
 
 
 def given(project: str = "alpha", repositories: tuple[str, ...] = ("alpha",)) -> "SnapshotBuilder":
@@ -228,6 +230,10 @@ class SnapshotBuilder:
         self._current_attempt().situation = situation
         return self
 
+    def ran_for(self, duration: timedelta) -> Self:
+        self._current_attempt().running_for = duration
+        return self
+
     def running(self) -> Self:
         return self.running_for(REQUESTED_AGO)
 
@@ -251,12 +257,24 @@ class SnapshotBuilder:
         attempt.ended = True
         return self
 
+    def ended_ago(self, duration: timedelta) -> Self:
+        self._current_attempt().ended_ago = duration
+        return self
+
     def exit_code(self, code: int) -> Self:
         self._current_attempt().exit_code = code
         return self
 
     def final_message(self, message: str) -> Self:
         self._current_attempt().final_message = message
+        return self
+
+    def used_tokens(
+        self, input_tokens: int | None = None, output_tokens: int | None = None
+    ) -> Self:
+        self._current_attempt().usage = Usage(
+            input_tokens=input_tokens, output_tokens=output_tokens
+        )
         return self
 
     def usage_limit(self, reset_at: datetime | None = None) -> Self:
@@ -393,9 +411,15 @@ class SnapshotBuilder:
     def _attempt_record(self, attempt: _Attempt) -> AttemptRecord:
         requested_at = self._now - REQUESTED_AGO
         output = None
-        if attempt.final_message is not None or attempt.usage_limit is not None:
+        if (
+            attempt.final_message is not None
+            or attempt.usage_limit is not None
+            or attempt.usage != Usage()
+        ):
             output = ParsedOutput(
-                final_message=attempt.final_message, usage_limit=attempt.usage_limit
+                final_message=attempt.final_message,
+                usage_limit=attempt.usage_limit,
+                usage=attempt.usage,
             )
         entered = attempt.request_state_entered_at
         if entered is None and attempt.ticket is not None:
@@ -414,7 +438,7 @@ class SnapshotBuilder:
             pending_actions=attempt.pending_actions,
             counts_against_budget=attempt.counts_against_budget,
             started_at=None if attempt.running_for is None else self._now - attempt.running_for,
-            ended_at=self._now if attempt.ended else None,
+            ended_at=self._now - attempt.ended_ago if attempt.ended else None,
             exit_code=attempt.exit_code,
             output=output,
         )

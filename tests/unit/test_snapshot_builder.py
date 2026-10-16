@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
-from orchestrator.core.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.core.snapshot import (
     Dependency,
     Hold,
@@ -540,6 +540,50 @@ def test_an_ended_attempt_has_its_outcome_and_the_time_it_ended() -> None:
         AttemptState.FAILED,
         "interrupted",
         NOW,
+    )
+
+
+def test_an_attempt_ended_some_time_ago_has_that_end_time() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .attempt_of("ALPHA-10")
+        .ended(AttemptState.FAILED)
+        .ended_ago(timedelta(minutes=10))
+        .build()
+    )
+
+    assert snapshot.attempts[0].ended_at == NOW - timedelta(minutes=10)
+
+
+def test_an_attempt_that_ran_has_a_start_time_but_no_container() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .attempt_of("ALPHA-10")
+        .collecting()
+        .ran_for(timedelta(hours=2))
+        .build()
+    )
+
+    assert snapshot.attempts[0].started_at == NOW - timedelta(hours=2)
+    assert snapshot.containers == frozenset()
+
+
+def test_an_attempt_reports_the_tokens_it_used() -> None:
+    snapshot = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .attempt_of("ALPHA-10")
+        .used_tokens(input_tokens=1000, output_tokens=500)
+        .build()
+    )
+
+    assert snapshot.attempts[0].output == ParsedOutput(
+        usage=Usage(input_tokens=1000, output_tokens=500)
     )
 
 
