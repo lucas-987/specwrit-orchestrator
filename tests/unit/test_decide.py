@@ -9,6 +9,7 @@ from orchestrator.core.decision import (
     Decision,
     MilestonePhase,
     Notify,
+    RecordOutcome,
     Severity,
     StartSession,
 )
@@ -632,6 +633,15 @@ def test_a_session_with_two_live_attempts_takes_one_slot() -> None:
     )
 
     assert reconcile(builder, max_concurrent=2).actions == (
+        RecordOutcome(
+            rule="attempt.collect",
+            reason="ALPHA-10-a2 ended failed",
+            ticket=TicketKey("ALPHA-10"),
+            session=SessionId("ALPHA-10"),
+            attempt=Attempt(2),
+            outcome=AttemptState.FAILED,
+            tracker_actions=(),
+        ),
         start_of("ALPHA-20", "M4"),
         first_session_of("M4"),
     )

@@ -11,7 +11,11 @@ from orchestrator.core.outcome_line import (
 )
 from orchestrator.core.output import ParsedOutput
 from orchestrator.core.snapshot import PullRequest, PullRequestState
+from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import TicketKey
+from orchestrator.core.workflow import TransitionKey
+
+ADDRESSED = "Changes addressed — see the pull request replies"
 
 
 def compute_outcome(
@@ -57,3 +61,17 @@ def _all_open(pull_requests: Sequence[PullRequest]) -> bool:
     return bool(pull_requests) and all(
         pull_request.state is PullRequestState.OPEN for pull_request in pull_requests
     )
+
+
+def actions_after(
+    situation: Situation, ticket: TicketKey, outcome: AttemptState
+) -> tuple[TrackerAction, ...]:
+    """The tracker actions a ticket session's outcome owes, in the order they are made."""
+    if outcome is AttemptState.HANDED_TO_HUMAN:
+        return (MoveTicket(ticket=ticket, transition=TransitionKey.BLOCK),)
+    if outcome is not AttemptState.DELIVERED:
+        return ()
+    submit = MoveTicket(ticket=ticket, transition=TransitionKey.SUBMIT)
+    if situation is Situation.ADDRESS_REVIEW:
+        return (submit, PostComment(issue=ticket, text=ADDRESSED))
+    return (submit,)

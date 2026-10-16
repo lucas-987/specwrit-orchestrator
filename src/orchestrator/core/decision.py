@@ -2,12 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 
-from orchestrator.core.attempts import Situation
+from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.eligibility import EligibilityRule
+from orchestrator.core.snapshot import HoldReason
 from orchestrator.core.tracker_actions import TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 
@@ -57,6 +58,30 @@ class StartSession(Action):
         return f"{self.session}-a{self.attempt}"
 
 
+@dataclass(frozen=True, kw_only=True)
+class RecordOutcome(Action):
+    """The outcome of a collected attempt, stored with the tracker actions it owes, in order."""
+
+    ticket: TicketKey
+    session: SessionId
+    attempt: Attempt
+    outcome: AttemptState
+    tracker_actions: tuple[TrackerAction, ...]
+
+    @property
+    def attempt_id(self) -> str:
+        return f"{self.session}-a{self.attempt}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoldTicket(Action):
+    """The ticket is not started automatically while it stays in the state entry it was held in."""
+
+    ticket: TicketKey
+    hold: HoldReason
+    state_entered_at: datetime
+
+
 class Severity(StrEnum):
     INFO = "info"
     WARNING = "warning"
@@ -65,12 +90,15 @@ class Severity(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class Notify(Action):
-    """The outbox de-duplicates by `(event, subject)` and never sends a `one_time` event twice."""
+    """The outbox de-duplicates by `(event, subject)` and never sends a `one_time` event twice.
+
+    `message` is the text sent when it is not the reason."""
 
     event: str
     severity: Severity
     subject: str
     one_time: bool
+    message: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

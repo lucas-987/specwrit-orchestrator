@@ -6,12 +6,13 @@ milestone, in the order of its number, gets the action of its phase.
 
 from dataclasses import replace
 
-from orchestrator.core.attempts import Situation
+from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decision import (
     Action,
     Decision,
     MilestonePhase,
     Notify,
+    RecordOutcome,
     Severity,
     StartSession,
 )
@@ -19,12 +20,21 @@ from orchestrator.core.eligibility import dependency_order, failing_rules
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.profiles import render
 from orchestrator.core.project_config import ProjectConfig
+from orchestrator.core.session import actions_after, compute_outcome
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
+_COLLECTED = frozenset(
+    (
+        AttemptState.DELIVERED,
+        AttemptState.HANDED_TO_HUMAN,
+        AttemptState.AGENT_STOPPED,
+        AttemptState.FAILED,
+    )
+)
 
 
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
@@ -37,6 +47,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
         for name in snapshot.preconditions.failures
     ]
+    actions += _collect(snapshot)
     slots = config.max_concurrent - len(
         {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
     )
@@ -66,6 +77,32 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         elif phase is MilestonePhase.AWAITING_HUMAN:
             actions.append(_awaiting_human(snapshot, milestone))
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
+
+
+def _collect(snapshot: Snapshot) -> list[Action]:
+    actions: list[Action] = []
+    for attempt in snapshot.attempts:
+        if attempt.state is not AttemptState.COLLECTING or attempt.ticket is None:
+            continue
+        outcome = compute_outcome(
+            situation=attempt.situation,
+            ticket=attempt.ticket,
+            exit_code=attempt.exit_code,
+            output=attempt.output,
+        )
+        if outcome in _COLLECTED:
+            actions.append(
+                RecordOutcome(
+                    rule="attempt.collect",
+                    reason=f"{attempt.id} ended {outcome.value}",
+                    ticket=attempt.ticket,
+                    session=attempt.session,
+                    attempt=attempt.number,
+                    outcome=outcome,
+                    tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
+                )
+            )
+    return actions
 
 
 def _without_passed_pause(snapshot: Snapshot) -> Snapshot:
