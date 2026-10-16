@@ -500,7 +500,6 @@ def test_a_milestone_without_tickets_is_planned() -> None:
 def test_a_ticket_being_worked_without_a_session_keeps_the_milestone_implementing() -> None:
     decision = reconcile(m3().ticket("ALPHA-10").being_worked())
 
-    assert decision.actions == ()
     assert decision.phases == {M3: MilestonePhase.IMPLEMENTING}
 
 

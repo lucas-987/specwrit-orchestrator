@@ -56,6 +56,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     ]
     actions += _stop_at_timeout(snapshot, config)
     actions += _collect(snapshot, config)
+    actions += _hold_orphans(snapshot)
     stopped = (
         snapshot.pause is not None
         or snapshot.kill_switch
@@ -66,7 +67,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
     )
     phases = {}
-    for milestone in sorted(snapshot.milestones, key=lambda m: int(m.key.text[1:])):
+    for milestone in _in_order(snapshot):
         facts = facts_of(milestone, failing, snapshot.attempts)
         phase = derive_phase(facts)
         phases[milestone.key] = phase
@@ -119,6 +120,56 @@ def _stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
                 )
             )
     return actions
+
+
+def _hold_orphans(snapshot: Snapshot) -> list[Action]:
+    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
+    live = snapshot.containers | {a.session for a in snapshot.attempts if not a.state.is_terminal}
+    actions: list[Action] = []
+    for milestone in _in_order(snapshot):
+        for ticket in milestone.tickets:
+            session = SessionId(str(ticket.key))
+            entered = ticket.state_entered_at
+            ours = any(
+                attempt.session == session and _created_entry(attempt, entered)
+                for attempt in snapshot.attempts
+            )
+            if (
+                ticket.state is WorkflowState.BEING_WORKED
+                and held.get(ticket.key) != entered
+                and session not in live
+                and not ours
+            ):
+                actions += _orphan(snapshot, ticket)
+    return actions
+
+
+def _orphan(snapshot: Snapshot, ticket: Ticket) -> list[Action]:
+    return [
+        HoldTicket(
+            rule="ticket.orphan",
+            reason=(
+                f"{ticket.key} is being worked and the orchestrator has no session of it "
+                "in its current state entry"
+            ),
+            ticket=ticket.key,
+            hold=HoldReason.ORPHAN,
+            state_entered_at=ticket.state_entered_at,
+        ),
+        Notify(
+            rule="ticket.orphan",
+            reason=HoldReason.ORPHAN.value,
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:{ticket.key}",
+            one_time=False,
+            message=f"{ticket.key} is held: it is being worked by nobody the orchestrator knows",
+        ),
+    ]
+
+
+def _in_order(snapshot: Snapshot) -> list[MilestoneSnapshot]:
+    return sorted(snapshot.milestones, key=lambda m: int(m.key.text[1:]))
 
 
 def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:

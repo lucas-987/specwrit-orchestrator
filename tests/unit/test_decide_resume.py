@@ -5,7 +5,14 @@ import pytest
 
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decide import decide
-from orchestrator.core.decision import Action, Notify, RecordOutcome, Severity, StartSession
+from orchestrator.core.decision import (
+    Action,
+    HoldTicket,
+    Notify,
+    RecordOutcome,
+    Severity,
+    StartSession,
+)
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import HoldReason
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
@@ -218,11 +225,30 @@ def test_the_latest_attempt_of_the_session_decides() -> None:
 
 
 def test_a_ticket_with_no_attempt_of_the_orchestrator_in_its_state_entry_is_not_resumed() -> None:
-    moved_by_someone = (
-        worked(STOPPED_A_WHILE_AGO).ticket("ALPHA-10").entered(ENTERED + timedelta(hours=1))
-    )
+    moved_at = ENTERED + timedelta(hours=1)
+    moved_by_someone = worked(STOPPED_A_WHILE_AGO).ticket("ALPHA-10").entered(moved_at)
 
-    assert actions_of(moved_by_someone) == ()
+    assert actions_of(moved_by_someone) == (
+        HoldTicket(
+            rule="ticket.orphan",
+            reason=(
+                "ALPHA-10 is being worked and the orchestrator has no session of it "
+                "in its current state entry"
+            ),
+            ticket=ALPHA_10,
+            hold=HoldReason.ORPHAN,
+            state_entered_at=moved_at,
+        ),
+        Notify(
+            rule="ticket.orphan",
+            reason="orphan",
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject="alpha:ALPHA-10",
+            one_time=False,
+            message="ALPHA-10 is held: it is being worked by nobody the orchestrator knows",
+        ),
+    )
 
 
 def test_an_attempt_without_an_end_time_is_not_resumed() -> None:
