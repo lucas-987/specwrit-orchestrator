@@ -295,6 +295,18 @@ def test_a_delivered_ticket_is_moved_to_review_reported_and_the_next_one_starts(
             id="wall-time-and-tokens",
         ),
         pytest.param(
+            (1000, 500),
+            timedelta(days=1, hours=2, minutes=3, seconds=4, milliseconds=900),
+            "ALPHA-10 is in review (wall time 26:03:04, 1500 tokens)",
+            id="past-a-day-and-sub-second-truncated",
+        ),
+        pytest.param(
+            (1000, 500),
+            timedelta(hours=24),
+            "ALPHA-10 is in review (wall time 24:00:00, 1500 tokens)",
+            id="exactly-a-day",
+        ),
+        pytest.param(
             (1000, None),
             timedelta(minutes=1),
             "ALPHA-10 is in review (wall time 0:01:00, 1000 tokens)",
@@ -356,25 +368,40 @@ def test_the_whole_final_message_goes_to_the_notice_and_not_to_the_tracker() -> 
 
 
 @pytest.mark.parametrize(
-    ("exit_code", "message"),
+    ("exit_code", "message", "outcome"),
     [
-        pytest.param(0, "STOPPED: the build fails", id="stopped"),
-        pytest.param(1, DELIVERED_LINE, id="crashed"),
+        pytest.param(0, "STOPPED: the build fails", AttemptState.AGENT_STOPPED, id="stopped"),
+        pytest.param(1, DELIVERED_LINE, AttemptState.FAILED, id="crashed"),
     ],
 )
 def test_an_attempt_that_stopped_or_crashed_is_not_reported_as_an_outcome(
-    exit_code: int, message: str
+    exit_code: int, message: str, outcome: AttemptState
 ) -> None:
     decision = reconcile(collected(exit_code=exit_code, message=message))
 
-    assert [a for a in decision.actions if isinstance(a, Notify)] == []
+    assert decision.actions == (outcome_of(outcome),)
 
 
-@pytest.mark.parametrize("message", [DELIVERED_LINE, "BLOCKED: Which rounding?"])
-def test_a_review_round_is_not_reported_here(message: str) -> None:
+@pytest.mark.parametrize(
+    ("message", "outcome", "tracker_actions"),
+    [
+        pytest.param(
+            DELIVERED_LINE,
+            AttemptState.DELIVERED,
+            (SUBMIT, PostComment(issue=ALPHA_10, text=ADDRESSED)),
+            id="delivered",
+        ),
+        pytest.param(
+            "BLOCKED: Which rounding?", AttemptState.HANDED_TO_HUMAN, (BLOCK,), id="blocked"
+        ),
+    ],
+)
+def test_a_review_round_is_not_reported_here(
+    message: str, outcome: AttemptState, tracker_actions: tuple[TrackerAction, ...]
+) -> None:
     decision = reconcile(collected(Situation.ADDRESS_REVIEW, message=message))
 
-    assert [a for a in decision.actions if isinstance(a, Notify)] == []
+    assert decision.actions == (outcome_of(outcome, tracker_actions),)
 
 
 def held_notice(attempt: int, outcome: str) -> Notify:

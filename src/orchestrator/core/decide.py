@@ -242,14 +242,19 @@ def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord) -> str:
     assert attempt.output is not None  # only a final message delivers a ticket
     details: list[str] = []
     if attempt.started_at is not None:
-        wall_time = (snapshot.now - attempt.started_at).total_seconds()
-        details.append(f"wall time {timedelta(seconds=int(wall_time))}")
+        details.append(f"wall time {_hms(snapshot.now - attempt.started_at)}")
     usage = attempt.output.usage
     counts = [n for n in (usage.input_tokens, usage.output_tokens) if n is not None]
     if counts:
         details.append(f"{sum(counts)} tokens")
     suffix = f" ({', '.join(details)})" if details else ""
     return f"{attempt.ticket} is in review{suffix}"
+
+
+def _hms(duration: timedelta) -> str:
+    minutes, seconds = divmod(int(duration.total_seconds()), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}"
 
 
 def _without_passed_pause(snapshot: Snapshot) -> Snapshot:
