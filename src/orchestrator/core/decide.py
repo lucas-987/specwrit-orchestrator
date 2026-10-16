@@ -11,9 +11,11 @@ from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, S
 from orchestrator.core.decision import (
     Action,
     Decision,
+    EndPause,
     HoldTicket,
     MilestonePhase,
     Notify,
+    PauseProject,
     RecordOutcome,
     Severity,
     StartSession,
@@ -30,31 +32,36 @@ from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
-_RESUMED_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
-_COLLECTED = frozenset(
-    (
-        AttemptState.DELIVERED,
-        AttemptState.HANDED_TO_HUMAN,
-        AttemptState.AGENT_STOPPED,
-        AttemptState.FAILED,
-        AttemptState.TIMED_OUT,
-        AttemptState.CANCELLED,
-    )
+_RESUMED_AFTER = frozenset(
+    (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
 
 
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
+    pause = snapshot.pause
     snapshot = _without_passed_pause(snapshot)
     failing = failing_rules(snapshot, config)
-    stopped = (
-        snapshot.pause is not None or snapshot.kill_switch or not snapshot.preconditions.satisfied
-    )
-    actions: list[Action] = [
+    actions: list[Action] = []
+    if pause is not None and snapshot.pause is None:
+        assert pause.until is not None  # only a pause with a reset time can pass
+        actions.append(
+            EndPause(
+                rule="project.resume",
+                reason=f"the pause until {pause.until.isoformat()} has passed",
+            )
+        )
+    actions += [
         _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
         for name in snapshot.preconditions.failures
     ]
     actions += _stop_at_timeout(snapshot, config)
     actions += _collect(snapshot, config)
+    stopped = (
+        snapshot.pause is not None
+        or snapshot.kill_switch
+        or not snapshot.preconditions.satisfied
+        or any(isinstance(action, PauseProject) for action in actions)
+    )
     slots = config.max_concurrent - len(
         {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
     )
@@ -82,7 +89,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
             started = next((key for key in order.tickets if key in facts.startable), None)
             if slots > 0 and resumed is not None:
                 slots -= 1
-                actions.append(_resume(snapshot, config, facts, resumed))
+                actions.append(_resume(snapshot, config, facts, resumed, resumable[resumed]))
             elif slots > 0 and started is not None:
                 slots -= 1
                 actions += _start(snapshot, config, facts, started)
@@ -127,8 +134,6 @@ def _collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
             cancelled=attempt.stop is StopCause.OPERATOR,
             timed_out=attempt.stop is StopCause.TIMEOUT,
         )
-        if outcome not in _COLLECTED:
-            continue
         actions.append(
             RecordOutcome(
                 rule="attempt.collect",
@@ -158,12 +163,38 @@ def _react(
         assert attempt.output is not None  # only a final message hands a ticket to the human
         message = attempt.output.final_message
         return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
+    if outcome is AttemptState.USAGE_LIMITED:
+        return _pause_for_usage_limit(snapshot, config, attempt)
     if outcome is AttemptState.TIMED_OUT:
         return _react_to_timeout(snapshot, attempt)
     if outcome is AttemptState.CANCELLED:
         cause = f"{attempt.id} was cancelled by the operator"
         return _hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
     return _hold_if_spent(snapshot, config, attempt, outcome)
+
+
+def _pause_for_usage_limit(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord
+) -> list[Action]:
+    if snapshot.pause is not None:
+        return []
+    assert attempt.output is not None and attempt.output.usage_limit is not None
+    until = attempt.output.usage_limit.reset_at or snapshot.now + config.default_pause
+    reason = f"{attempt.id} ended {AttemptState.USAGE_LIMITED.value}"
+    return [
+        PauseProject(
+            rule="project.pause", reason=f"{reason}: paused until {until.isoformat()}", until=until
+        ),
+        Notify(
+            rule="project.paused",
+            reason=reason,
+            event="project.paused",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:usage_limit",
+            one_time=False,
+            message=f"{snapshot.project} is paused until {until.isoformat()}: usage limit reached",
+        ),
+    ]
 
 
 def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
@@ -243,12 +274,11 @@ def _resumptions(snapshot: Snapshot, session: SessionId, entered: datetime) -> i
 
 def _resumable(
     snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
-) -> set[TicketKey]:
+) -> dict[TicketKey, AttemptState]:
     held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
-    resumable: set[TicketKey] = set()
+    resumable: dict[TicketKey, AttemptState] = {}
     for ticket in milestone.tickets:
-        history = [a for a in snapshot.attempts if a.session == SessionId(str(ticket.key))]
-        last = max(history, key=lambda a: a.number.number, default=None)
+        last = _latest_attempt(snapshot, ticket.key)
         entered = ticket.state_entered_at
         if (
             ticket.state is WorkflowState.BEING_WORKED
@@ -259,10 +289,18 @@ def _resumable(
             and last.ended_at is not None
             and last.ended_at + config.retry_backoff <= snapshot.now
             and _created_entry(last, entered)
-            and _resumptions(snapshot, last.session, entered) < config.auto_resume
+            and (
+                last.state is AttemptState.USAGE_LIMITED
+                or _resumptions(snapshot, last.session, entered) < config.auto_resume
+            )
         ):
-            resumable.add(ticket.key)
+            resumable[ticket.key] = last.state
     return resumable
+
+
+def _latest_attempt(snapshot: Snapshot, ticket: TicketKey) -> AttemptRecord | None:
+    history = [a for a in snapshot.attempts if a.session == SessionId(str(ticket))]
+    return max(history, key=lambda a: a.number.number, default=None)
 
 
 def _ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
@@ -382,7 +420,11 @@ def _start(
 
 
 def _resume(
-    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    ticket: TicketKey,
+    after: AttemptState,
 ) -> StartSession:
     session = SessionId(str(ticket))
     attempt = sum(1 for a in snapshot.attempts if a.session == session)
@@ -395,6 +437,7 @@ def _resume(
         rule="ticket.resume",
         reason=f"{ticket} can be resumed: attempt {attempt} ended and the backoff passed",
         tracker_actions=(PostComment(issue=ticket, text="Resumed"),),
+        counts_against_budget=after is not AttemptState.USAGE_LIMITED,
     )
 
 
@@ -408,6 +451,7 @@ def _session(
     rule: str,
     reason: str,
     tracker_actions: tuple[TrackerAction, ...],
+    counts_against_budget: bool = True,
 ) -> StartSession:
     session = SessionId(str(ticket))
     attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
@@ -435,4 +479,5 @@ def _session(
         prepare=settings.prepare,
         timeout=settings.timeout,
         tracker_actions=tracker_actions,
+        counts_against_budget=counts_against_budget,
     )

@@ -195,7 +195,6 @@ def test_a_resumption_waits_for_the_session_still_running() -> None:
         AttemptState.DELIVERED,
         AttemptState.HANDED_TO_HUMAN,
         AttemptState.TIMED_OUT,
-        AttemptState.USAGE_LIMITED,
         AttemptState.CANCELLED,
     ],
 )

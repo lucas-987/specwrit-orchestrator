@@ -40,7 +40,9 @@ class TrackerStep(Action):
 
 @dataclass(frozen=True, kw_only=True)
 class StartSession(Action):
-    """A session to start: `argv` is rendered, `tracker_actions` are made while preparing."""
+    """A session to start: `argv` is rendered, `tracker_actions` are made while preparing.
+
+    `counts_against_budget` is False for a resumption after a usage limit."""
 
     situation: Situation
     ticket: TicketKey
@@ -52,6 +54,7 @@ class StartSession(Action):
     prepare: tuple[str, ...]
     timeout: timedelta
     tracker_actions: tuple[TrackerAction, ...]
+    counts_against_budget: bool = True
 
     @property
     def attempt_id(self) -> str:
@@ -65,6 +68,18 @@ class StopSession(Action):
     session: SessionId
     attempt: Attempt
     cause: StopCause
+
+
+@dataclass(frozen=True, kw_only=True)
+class PauseProject(Action):
+    """The project starts nothing until `until`, the reset time of a usage limit."""
+
+    until: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class EndPause(Action):
+    """The pause of a usage limit is over and is cleared."""
 
 
 @dataclass(frozen=True, kw_only=True)

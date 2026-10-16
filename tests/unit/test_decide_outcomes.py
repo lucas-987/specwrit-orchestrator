@@ -191,12 +191,6 @@ def test_a_publishing_attempt_is_left_to_the_publication() -> None:
     assert recorded(reconcile(builder.exit_code(0))) == []
 
 
-def test_a_usage_limited_attempt_is_left_to_its_own_reaction() -> None:
-    builder = collected(message="STOPPED: limit").usage_limit()
-
-    assert recorded(reconcile(builder)) == []
-
-
 @pytest.mark.parametrize(
     "overlay",
     ["paused", "kill_switch", "failing_precondition"],
@@ -572,7 +566,7 @@ def test_an_attempt_that_is_not_collected_does_not_hide_the_next_one() -> None:
     assert recorded(reconcile(snapshot)) == [outcome_of(AttemptState.FAILED)]
 
 
-def test_an_outcome_left_to_its_own_reaction_does_not_hide_the_next_attempt() -> None:
+def test_an_attempt_that_pauses_the_project_is_recorded_with_the_next_attempt() -> None:
     snapshot = (
         given()
         .milestone("M3")
@@ -590,4 +584,15 @@ def test_an_outcome_left_to_its_own_reaction_does_not_hide_the_next_attempt() ->
         .exit_code(1)
     )
 
-    assert recorded(reconcile(snapshot)) == [outcome_of(AttemptState.FAILED)]
+    assert recorded(reconcile(snapshot)) == [
+        RecordOutcome(
+            rule="attempt.collect",
+            reason="ALPHA-9-a1 ended usage_limited",
+            ticket=TicketKey("ALPHA-9"),
+            session=SessionId("ALPHA-9"),
+            attempt=Attempt(1),
+            outcome=AttemptState.USAGE_LIMITED,
+            tracker_actions=(),
+        ),
+        outcome_of(AttemptState.FAILED),
+    ]

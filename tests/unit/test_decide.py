@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -7,6 +7,7 @@ from orchestrator.core.decide import decide
 from orchestrator.core.decision import (
     Action,
     Decision,
+    EndPause,
     MilestonePhase,
     Notify,
     RecordOutcome,
@@ -65,6 +66,10 @@ def start_of(ticket: str, milestone: str, attempt: int = 1) -> StartSession:
             PostComment(issue=key, text="Picked up"),
         ),
     )
+
+
+def pause_ended(until: datetime) -> EndPause:
+    return EndPause(rule="project.resume", reason=f"the pause until {until.isoformat()} has passed")
 
 
 def first_session_of(milestone: str) -> Notify:
@@ -356,11 +361,17 @@ def test_a_manually_paused_project_starts_nothing_and_still_derives_the_phases()
     [
         pytest.param(
             timedelta(seconds=-1),
-            (start_of("ALPHA-10", "M3"), first_session_of("M3")),
+            (
+                pause_ended(NOW - timedelta(seconds=1)),
+                start_of("ALPHA-10", "M3"),
+                first_session_of("M3"),
+            ),
             id="passed",
         ),
         pytest.param(
-            timedelta(0), (start_of("ALPHA-10", "M3"), first_session_of("M3")), id="equal-to-now"
+            timedelta(0),
+            (pause_ended(NOW), start_of("ALPHA-10", "M3"), first_session_of("M3")),
+            id="equal-to-now",
         ),
         pytest.param(timedelta(seconds=1), (), id="not-yet"),
     ],
