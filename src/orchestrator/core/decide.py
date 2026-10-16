@@ -5,7 +5,7 @@ milestone, in the order of its number, gets the action of its phase.
 """
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.decision import (
@@ -24,11 +24,12 @@ from orchestrator.core.profiles import render
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.session import actions_after, compute_outcome
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot, Ticket
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, SessionId, TicketKey
+from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
+_RESUMED_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
 _COLLECTED = frozenset(
     (
         AttemptState.DELIVERED,
@@ -72,10 +73,15 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         elif stopped:
             continue
         elif phase is MilestonePhase.IMPLEMENTING:
-            ticket = next((key for key in order.tickets if key in facts.startable), None)
-            if ticket is not None and slots > 0:
+            resumable = _resumable(snapshot, config, milestone)
+            resumed = next((key for key in order.tickets if key in resumable), None)
+            started = next((key for key in order.tickets if key in facts.startable), None)
+            if slots > 0 and resumed is not None:
                 slots -= 1
-                actions += _start(snapshot, config, facts, ticket)
+                actions.append(_resume(snapshot, config, facts, resumed))
+            elif slots > 0 and started is not None:
+                slots -= 1
+                actions += _start(snapshot, config, facts, started)
         elif phase is MilestonePhase.AWAITING_HUMAN:
             actions.append(_awaiting_human(snapshot, milestone))
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
@@ -133,15 +139,9 @@ def _hold_if_spent(
     if ticket is None or ticket.state is not WorkflowState.BEING_WORKED:
         return []
     entered = ticket.state_entered_at
-    if entered not in (attempt.moved_state_entered_at, attempt.request_state_entered_at):
+    if not _created_entry(attempt, entered):
         return []
-    spent = sum(
-        1
-        for other in snapshot.attempts
-        if other.session == attempt.session
-        and other.request_state_entered_at == entered
-        and other.counts_against_budget
-    )
+    spent = _resumptions(snapshot, attempt.session, entered)
     if spent < config.auto_resume:
         return []
     return [
@@ -168,6 +168,44 @@ def _hold_if_spent(
             ),
         ),
     ]
+
+
+def _created_entry(attempt: AttemptRecord, entered: datetime) -> bool:
+    return entered in (attempt.moved_state_entered_at, attempt.request_state_entered_at)
+
+
+def _resumptions(snapshot: Snapshot, session: SessionId, entered: datetime) -> int:
+    return sum(
+        1
+        for attempt in snapshot.attempts
+        if attempt.session == session
+        and attempt.request_state_entered_at == entered
+        and attempt.counts_against_budget
+    )
+
+
+def _resumable(
+    snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
+) -> set[TicketKey]:
+    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
+    resumable: set[TicketKey] = set()
+    for ticket in milestone.tickets:
+        history = [a for a in snapshot.attempts if a.session == SessionId(str(ticket.key))]
+        last = max(history, key=lambda a: a.number.number, default=None)
+        entered = ticket.state_entered_at
+        if (
+            ticket.state is WorkflowState.BEING_WORKED
+            and held.get(ticket.key) != entered
+            and last is not None
+            and last.state in _RESUMED_AFTER
+            and last.situation in (Situation.START_TICKET, Situation.RESUME_TICKET)
+            and last.ended_at is not None
+            and last.ended_at + config.retry_backoff <= snapshot.now
+            and _created_entry(last, entered)
+            and _resumptions(snapshot, last.session, entered) < config.auto_resume
+        ):
+            resumable.add(ticket.key)
+    return resumable
 
 
 def _ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
@@ -252,32 +290,15 @@ def _start(
     snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
 ) -> list[Action]:
     milestone = facts.milestone.key
-    session = SessionId(str(ticket))
-    attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
-    situation = config.situations[Situation.START_TICKET]
-    argv = render(
-        situation.argv,
-        {
-            "ticket": ticket,
-            "project": snapshot.project,
-            "milestone": milestone,
-            "session": session,
-            "attempt": attempt,
-        },
-    )
     actions: list[Action] = [
-        StartSession(
+        _session(
+            snapshot,
+            config,
+            milestone,
+            ticket,
+            Situation.START_TICKET,
             rule="ticket.start",
             reason=f"{ticket} is the first eligible ticket of {milestone}",
-            situation=Situation.START_TICKET,
-            ticket=ticket,
-            milestone=milestone,
-            session=session,
-            attempt=attempt,
-            profile=situation.profile,
-            argv=tuple(argv),
-            prepare=situation.prepare,
-            timeout=situation.timeout,
             tracker_actions=(
                 MoveTicket(ticket=ticket, transition=TransitionKey.START),
                 PostComment(issue=ticket, text="Picked up"),
@@ -296,3 +317,60 @@ def _start(
             )
         )
     return actions
+
+
+def _resume(
+    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+) -> StartSession:
+    session = SessionId(str(ticket))
+    attempt = sum(1 for a in snapshot.attempts if a.session == session)
+    return _session(
+        snapshot,
+        config,
+        facts.milestone.key,
+        ticket,
+        Situation.RESUME_TICKET,
+        rule="ticket.resume",
+        reason=f"{ticket} can be resumed: attempt {attempt} ended and the backoff passed",
+        tracker_actions=(PostComment(issue=ticket, text="Resumed"),),
+    )
+
+
+def _session(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    milestone: Milestone,
+    ticket: TicketKey,
+    situation: Situation,
+    *,
+    rule: str,
+    reason: str,
+    tracker_actions: tuple[TrackerAction, ...],
+) -> StartSession:
+    session = SessionId(str(ticket))
+    attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
+    settings = config.situations[situation]
+    argv = render(
+        settings.argv,
+        {
+            "ticket": ticket,
+            "project": snapshot.project,
+            "milestone": milestone,
+            "session": session,
+            "attempt": attempt,
+        },
+    )
+    return StartSession(
+        rule=rule,
+        reason=reason,
+        situation=situation,
+        ticket=ticket,
+        milestone=milestone,
+        session=session,
+        attempt=attempt,
+        profile=settings.profile,
+        argv=tuple(argv),
+        prepare=settings.prepare,
+        timeout=settings.timeout,
+        tracker_actions=tracker_actions,
+    )
