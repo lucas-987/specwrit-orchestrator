@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -200,3 +201,40 @@ def test_a_publishing_session_of_a_milestone_out_of_the_snapshot_is_recorded_not
     decision = decide(replace(snapshot, milestones=()), a_project_config(repositories=REPOSITORIES))
 
     assert decision.actions == (recorded(AttemptState.AGENT_STOPPED),)
+
+
+def test_a_publishing_session_is_collected_among_the_ticket_sessions_collected_with_it() -> None:
+    def ticket_session(builder: SnapshotBuilder, ticket: str) -> SnapshotBuilder:
+        return (
+            builder.milestone("M4")
+            .ticket(ticket)
+            .being_worked()
+            .attempt_of(ticket)
+            .ran_for(timedelta(hours=1))
+            .collecting()
+            .exit_code(1)
+        )
+
+    builder = ticket_session(given(repositories=REPOSITORIES), "ALPHA-20")
+    publishing = (
+        builder.milestone("M3")
+        .ticket("ALPHA-10")
+        .awaiting_review()
+        .publish_attempt()
+        .collecting()
+        .exit_code(0)
+        .final_message(DONE_LINE)
+        .pull_requests_open()
+    )
+
+    decision = decide(
+        ticket_session(publishing, "ALPHA-30").build(),
+        a_project_config(repositories=REPOSITORIES, auto_resume=2),
+    )
+
+    assert [(a.rule, getattr(a, "session", None)) for a in decision.actions] == [
+        ("attempt.collect", SessionId("ALPHA-20")),
+        ("attempt.collect", SessionId("alpha-m3-publish")),
+        ("milestone.published", None),
+        ("attempt.collect", SessionId("ALPHA-30")),
+    ]

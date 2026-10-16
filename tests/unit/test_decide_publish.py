@@ -183,3 +183,35 @@ def test_an_overlay_hides_the_publishing_start_but_not_the_phase(overlay: str) -
 
     assert decision.phases == {M3: MilestonePhase.READY_TO_PUBLISH}
     assert decision.actions == ()
+
+
+def ready_milestones(*numbers: int) -> SnapshotBuilder:
+    builder = given(repositories=REPOSITORIES)
+    for number in numbers:
+        builder = builder.milestone(f"M{number}").ticket(f"ALPHA-{number}0").awaiting_review()
+    return builder
+
+
+@pytest.mark.parametrize(
+    ("max_concurrent", "milestones", "started"),
+    [
+        pytest.param(1, (3, 4), ["alpha-m3-publish"], id="one-slot-two-milestones"),
+        pytest.param(
+            2, (3, 4, 5), ["alpha-m3-publish", "alpha-m4-publish"], id="two-slots-three-milestones"
+        ),
+        pytest.param(
+            3,
+            (3, 4),
+            ["alpha-m3-publish", "alpha-m4-publish"],
+            id="three-slots-two-milestones",
+        ),
+    ],
+)
+def test_each_publishing_takes_a_slot_in_the_order_of_the_milestones(
+    max_concurrent: int, milestones: tuple[int, ...], started: list[str]
+) -> None:
+    config = a_project_config(repositories=REPOSITORIES, max_concurrent=max_concurrent)
+
+    decision = decide(ready_milestones(*reversed(milestones)).build(), config)
+
+    assert [str(a.session) for a in decision.actions if isinstance(a, StartSession)] == started

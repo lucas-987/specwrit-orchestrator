@@ -158,7 +158,17 @@ def test_an_unknown_ticket_is_not_finished_when_the_pull_requests_are_merged() -
     decision = reconcile(builder)
 
     assert decision.phases == {M3: MilestonePhase.MERGED}
-    assert [a for a in decision.actions if isinstance(a, TrackerStep)] == [finish_of("ALPHA-10")]
+    assert decision.actions == (
+        Notify(
+            rule="ticket.unknown_status",
+            reason='ALPHA-7 is in the status "Archived", which the mapping does not list',
+            event="ticket.unknown_status",
+            severity=Severity.WARNING,
+            subject="alpha:ALPHA-7:Archived",
+            one_time=True,
+        ),
+        finish_of("ALPHA-10"),
+    )
 
 
 def test_a_milestone_without_ticket_is_not_done_nor_merged() -> None:
