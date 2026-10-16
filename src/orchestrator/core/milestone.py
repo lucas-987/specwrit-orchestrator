@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from orchestrator.core.attempts import AttemptRecord
 from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
-from orchestrator.core.snapshot import MilestoneSnapshot
+from orchestrator.core.snapshot import MilestoneSnapshot, Ticket
 from orchestrator.core.values import TicketKey
 from orchestrator.core.workflow import WorkflowState
 
@@ -25,6 +25,13 @@ class MilestoneFacts:
     milestone: MilestoneSnapshot
     startable: tuple[TicketKey, ...]
     active: tuple[AttemptRecord, ...]
+
+    @property
+    def tickets(self) -> tuple[Ticket, ...]:
+        """The tickets the rules see: one in an unknown status is left out of every condition."""
+        return tuple(
+            ticket for ticket in self.milestone.tickets if ticket.state is not WorkflowState.UNKNOWN
+        )
 
 
 def facts_of(
@@ -49,14 +56,14 @@ def facts_of(
 
 def _implementing(facts: MilestoneFacts) -> bool:
     return (
-        any(ticket.state is WorkflowState.BEING_WORKED for ticket in facts.milestone.tickets)
+        any(ticket.state is WorkflowState.BEING_WORKED for ticket in facts.tickets)
         or any(attempt.ticket is not None for attempt in facts.active)
         or bool(facts.startable)
     )
 
 
 def _planned(facts: MilestoneFacts) -> bool:
-    return all(ticket.state is WorkflowState.NOT_READY for ticket in facts.milestone.tickets)
+    return all(ticket.state is WorkflowState.NOT_READY for ticket in facts.tickets)
 
 
 # The catch-all row: whatever no row above selects waits for the human.

@@ -678,10 +678,7 @@ def test_a_hold_keeps_the_entry_time_the_ticket_had_when_it_was_set() -> None:
 
 def test_the_issue_of_a_milestone_is_held_since_the_publishing_attempt_was_requested() -> None:
     snapshot = (
-        given()
-        .milestone("M3", issue="ALPHA-903")
-        .milestone_held(HoldReason.PUBLISH_FAILED)
-        .build()
+        given().milestone("M3", issue="ALPHA-903").milestone_held(HoldReason.PUBLISH_FAILED).build()
     )
 
     assert snapshot.holds == (

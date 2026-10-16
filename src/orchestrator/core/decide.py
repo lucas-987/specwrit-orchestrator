@@ -59,6 +59,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     actions += _collect(snapshot, config)
     actions += _release_holds(snapshot)
     actions += _hold_orphans(snapshot)
+    actions += _report_unknown(snapshot)
     stopped = (
         snapshot.pause is not None
         or snapshot.kill_switch
@@ -97,7 +98,7 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
                 slots -= 1
                 actions += _start(snapshot, config, facts, started)
         elif phase is MilestonePhase.AWAITING_HUMAN:
-            actions.append(_awaiting_human(snapshot, milestone))
+            actions.append(_awaiting_human(snapshot, facts))
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
 
 
@@ -185,6 +186,24 @@ def _orphan(snapshot: Snapshot, ticket: Ticket) -> list[Action]:
             one_time=False,
             message=f"{ticket.key} is held: it is being worked by nobody the orchestrator knows",
         ),
+    ]
+
+
+def _report_unknown(snapshot: Snapshot) -> list[Action]:
+    return [
+        Notify(
+            rule="ticket.unknown_status",
+            reason=(
+                f'{ticket.key} is in the status "{ticket.status}", which the mapping does not list'
+            ),
+            event="ticket.unknown_status",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:{ticket.key}:{ticket.status}",
+            one_time=True,
+        )
+        for milestone in _in_order(snapshot)
+        for ticket in milestone.tickets
+        if ticket.state is WorkflowState.UNKNOWN
     ]
 
 
@@ -441,10 +460,11 @@ def _degraded(snapshot: Snapshot, name: str, reason: str, rule: str) -> Notify:
     )
 
 
-def _awaiting_human(snapshot: Snapshot, milestone: MilestoneSnapshot) -> Notify:
+def _awaiting_human(snapshot: Snapshot, facts: MilestoneFacts) -> Notify:
+    milestone = facts.milestone
     waiting = ", ".join(
         f"{ticket.key} {ticket.state.value}"
-        for ticket in milestone.tickets
+        for ticket in facts.tickets
         if ticket.state not in _DELIVERED
     )
     return Notify(
