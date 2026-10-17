@@ -5,6 +5,7 @@ milestone, in the order of its number, gets the action of its phase.
 """
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from orchestrator.core.collection import collect
 from orchestrator.core.decision import (
@@ -24,7 +25,7 @@ from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.reactions import stop_at_timeout
 from orchestrator.core.reapply import reapply
-from orchestrator.core.snapshot import MilestoneSnapshot, Pause, Snapshot
+from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
 from orchestrator.core.starts import (
     publish,
     publishing_held,
@@ -53,12 +54,11 @@ class _Turn:
 
 
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
-    pause = snapshot.pause
-    snapshot = _without_passed_pause(snapshot)
+    snapshot, ended_pause = _without_passed_pause(snapshot)
     failing = failing_rules(snapshot, config)
     actions: list[Action] = [
         *reapply(snapshot),
-        *_end_pause(pause, snapshot),
+        *_end_pause(ended_pause),
         *_report_failed_preconditions(snapshot),
         *stop_at_timeout(snapshot, config),
         *collect(snapshot, config),
@@ -94,21 +94,21 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
 
 
-def _without_passed_pause(snapshot: Snapshot) -> Snapshot:
+def _without_passed_pause(snapshot: Snapshot) -> tuple[Snapshot, datetime | None]:
+    """The snapshot without its pause once the reset time has passed, and that reset time."""
     pause = snapshot.pause
-    if pause is not None and pause.until is not None and pause.until <= snapshot.now:
-        return replace(snapshot, pause=None)
-    return snapshot
+    if pause is None or pause.until is None or pause.until > snapshot.now:
+        return snapshot, None
+    return replace(snapshot, pause=None), pause.until
 
 
-def _end_pause(pause: Pause | None, snapshot: Snapshot) -> list[Action]:
-    if pause is None or snapshot.pause is not None:
+def _end_pause(passed_until: datetime | None) -> list[Action]:
+    if passed_until is None:
         return []
-    assert pause.until is not None  # only a pause with a reset time can pass
     return [
         EndPause(
             rule="project.resume",
-            reason=f"the pause until {pause.until.isoformat()} has passed",
+            reason=f"the pause until {passed_until.isoformat()} has passed",
         )
     ]
 
