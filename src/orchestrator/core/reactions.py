@@ -1,0 +1,192 @@
+"""What the orchestrator does about a session: stop it at its timeout, react to how it ended."""
+
+from datetime import timedelta
+
+from orchestrator.core.attempts import (
+    AttemptRecord,
+    AttemptState,
+    StopCause,
+)
+from orchestrator.core.decision import (
+    Action,
+    HoldTicket,
+    Notify,
+    PauseProject,
+    Severity,
+    StopSession,
+)
+from orchestrator.core.history import created_entry, resumptions, ticket_of
+from orchestrator.core.project_config import ProjectConfig
+from orchestrator.core.session import (
+    reached_timeout,
+)
+from orchestrator.core.snapshot import HoldReason, Snapshot
+from orchestrator.core.workflow import WorkflowState
+
+
+def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
+    actions: list[Action] = []
+    for attempt in snapshot.attempts:
+        if (
+            attempt.state is not AttemptState.RUNNING
+            or attempt.stop is not None
+            or attempt.started_at is None
+        ):
+            continue
+        timeout = config.situations[attempt.situation].timeout
+        if reached_timeout(attempt.started_at, timeout, snapshot.now):
+            actions.append(
+                StopSession(
+                    rule="session.stop",
+                    reason=f"{attempt.id} reached its timeout of {hms(timeout)}",
+                    session=attempt.session,
+                    attempt=attempt.number,
+                    cause=StopCause.TIMEOUT,
+                )
+            )
+    return actions
+
+
+def react(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
+    if outcome is AttemptState.DELIVERED:
+        return [
+            _attempt_notice(
+                snapshot, attempt, outcome, Severity.INFO, _delivery_message(snapshot, attempt)
+            )
+        ]
+    if outcome is AttemptState.HANDED_TO_HUMAN:
+        assert attempt.output is not None  # only a final message hands a ticket to the human
+        message = attempt.output.final_message
+        return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
+    if outcome is AttemptState.USAGE_LIMITED:
+        return _pause_for_usage_limit(snapshot, config, attempt)
+    if outcome is AttemptState.TIMED_OUT:
+        return _react_to_timeout(snapshot, attempt)
+    if outcome is AttemptState.CANCELLED:
+        cause = f"{attempt.id} was cancelled by the operator"
+        return _hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
+    return hold_if_spent(snapshot, config, attempt, outcome)
+
+
+def hold_if_spent(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
+    ticket = ticket_of(snapshot, attempt)
+    if ticket is None:
+        return []
+    spent = resumptions(snapshot, attempt.session, ticket.state_entered_at)
+    if spent < config.auto_resume:
+        return []
+    return _hold_of_attempt(
+        snapshot,
+        attempt,
+        HoldReason.BUDGET_EXHAUSTED,
+        f"retry budget exhausted: {spent} of {config.auto_resume} automatic resumptions used",
+        f"retry budget exhausted after {attempt.id} ended {outcome.value}",
+    )
+
+
+def _hold_of_attempt(
+    snapshot: Snapshot, attempt: AttemptRecord, hold: HoldReason, reason: str, message: str
+) -> list[Action]:
+    ticket = ticket_of(snapshot, attempt)
+    if ticket is None or ticket.state is not WorkflowState.BEING_WORKED:
+        return []
+    entered = ticket.state_entered_at
+    if not created_entry(attempt, entered):
+        return []
+    return [
+        HoldTicket(
+            rule="ticket.hold",
+            reason=reason,
+            ticket=ticket.key,
+            hold=hold,
+            state_entered_at=entered,
+        ),
+        Notify(
+            rule="ticket.held",
+            reason=hold.value,
+            event="ticket.held",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:{ticket.key}",
+            one_time=False,
+            message=f"{ticket.key} is held: {message}",
+        ),
+    ]
+
+
+def _pause_for_usage_limit(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord
+) -> list[Action]:
+    if snapshot.pause is not None:
+        return []
+    assert attempt.output is not None and attempt.output.usage_limit is not None
+    until = attempt.output.usage_limit.reset_at or snapshot.now + config.default_pause
+    reason = f"{attempt.id} ended {AttemptState.USAGE_LIMITED.value}"
+    return [
+        PauseProject(
+            rule="project.pause", reason=f"{reason}: paused until {until.isoformat()}", until=until
+        ),
+        Notify(
+            rule="project.paused",
+            reason=reason,
+            event="project.paused",
+            severity=Severity.WARNING,
+            subject=f"{snapshot.project}:usage_limit",
+            one_time=False,
+            message=f"{snapshot.project} is paused until {until.isoformat()}: usage limit reached",
+        ),
+    ]
+
+
+def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
+    cause = f"{attempt.id} was stopped at its timeout"
+    alert = Notify(
+        rule="session.timed_out",
+        reason=f"{attempt.id} ended {AttemptState.TIMED_OUT.value}",
+        event="session.timed_out",
+        severity=Severity.CRITICAL,
+        subject=f"{snapshot.project}:{attempt.id}",
+        one_time=True,
+        message=cause,
+    )
+    return [alert, *_hold_of_attempt(snapshot, attempt, HoldReason.TIMED_OUT, cause, cause)]
+
+
+def _attempt_notice(
+    snapshot: Snapshot,
+    attempt: AttemptRecord,
+    outcome: AttemptState,
+    severity: Severity,
+    message: str | None,
+) -> Notify:
+    return Notify(
+        rule=f"ticket.{outcome.value}",
+        reason=f"{attempt.id} ended {outcome.value}",
+        event=f"ticket.{outcome.value}",
+        severity=severity,
+        subject=f"{snapshot.project}:{attempt.id}",
+        one_time=True,
+        message=message,
+    )
+
+
+def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord) -> str:
+    assert attempt.output is not None  # only a final message delivers a ticket
+    details: list[str] = []
+    if attempt.started_at is not None:
+        details.append(f"wall time {hms(snapshot.now - attempt.started_at)}")
+    usage = attempt.output.usage
+    counts = [n for n in (usage.input_tokens, usage.output_tokens) if n is not None]
+    if counts:
+        details.append(f"{sum(counts)} tokens")
+    suffix = f" ({', '.join(details)})" if details else ""
+    return f"{attempt.ticket} is in review{suffix}"
+
+
+def hms(duration: timedelta) -> str:
+    minutes, seconds = divmod(int(duration.total_seconds()), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}"

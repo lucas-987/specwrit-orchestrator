@@ -1,0 +1,269 @@
+"""The sessions to start: a ticket, its resumption, a review round, the publication."""
+
+from orchestrator.core.attempts import (
+    AttemptRecord,
+    AttemptState,
+    Situation,
+    publish_session,
+)
+from orchestrator.core.decision import (
+    Action,
+    Notify,
+    Severity,
+    StartSession,
+)
+from orchestrator.core.history import created_entry, latest_attempt, resumptions
+from orchestrator.core.milestone import MilestoneFacts
+from orchestrator.core.profiles import Value, render
+from orchestrator.core.project_config import ProjectConfig
+from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
+from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.workflow import TransitionKey, WorkflowState
+
+RESUMED_AFTER = frozenset(
+    (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
+)
+
+
+ROUND_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
+
+
+_TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
+
+
+_REVIEW_ROUNDS = frozenset((Situation.ADDRESS_REVIEW,))
+
+
+def resumable(
+    snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
+) -> dict[TicketKey, AttemptState]:
+    return {
+        ticket.key: last.state
+        for ticket, last in _interrupted(
+            snapshot, milestone, _TICKET_SESSIONS, RESUMED_AFTER, skip_held=True
+        )
+        if _may_run_again(snapshot, config, ticket, last)
+    }
+
+
+def start(
+    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+) -> list[Action]:
+    milestone = facts.milestone.key
+    actions: list[Action] = [
+        _session(
+            snapshot,
+            config,
+            milestone,
+            ticket,
+            Situation.START_TICKET,
+            rule="ticket.start",
+            reason=f"{ticket} is the first eligible ticket of {milestone}",
+            tracker_actions=(
+                MoveTicket(ticket=ticket, transition=TransitionKey.START),
+                PostComment(issue=ticket, text="Picked up"),
+            ),
+        )
+    ]
+    if not any(a.milestone == milestone for a in snapshot.attempts):
+        actions.append(
+            Notify(
+                rule="milestone.started",
+                reason=f"first session of {milestone}",
+                event="milestone.started",
+                severity=Severity.INFO,
+                subject=f"{snapshot.project}:{milestone}",
+                one_time=True,
+            )
+        )
+    return actions
+
+
+def resume(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    ticket: TicketKey,
+    after: AttemptState,
+) -> StartSession:
+    session = SessionId(str(ticket))
+    attempt = sum(1 for a in snapshot.attempts if a.session == session)
+    return _session(
+        snapshot,
+        config,
+        facts.milestone.key,
+        ticket,
+        Situation.RESUME_TICKET,
+        rule="ticket.resume",
+        reason=f"{ticket} can be resumed: attempt {attempt} ended and the backoff passed",
+        tracker_actions=(PostComment(issue=ticket, text="Resumed"),),
+        counts_against_budget=after is not AttemptState.USAGE_LIMITED,
+    )
+
+
+def review_round(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    order: tuple[TicketKey, ...],
+) -> StartSession | None:
+    interrupted = {
+        ticket.key: (ticket, last)
+        for ticket, last in _interrupted(
+            snapshot, facts.milestone, _REVIEW_ROUNDS, ROUND_RUN_AGAIN_AFTER, skip_held=False
+        )
+    }
+    if interrupted:
+        # The first interrupted round in order blocks every other round, held, in its
+        # backoff or with its budget spent; it alone can be run again.
+        head = next(key for key in order if key in interrupted)
+        ticket, last = interrupted[head]
+        held = any(
+            hold.ticket == head and hold.held_state_entered_at == ticket.state_entered_at
+            for hold in snapshot.holds
+        )
+        if held or not _may_run_again(snapshot, config, ticket, last):
+            return None
+        return _address_again(snapshot, config, facts, head, last.number)
+    waiting = {t.key for t in facts.tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
+    first = next((key for key in order if key in waiting), None)
+    return None if first is None else _address_next(snapshot, config, facts, first)
+
+
+def publish(
+    snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
+) -> StartSession:
+    return _session(
+        snapshot,
+        config,
+        milestone.key,
+        None,
+        Situation.PUBLISH_MILESTONE,
+        rule="milestone.publish",
+        reason=f"every ticket of {milestone.key} is delivered and no pull request is open",
+        tracker_actions=(),
+    )
+
+
+def publishing_held(snapshot: Snapshot, milestone: MilestoneSnapshot) -> bool:
+    return any(hold.ticket == milestone.issue for hold in snapshot.holds)
+
+
+def _interrupted(
+    snapshot: Snapshot,
+    milestone: MilestoneSnapshot,
+    situations: frozenset[Situation],
+    states: frozenset[AttemptState],
+    *,
+    skip_held: bool,
+) -> list[tuple[Ticket, AttemptRecord]]:
+    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
+    interrupted: list[tuple[Ticket, AttemptRecord]] = []
+    for ticket in milestone.tickets:
+        last = latest_attempt(snapshot, ticket.key)
+        if (
+            ticket.state is WorkflowState.BEING_WORKED
+            and not (skip_held and held.get(ticket.key) == ticket.state_entered_at)
+            and last is not None
+            and last.state in states
+            and last.situation in situations
+            and created_entry(last, ticket.state_entered_at)
+        ):
+            interrupted.append((ticket, last))
+    return interrupted
+
+
+def _may_run_again(
+    snapshot: Snapshot, config: ProjectConfig, ticket: Ticket, last: AttemptRecord
+) -> bool:
+    return (
+        last.ended_at is not None
+        and last.ended_at + config.retry_backoff <= snapshot.now
+        and (
+            last.state is AttemptState.USAGE_LIMITED
+            or resumptions(snapshot, last.session, ticket.state_entered_at) < config.auto_resume
+        )
+    )
+
+
+def _address_next(
+    snapshot: Snapshot, config: ProjectConfig, facts: MilestoneFacts, ticket: TicketKey
+) -> StartSession:
+    milestone = facts.milestone.key
+    return _session(
+        snapshot,
+        config,
+        milestone,
+        ticket,
+        Situation.ADDRESS_REVIEW,
+        rule="review.address_next",
+        reason=f"{ticket} has changes to address and comes first in {milestone}",
+        tracker_actions=(
+            MoveTicket(ticket=ticket, transition=TransitionKey.RESUME),
+            PostComment(issue=ticket, text="Addressing review"),
+        ),
+    )
+
+
+def _address_again(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    ticket: TicketKey,
+    ended: Attempt,
+) -> StartSession:
+    return _session(
+        snapshot,
+        config,
+        facts.milestone.key,
+        ticket,
+        Situation.ADDRESS_REVIEW,
+        rule="review.address_again",
+        reason=f"{ticket} can address its review again: attempt {ended.number} ended and the "
+        "backoff passed",
+        tracker_actions=(),
+    )
+
+
+def _session(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    milestone: Milestone,
+    ticket: TicketKey | None,
+    situation: Situation,
+    *,
+    rule: str,
+    reason: str,
+    tracker_actions: tuple[TrackerAction, ...],
+    counts_against_budget: bool = True,
+) -> StartSession:
+    session = (
+        publish_session(snapshot.project, milestone) if ticket is None else SessionId(str(ticket))
+    )
+    attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
+    settings = config.situations[situation]
+    values: dict[str, Value] = {
+        "project": snapshot.project,
+        "milestone": milestone,
+        "session": session,
+        "attempt": attempt,
+    }
+    if ticket is not None:
+        values["ticket"] = ticket
+    argv = render(settings.argv, values)
+    return StartSession(
+        rule=rule,
+        reason=reason,
+        situation=situation,
+        ticket=ticket,
+        milestone=milestone,
+        session=session,
+        attempt=attempt,
+        profile=settings.profile,
+        argv=tuple(argv),
+        prepare=settings.prepare,
+        timeout=settings.timeout,
+        tracker_actions=tracker_actions,
+        counts_against_budget=counts_against_budget,
+    )
