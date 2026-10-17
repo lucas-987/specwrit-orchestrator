@@ -28,7 +28,7 @@ def container(session: str = "ALPHA-10", role: ContainerRole = ContainerRole.RUN
 
 
 def spec(of: Container, image: str = "agent-runner") -> ContainerSpec:
-    return ContainerSpec(container=of, image=image, argv=("claude", "-p"))
+    return ContainerSpec(container=of, image=image, argv=("runner", "-p"))
 
 
 def test_the_fake_is_accepted_where_the_protocol_is_expected() -> None:
