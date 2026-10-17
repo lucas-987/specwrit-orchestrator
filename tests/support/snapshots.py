@@ -132,7 +132,7 @@ class _Milestone:
 @dataclass
 class _Attempt:
     session: SessionId
-    number: Attempt
+    attempt: Attempt
     ticket: TicketKey | None
     milestone: Milestone
     situation: Situation
@@ -140,7 +140,7 @@ class _Attempt:
     outcome_reason: str | None = None
     request_state_entered_at: datetime | None = None
     moved_state_entered_at: datetime | None = None
-    pending_actions: tuple[TrackerAction, ...] = ()
+    pending_tracker_actions: tuple[TrackerAction, ...] = ()
     counts_against_budget: bool = True
     running_for: timedelta | None = None
     ended: bool = False
@@ -149,7 +149,7 @@ class _Attempt:
     final_message: str | None = None
     usage_limit: UsageLimitNotice | None = None
     usage: Usage = field(default_factory=Usage)
-    stop: StopCause | None = None
+    stop_cause: StopCause | None = None
 
 
 def given(project: str = "alpha", repositories: tuple[str, ...] = ("alpha",)) -> "SnapshotBuilder":
@@ -311,7 +311,7 @@ class SnapshotBuilder:
         return self
 
     def stopped_by(self, cause: StopCause) -> Self:
-        self._current_attempt().stop = cause
+        self._current_attempt().stop_cause = cause
         return self
 
     def exit_code(self, code: int) -> Self:
@@ -345,7 +345,7 @@ class SnapshotBuilder:
         return self
 
     def owing(self, *actions: TrackerAction) -> Self:
-        self._current_attempt().pending_actions = actions
+        self._current_attempt().pending_tracker_actions = actions
         return self
 
     def not_counting_against_the_budget(self) -> Self:
@@ -485,7 +485,7 @@ class SnapshotBuilder:
             entered = self._tickets[attempt.ticket].entered_at
         return AttemptRecord(
             session=attempt.session,
-            number=attempt.number,
+            attempt=attempt.attempt,
             ticket=attempt.ticket,
             milestone=attempt.milestone,
             situation=attempt.situation,
@@ -494,13 +494,13 @@ class SnapshotBuilder:
             outcome_reason=attempt.outcome_reason,
             request_state_entered_at=entered,
             moved_state_entered_at=attempt.moved_state_entered_at,
-            pending_actions=attempt.pending_actions,
+            pending_tracker_actions=attempt.pending_tracker_actions,
             counts_against_budget=attempt.counts_against_budget,
             started_at=None if attempt.running_for is None else self._now - attempt.running_for,
             ended_at=self._now - attempt.ended_ago if attempt.ended else None,
             exit_code=attempt.exit_code,
             output=output,
-            stop=attempt.stop,
+            stop_cause=attempt.stop_cause,
         )
 
     def _hold(self, ticket: _Ticket) -> Hold:

@@ -346,7 +346,7 @@ def test_given_a_delivered_session_whose_submit_was_not_made() -> None:
         .build()
     )
 
-    assert snapshot.attempts[0].pending_actions == (submit,)
+    assert snapshot.attempts[0].pending_tracker_actions == (submit,)
 
 
 def test_given_pending_actions_overtaken_by_a_human_move() -> None:
@@ -367,7 +367,7 @@ def test_given_pending_actions_overtaken_by_a_human_move() -> None:
     )
 
     assert states(snapshot) == {"ALPHA-10": WorkflowState.READY_TO_PICK}
-    assert snapshot.attempts[0].pending_actions == owed
+    assert snapshot.attempts[0].pending_tracker_actions == owed
 
 
 def test_given_a_start_interrupted_before_its_container_started() -> None:

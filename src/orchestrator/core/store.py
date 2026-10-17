@@ -32,7 +32,7 @@ class NoSuchNotification(LookupError):
 class AttemptTransition:
     """One state change of an attempt; `seq` starts at 1 and `from_state` is None for the first."""
 
-    attempt: str
+    attempt_id: str
     seq: int
     from_state: AttemptState | None
     to_state: AttemptState
@@ -52,6 +52,13 @@ class DecisionEntry:
     decision: Decision
 
 
+@dataclass(frozen=True)
+class NotificationPayload:
+    """What a notification says, as the channels send it."""
+
+    message: str
+
+
 @dataclass(frozen=True, kw_only=True)
 class OutboxEntry:
     """A notification waiting to be sent, or already sent when `sent_at` is set."""
@@ -60,7 +67,7 @@ class OutboxEntry:
     event: str
     subject: str
     severity: Severity
-    message: str
+    payload: NotificationPayload
     created_at: datetime
     sent_at: datetime | None = None
     attempts: int = 0
@@ -119,7 +126,12 @@ class Store(Protocol):
     def decisions(self, project: ProjectId) -> tuple[DecisionEntry, ...]: ...
 
     def enqueue(
-        self, event: str, subject: str, severity: Severity, message: str, created_at: datetime
+        self,
+        event: str,
+        subject: str,
+        severity: Severity,
+        payload: NotificationPayload,
+        created_at: datetime,
     ) -> OutboxEntry: ...
 
     def unsent(self) -> tuple[OutboxEntry, ...]: ...

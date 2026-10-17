@@ -28,15 +28,15 @@ def _collect_attempt(
         ticket=attempt.ticket,
         exit_code=attempt.exit_code,
         output=attempt.output,
-        cancelled=attempt.stop is StopCause.OPERATOR,
-        timed_out=attempt.stop is StopCause.TIMEOUT,
+        cancelled=attempt.stop_cause is StopCause.OPERATOR,
+        timed_out=attempt.stop_cause is StopCause.TIMEOUT,
     )
     record = RecordOutcome(
         rule="attempt.collect",
         reason=f"{attempt.id} ended {outcome.value}",
         ticket=attempt.ticket,
         session=attempt.session,
-        attempt=attempt.number,
+        attempt=attempt.attempt,
         outcome=outcome,
         tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
     )
@@ -61,8 +61,8 @@ def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Act
         exit_code=attempt.exit_code,
         output=attempt.output,
         pull_requests=() if milestone is None else milestone.pull_requests,
-        cancelled=attempt.stop is StopCause.OPERATOR,
-        timed_out=attempt.stop is StopCause.TIMEOUT,
+        cancelled=attempt.stop_cause is StopCause.OPERATOR,
+        timed_out=attempt.stop_cause is StopCause.TIMEOUT,
     )
     if milestone is None:
         return [_publication_record(attempt, outcome, ())]
@@ -94,7 +94,7 @@ def _publication_record(
         reason=f"{attempt.id} ended {outcome.value}",
         ticket=None,
         session=attempt.session,
-        attempt=attempt.number,
+        attempt=attempt.attempt,
         outcome=outcome,
         tracker_actions=tracker_actions,
     )

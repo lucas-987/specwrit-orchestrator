@@ -24,7 +24,7 @@ def _reapply_attempt(
     attempt: AttemptRecord, states: dict[TicketKey, WorkflowState]
 ) -> list[Action]:
     actions: list[Action] = []
-    for index, pending in enumerate(attempt.pending_actions):
+    for index, pending in enumerate(attempt.pending_tracker_actions):
         match pending:
             case PostComment(issue=issue):
                 actions.append(_reapplied(attempt, pending, f"a comment on {issue}"))
@@ -52,7 +52,7 @@ def _reapply_attempt(
                             "tracker.action_superseded",
                             f"{name} is overtaken: the ticket is {state.value}, "
                             f"not {move.source.value}",
-                            attempt.pending_actions[index:],
+                            attempt.pending_tracker_actions[index:],
                         )
                     )
                     break
@@ -65,7 +65,7 @@ def _reapplied(attempt: AttemptRecord, pending: TrackerAction, what: str) -> Rea
         reason=f"{attempt.id} still owes {what}",
         action=pending,
         session=attempt.session,
-        attempt=attempt.number,
+        attempt=attempt.attempt,
     )
 
 
@@ -76,6 +76,6 @@ def _dropped(
         rule=rule,
         reason=reason,
         session=attempt.session,
-        attempt=attempt.number,
+        attempt=attempt.attempt,
         dropped=dropped,
     )

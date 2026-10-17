@@ -42,7 +42,7 @@ def facts_of(
     attempts: Sequence[AttemptRecord],
 ) -> MilestoneFacts:
     latest = {
-        attempt.session: attempt for attempt in sorted(attempts, key=lambda a: a.number.number)
+        attempt.session: attempt for attempt in sorted(attempts, key=lambda a: a.attempt.number)
     }
     return MilestoneFacts(
         milestone=milestone,

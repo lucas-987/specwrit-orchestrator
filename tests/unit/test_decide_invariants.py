@@ -69,7 +69,7 @@ def _held(snapshot: Snapshot, ticket: Ticket) -> bool:
 
 def _latest(snapshot: Snapshot, session: SessionId) -> AttemptRecord | None:
     history = [attempt for attempt in snapshot.attempts if attempt.session == session]
-    return max(history, key=lambda attempt: attempt.number.number, default=None)
+    return max(history, key=lambda attempt: attempt.attempt.number, default=None)
 
 
 def _stopped(snapshot: Snapshot, decision: Decision) -> bool:
@@ -252,13 +252,13 @@ def test_every_transition_comes_from_its_rule(scenario: Scenario) -> None:
     snapshot, config = scenario
     decision = decide(snapshot, config)
     tickets = _tickets(snapshot)
-    attempts = {(a.session, a.number.number): a for a in snapshot.attempts}
+    attempts = {(a.session, a.attempt.number): a for a in snapshot.attempts}
     for action in decision.actions:
         match action:
             case StartSession():
                 _check_start_moves(action, tickets)
             case ReapplyStep():
-                owed = attempts[(action.session, action.attempt.number)].pending_actions
+                owed = attempts[(action.session, action.attempt.number)].pending_tracker_actions
                 assert action.action in owed
             case RecordOutcome():
                 _check_recorded_moves(action, attempts)
@@ -309,7 +309,7 @@ def _milestone_of(
     tickets: dict[TicketKey, tuple[Milestone, Ticket]],
 ) -> Milestone | None:
     """The milestone an action belongs to; None for the actions of no single milestone."""
-    attempts = {(a.session, a.number.number): a.milestone for a in snapshot.attempts}
+    attempts = {(a.session, a.attempt.number): a.milestone for a in snapshot.attempts}
     issues = {m.issue: m.key for m in snapshot.milestones}
     match action:
         case StartSession():

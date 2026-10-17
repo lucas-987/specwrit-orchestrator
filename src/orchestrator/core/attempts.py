@@ -62,12 +62,12 @@ class AttemptRecord:
     """One row of the `attempt` table.
 
     `ticket` is None for a publishing session. `output` is what the parsers made of the
-    session's output; the record's final message is `output.final_message`. `stop` is set
+    session's output; the record's final message is `output.final_message`. `stop_cause` is set
     once the session was asked to stop, and is what the outcome reads at collection.
     """
 
     session: SessionId
-    number: Attempt
+    attempt: Attempt
     ticket: TicketKey | None
     milestone: Milestone
     situation: Situation
@@ -76,14 +76,14 @@ class AttemptRecord:
     outcome_reason: str | None = None
     request_state_entered_at: datetime | None = None
     moved_state_entered_at: datetime | None = None
-    pending_actions: tuple[TrackerAction, ...] = ()
+    pending_tracker_actions: tuple[TrackerAction, ...] = ()
     counts_against_budget: bool = True
     started_at: datetime | None = None
     ended_at: datetime | None = None
     exit_code: int | None = None
     output: ParsedOutput | None = None
-    stop: StopCause | None = None
+    stop_cause: StopCause | None = None
 
     @property
     def id(self) -> str:
-        return f"{self.session}-a{self.number}"
+        return f"{self.session}-a{self.attempt}"

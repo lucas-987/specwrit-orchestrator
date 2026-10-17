@@ -23,7 +23,7 @@ def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     for attempt in snapshot.attempts:
         if (
             attempt.state is not AttemptState.RUNNING
-            or attempt.stop is not None
+            or attempt.stop_cause is not None
             or attempt.started_at is None
         ):
             continue
@@ -34,7 +34,7 @@ def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
                     rule="session.stop",
                     reason=f"{attempt.id} reached its timeout of {hms(timeout)}",
                     session=attempt.session,
-                    attempt=attempt.number,
+                    attempt=attempt.attempt,
                     cause=StopCause.TIMEOUT,
                 )
             )

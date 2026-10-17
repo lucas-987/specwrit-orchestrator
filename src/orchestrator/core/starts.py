@@ -120,7 +120,7 @@ def review_round(
         return None
     if not _may_run_again(snapshot, config, ticket, last):
         return None
-    return _address_again(snapshot, config, facts, head, last.number)
+    return _address_again(snapshot, config, facts, head, last.attempt)
 
 
 def publish(

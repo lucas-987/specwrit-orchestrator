@@ -12,6 +12,7 @@ from orchestrator.core.store import (
     DecisionEntry,
     NoSuchAttempt,
     NoSuchNotification,
+    NotificationPayload,
     OutboxEntry,
 )
 from orchestrator.core.tracker_actions import TrackerAction
@@ -34,16 +35,16 @@ class FakeStore:
         return tuple(record for owner, record in self._attempts.values() if owner == project)
 
     def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
-        self._attempts[(record.session, record.number)] = (project, record)
+        self._attempts[(record.session, record.attempt)] = (project, record)
 
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
         project, record = self._attempt(session, attempt)
-        pending = list(record.pending_actions)
+        pending = list(record.pending_tracker_actions)
         if action in pending:
             pending.remove(action)
         self._attempts[(session, attempt)] = (
             project,
-            dataclasses.replace(record, pending_actions=tuple(pending)),
+            dataclasses.replace(record, pending_tracker_actions=tuple(pending)),
         )
 
     def record_transition(
@@ -58,7 +59,7 @@ class FakeStore:
         history = self._transitions.setdefault((session, attempt), [])
         history.append(
             AttemptTransition(
-                attempt=record.id,
+                attempt_id=record.id,
                 seq=len(history) + 1,
                 from_state=history[-1].to_state if history else None,
                 to_state=to_state,
@@ -101,14 +102,19 @@ class FakeStore:
         return tuple(entry for entry in self._decisions if entry.project == project)
 
     def enqueue(
-        self, event: str, subject: str, severity: Severity, message: str, created_at: datetime
+        self,
+        event: str,
+        subject: str,
+        severity: Severity,
+        payload: NotificationPayload,
+        created_at: datetime,
     ) -> OutboxEntry:
         entry = OutboxEntry(
             id=len(self._outbox) + 1,
             event=event,
             subject=subject,
             severity=severity,
-            message=message,
+            payload=payload,
             created_at=created_at,
         )
         self._outbox[entry.id] = entry

@@ -10,6 +10,7 @@ from orchestrator.core.store import (
     DecisionEntry,
     NoSuchAttempt,
     NoSuchNotification,
+    NotificationPayload,
     OutboxEntry,
     Store,
 )
@@ -36,13 +37,13 @@ def record(
 ) -> AttemptRecord:
     return AttemptRecord(
         session=session,
-        number=Attempt(number),
+        attempt=Attempt(number),
         ticket=ALPHA_10,
         milestone=Milestone("M1"),
         situation=Situation.START_TICKET,
         state=state,
         requested_at=NOW,
-        pending_actions=pending,
+        pending_tracker_actions=pending,
     )
 
 
@@ -61,7 +62,7 @@ def test_an_attempt_outcome_and_its_pending_actions_are_stored_together() -> Non
     [stored] = store.attempts(ALPHA)
     assert stored == delivered
     assert stored.state is AttemptState.DELIVERED
-    assert stored.pending_actions == (SUBMIT, COMMENT)
+    assert stored.pending_tracker_actions == (SUBMIT, COMMENT)
 
 
 def test_saving_an_attempt_again_replaces_it_in_place() -> None:
@@ -71,7 +72,7 @@ def test_saving_an_attempt_again_replaces_it_in_place() -> None:
 
     store.save_attempt(ALPHA, record(1, state=AttemptState.FAILED))
 
-    assert [(a.number, a.state) for a in store.attempts(ALPHA)] == [
+    assert [(a.attempt, a.state) for a in store.attempts(ALPHA)] == [
         (Attempt(1), AttemptState.FAILED),
         (Attempt(2), AttemptState.RUNNING),
     ]
@@ -91,7 +92,7 @@ def test_removing_one_applied_action_leaves_the_others_in_order() -> None:
     store.remove_pending(SESSION, Attempt(1), COMMENT)
 
     [stored] = store.attempts(ALPHA)
-    assert stored.pending_actions == (SUBMIT, BLOCK)
+    assert stored.pending_tracker_actions == (SUBMIT, BLOCK)
 
 
 def test_removing_an_action_that_is_not_pending_changes_nothing() -> None:
@@ -101,7 +102,7 @@ def test_removing_an_action_that_is_not_pending_changes_nothing() -> None:
     store.remove_pending(SESSION, Attempt(1), COMMENT)
 
     [stored] = store.attempts(ALPHA)
-    assert stored.pending_actions == (SUBMIT,)
+    assert stored.pending_tracker_actions == (SUBMIT,)
 
 
 def test_removing_an_action_of_an_unknown_attempt_is_refused() -> None:
@@ -123,7 +124,7 @@ def test_the_transitions_of_an_attempt_are_numbered_and_chained_in_order() -> No
 
     assert store.transitions(SESSION, Attempt(1)) == (
         AttemptTransition(
-            attempt="ALPHA-10-a1",
+            attempt_id="ALPHA-10-a1",
             seq=1,
             from_state=None,
             to_state=AttemptState.REQUESTED,
@@ -131,7 +132,7 @@ def test_the_transitions_of_an_attempt_are_numbered_and_chained_in_order() -> No
             reason=None,
         ),
         AttemptTransition(
-            attempt="ALPHA-10-a1",
+            attempt_id="ALPHA-10-a1",
             seq=2,
             from_state=AttemptState.REQUESTED,
             to_state=AttemptState.PREPARING,
@@ -241,14 +242,16 @@ def test_the_decisions_of_a_project_are_kept_in_order() -> None:
 def test_a_queued_notification_is_unsent_until_marked_sent() -> None:
     store = FakeStore()
 
-    queued = store.enqueue("ticket.held", "ALPHA-10", Severity.WARNING, "held", NOW)
+    queued = store.enqueue(
+        "ticket.held", "ALPHA-10", Severity.WARNING, NotificationPayload("held"), NOW
+    )
 
     assert queued == OutboxEntry(
         id=1,
         event="ticket.held",
         subject="ALPHA-10",
         severity=Severity.WARNING,
-        message="held",
+        payload=NotificationPayload("held"),
         created_at=NOW,
     )
     assert store.unsent() == (queued,)
@@ -258,8 +261,8 @@ def test_a_queued_notification_is_unsent_until_marked_sent() -> None:
 
 def test_a_failed_send_counts_an_attempt_and_keeps_the_error_and_the_entry_unsent() -> None:
     store = FakeStore()
-    store.enqueue("a", "s", Severity.INFO, "m", NOW)
-    store.enqueue("b", "s", Severity.INFO, "m", NOW)
+    store.enqueue("a", "s", Severity.INFO, NotificationPayload("m"), NOW)
+    store.enqueue("b", "s", Severity.INFO, NotificationPayload("m"), NOW)
 
     store.mark_failed(1, "timeout")
     store.mark_failed(1, "refused")

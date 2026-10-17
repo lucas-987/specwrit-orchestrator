@@ -89,14 +89,14 @@ def move() -> MoveTicket:
 def attempt() -> AttemptRecord:
     return AttemptRecord(
         session=SessionId("ALPHA-10"),
-        number=Attempt(1),
+        attempt=Attempt(1),
         ticket=TEN,
         milestone=Milestone("M3"),
         situation=Situation.START_TICKET,
         state=AttemptState.COLLECTING,
         requested_at=NOW,
         request_state_entered_at=NOW,
-        pending_actions=(move(),),
+        pending_tracker_actions=(move(),),
         exit_code=0,
         output=output(),
     )
@@ -202,7 +202,7 @@ def test_an_attempt_id_is_the_session_then_a_and_the_number() -> None:
 def test_the_id_of_the_third_attempt_of_a_publishing_session() -> None:
     publishing = AttemptRecord(
         session=publish_session(ProjectId("alpha"), Milestone("M3")),
-        number=Attempt(3),
+        attempt=Attempt(3),
         ticket=None,
         milestone=Milestone("M3"),
         situation=Situation.PUBLISH_MILESTONE,
@@ -220,7 +220,7 @@ def test_the_publishing_session_of_alpha_and_m3_is_alpha_m3_publish() -> None:
 def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
     record = AttemptRecord(
         session=SessionId("ALPHA-10"),
-        number=Attempt(1),
+        attempt=Attempt(1),
         ticket=TEN,
         milestone=Milestone("M3"),
         situation=Situation.START_TICKET,
@@ -232,7 +232,7 @@ def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
         record.outcome_reason,
         record.request_state_entered_at,
         record.moved_state_entered_at,
-        record.pending_actions,
+        record.pending_tracker_actions,
         record.counts_against_budget,
         record.started_at,
         record.ended_at,

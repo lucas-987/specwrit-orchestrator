@@ -38,7 +38,7 @@ def ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
 def latest_attempt(snapshot: Snapshot, ticket: TicketKey) -> AttemptRecord | None:
     session = ticket_session(ticket)
     history = [attempt for attempt in snapshot.attempts if attempt.session == session]
-    return max(history, key=lambda attempt: attempt.number.number, default=None)
+    return max(history, key=lambda attempt: attempt.attempt.number, default=None)
 
 
 def created_entry(attempt: AttemptRecord, entered: datetime) -> bool:

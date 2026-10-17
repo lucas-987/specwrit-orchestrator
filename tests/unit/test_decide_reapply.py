@@ -266,7 +266,7 @@ def test_a_pending_transition_of_a_ticket_the_snapshot_lacks_is_kept() -> None:
     attempt = replace(
         snapshot.attempts[0],
         ticket=TicketKey("ALPHA-99"),
-        pending_actions=(
+        pending_tracker_actions=(
             MoveTicket(ticket=TicketKey("ALPHA-99"), transition=TransitionKey.SUBMIT),
         ),
     )

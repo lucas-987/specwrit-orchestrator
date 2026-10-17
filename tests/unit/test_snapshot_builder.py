@@ -372,7 +372,7 @@ def test_a_running_attempt_of_a_ticket_is_in_its_situation_with_a_container() ->
     assert snapshot.attempts == (
         AttemptRecord(
             session=SessionId("ALPHA-10"),
-            number=Attempt(1),
+            attempt=Attempt(1),
             ticket=key("ALPHA-10"),
             milestone=M3,
             situation=Situation.START_TICKET,
@@ -437,7 +437,7 @@ def test_a_publishing_attempt_is_of_the_current_milestone_and_has_no_ticket() ->
     assert snapshot.attempts == (
         AttemptRecord(
             session=SessionId("alpha-m3-publish"),
-            number=Attempt(1),
+            attempt=Attempt(1),
             ticket=None,
             milestone=M3,
             situation=Situation.PUBLISH_MILESTONE,
@@ -483,7 +483,7 @@ def test_an_attempt_can_say_who_stopped_it() -> None:
         .build()
     )
 
-    assert [record.stop for record in snapshot.attempts] == [StopCause.TIMEOUT, None]
+    assert [record.stop_cause for record in snapshot.attempts] == [StopCause.TIMEOUT, None]
 
 
 def test_a_collected_attempt_has_its_exit_code_and_final_message() -> None:
@@ -653,7 +653,7 @@ def test_an_attempt_may_owe_the_tracker_moves_and_comments() -> None:
         given().milestone("M3").ticket("ALPHA-10").attempt_of("ALPHA-10").owing(*owed).build()
     )
 
-    assert snapshot.attempts[0].pending_actions == owed
+    assert snapshot.attempts[0].pending_tracker_actions == owed
 
 
 def test_an_attempt_may_not_count_against_the_retry_budget() -> None:
