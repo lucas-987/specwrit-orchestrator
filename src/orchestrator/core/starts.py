@@ -6,38 +6,36 @@ from orchestrator.core.attempts import (
     Situation,
     publish_session,
 )
-from orchestrator.core.decision import (
-    Action,
-    Notify,
-    Severity,
-    StartSession,
+from orchestrator.core.decision import Action, Notify, Severity, StartSession
+from orchestrator.core.history import (
+    attempt_count,
+    created_entry,
+    held_entries,
+    held_in_entry,
+    latest_attempt,
+    resumptions,
+    ticket_session,
 )
-from orchestrator.core.history import created_entry, latest_attempt, resumptions
 from orchestrator.core.milestone import MilestoneFacts
 from orchestrator.core.profiles import Value, render
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.values import Attempt, Milestone, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 RESUMED_AFTER = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
-
-
 ROUND_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
-
-
 _TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
-
-
 _REVIEW_ROUNDS = frozenset((Situation.ADDRESS_REVIEW,))
 
 
 def resumable(
     snapshot: Snapshot, config: ProjectConfig, milestone: MilestoneSnapshot
 ) -> dict[TicketKey, AttemptState]:
+    """The interrupted tickets that may run again, with the state their last attempt ended in."""
     return {
         ticket.key: last.state
         for ticket, last in _interrupted(
@@ -66,7 +64,7 @@ def start(
             ),
         )
     ]
-    if not any(a.milestone == milestone for a in snapshot.attempts):
+    if not any(attempt.milestone == milestone for attempt in snapshot.attempts):
         actions.append(
             Notify(
                 rule="milestone.started",
@@ -87,8 +85,7 @@ def resume(
     ticket: TicketKey,
     after: AttemptState,
 ) -> StartSession:
-    session = SessionId(str(ticket))
-    attempt = sum(1 for a in snapshot.attempts if a.session == session)
+    attempt = attempt_count(snapshot, ticket_session(ticket))
     return _session(
         snapshot,
         config,
@@ -114,21 +111,17 @@ def review_round(
             snapshot, facts.milestone, _REVIEW_ROUNDS, ROUND_RUN_AGAIN_AFTER, skip_held=False
         )
     }
-    if interrupted:
-        # The first interrupted round in order blocks every other round, held, in its
-        # backoff or with its budget spent; it alone can be run again.
-        head = next(key for key in order if key in interrupted)
-        ticket, last = interrupted[head]
-        held = any(
-            hold.ticket == head and hold.held_state_entered_at == ticket.state_entered_at
-            for hold in snapshot.holds
-        )
-        if held or not _may_run_again(snapshot, config, ticket, last):
-            return None
-        return _address_again(snapshot, config, facts, head, last.number)
-    waiting = {t.key for t in facts.tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
-    first = next((key for key in order if key in waiting), None)
-    return None if first is None else _address_next(snapshot, config, facts, first)
+    if not interrupted:
+        return _next_round(snapshot, config, facts, order)
+    # The first interrupted round in order blocks every other round, held, in its
+    # backoff or with its budget spent; it alone can be run again.
+    head = next(key for key in order if key in interrupted)
+    ticket, last = interrupted[head]
+    if held_in_entry(snapshot, head, ticket.state_entered_at):
+        return None
+    if not _may_run_again(snapshot, config, ticket, last):
+        return None
+    return _address_again(snapshot, config, facts, head, last.number)
 
 
 def publish(
@@ -150,6 +143,17 @@ def publishing_held(snapshot: Snapshot, milestone: MilestoneSnapshot) -> bool:
     return any(hold.ticket == milestone.issue for hold in snapshot.holds)
 
 
+def _next_round(
+    snapshot: Snapshot,
+    config: ProjectConfig,
+    facts: MilestoneFacts,
+    order: tuple[TicketKey, ...],
+) -> StartSession | None:
+    waiting = {t.key for t in facts.tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
+    first = next((key for key in order if key in waiting), None)
+    return None if first is None else _address_next(snapshot, config, facts, first)
+
+
 def _interrupted(
     snapshot: Snapshot,
     milestone: MilestoneSnapshot,
@@ -158,7 +162,7 @@ def _interrupted(
     *,
     skip_held: bool,
 ) -> list[tuple[Ticket, AttemptRecord]]:
-    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
+    held = held_entries(snapshot)
     interrupted: list[tuple[Ticket, AttemptRecord]] = []
     for ticket in milestone.tickets:
         last = latest_attempt(snapshot, ticket.key)
@@ -239,9 +243,9 @@ def _session(
     counts_against_budget: bool = True,
 ) -> StartSession:
     session = (
-        publish_session(snapshot.project, milestone) if ticket is None else SessionId(str(ticket))
+        publish_session(snapshot.project, milestone) if ticket is None else ticket_session(ticket)
     )
-    attempt = Attempt(1 + sum(1 for a in snapshot.attempts if a.session == session))
+    attempt = Attempt(1 + attempt_count(snapshot, session))
     settings = config.situations[situation]
     values: dict[str, Value] = {
         "project": snapshot.project,

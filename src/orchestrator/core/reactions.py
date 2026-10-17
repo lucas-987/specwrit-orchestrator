@@ -2,11 +2,7 @@
 
 from datetime import timedelta
 
-from orchestrator.core.attempts import (
-    AttemptRecord,
-    AttemptState,
-    StopCause,
-)
+from orchestrator.core.attempts import AttemptRecord, AttemptState, StopCause
 from orchestrator.core.decision import (
     Action,
     HoldTicket,
@@ -17,9 +13,7 @@ from orchestrator.core.decision import (
 )
 from orchestrator.core.history import created_entry, resumptions, ticket_of
 from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.session import (
-    reached_timeout,
-)
+from orchestrator.core.session import reached_timeout
 from orchestrator.core.snapshot import HoldReason, Snapshot
 from orchestrator.core.workflow import WorkflowState
 
@@ -50,6 +44,7 @@ def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
 def react(
     snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
 ) -> list[Action]:
+    """The notice, pause or hold that follows the outcome of a ticket session."""
     if outcome is AttemptState.DELIVERED:
         return [
             _attempt_notice(
@@ -66,7 +61,7 @@ def react(
         return _react_to_timeout(snapshot, attempt)
     if outcome is AttemptState.CANCELLED:
         cause = f"{attempt.id} was cancelled by the operator"
-        return _hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
+        return hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
     return hold_if_spent(snapshot, config, attempt, outcome)
 
 
@@ -79,7 +74,7 @@ def hold_if_spent(
     spent = resumptions(snapshot, attempt.session, ticket.state_entered_at)
     if spent < config.auto_resume:
         return []
-    return _hold_of_attempt(
+    return hold_of_attempt(
         snapshot,
         attempt,
         HoldReason.BUDGET_EXHAUSTED,
@@ -88,7 +83,7 @@ def hold_if_spent(
     )
 
 
-def _hold_of_attempt(
+def hold_of_attempt(
     snapshot: Snapshot, attempt: AttemptRecord, hold: HoldReason, reason: str, message: str
 ) -> list[Action]:
     ticket = ticket_of(snapshot, attempt)
@@ -152,7 +147,7 @@ def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action
         one_time=True,
         message=cause,
     )
-    return [alert, *_hold_of_attempt(snapshot, attempt, HoldReason.TIMED_OUT, cause, cause)]
+    return [alert, *hold_of_attempt(snapshot, attempt, HoldReason.TIMED_OUT, cause, cause)]
 
 
 def _attempt_notice(

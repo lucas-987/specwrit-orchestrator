@@ -1,16 +1,10 @@
 """Tracker actions an earlier attempt still owes, made again or dropped."""
 
-from orchestrator.core.attempts import (
-    AttemptRecord,
-)
-from orchestrator.core.decision import (
-    Action,
-    DropPending,
-    ReapplyStep,
-)
+from orchestrator.core.attempts import AttemptRecord
+from orchestrator.core.decision import Action, DropPending, ReapplyStep
 from orchestrator.core.history import in_order
 from orchestrator.core.snapshot import Snapshot
-from orchestrator.core.tracker_actions import PostComment, TrackerAction
+from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import TicketKey
 from orchestrator.core.workflow import MOVES, WorkflowState
 
@@ -31,35 +25,37 @@ def _reapply_attempt(
 ) -> list[Action]:
     actions: list[Action] = []
     for index, pending in enumerate(attempt.pending_actions):
-        if isinstance(pending, PostComment):
-            actions.append(_reapplied(attempt, pending, f"a comment on {pending.issue}"))
-            continue
-        state = states.get(pending.ticket, WorkflowState.UNKNOWN)
-        if state is WorkflowState.UNKNOWN:
-            break
-        move = next(move for move in MOVES if move.name is pending.transition)
-        name = f'the transition "{pending.transition.value}" of {pending.ticket}'
-        if state is move.source:
-            actions.append(_reapplied(attempt, pending, name))
-        elif state is move.target:
-            actions.append(
-                _dropped(
-                    attempt,
-                    "tracker.action_made",
-                    f"{name} is already made: the ticket is {state.value}",
-                    (pending,),
-                )
-            )
-        else:
-            actions.append(
-                _dropped(
-                    attempt,
-                    "tracker.action_superseded",
-                    f"{name} is overtaken: the ticket is {state.value}, not {move.source.value}",
-                    attempt.pending_actions[index:],
-                )
-            )
-            break
+        match pending:
+            case PostComment(issue=issue):
+                actions.append(_reapplied(attempt, pending, f"a comment on {issue}"))
+            case MoveTicket(ticket=ticket, transition=transition):
+                state = states.get(ticket, WorkflowState.UNKNOWN)
+                if state is WorkflowState.UNKNOWN:
+                    break
+                move = next(move for move in MOVES if move.name is transition)
+                name = f'the transition "{transition.value}" of {ticket}'
+                if state is move.source:
+                    actions.append(_reapplied(attempt, pending, name))
+                elif state is move.target:
+                    actions.append(
+                        _dropped(
+                            attempt,
+                            "tracker.action_made",
+                            f"{name} is already made: the ticket is {state.value}",
+                            (pending,),
+                        )
+                    )
+                else:
+                    actions.append(
+                        _dropped(
+                            attempt,
+                            "tracker.action_superseded",
+                            f"{name} is overtaken: the ticket is {state.value}, "
+                            f"not {move.source.value}",
+                            attempt.pending_actions[index:],
+                        )
+                    )
+                    break
     return actions
 
 

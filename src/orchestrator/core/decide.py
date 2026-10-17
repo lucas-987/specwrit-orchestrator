@@ -4,7 +4,7 @@ The overlays come first: a paused, degraded or killed project starts nothing. Th
 milestone, in the order of its number, gets the action of its phase.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from orchestrator.core.collection import collect
 from orchestrator.core.decision import (
@@ -15,15 +15,16 @@ from orchestrator.core.decision import (
     Notify,
     PauseProject,
     Severity,
+    StartSession,
     TrackerStep,
 )
 from orchestrator.core.eligibility import dependency_order, failing_rules
-from orchestrator.core.history import in_order
+from orchestrator.core.history import in_order, live_sessions
 from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.reactions import stop_at_timeout
 from orchestrator.core.reapply import reapply
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
+from orchestrator.core.snapshot import MilestoneSnapshot, Pause, Snapshot
 from orchestrator.core.starts import (
     publish,
     publishing_held,
@@ -33,87 +34,63 @@ from orchestrator.core.starts import (
     start,
 )
 from orchestrator.core.tracker_actions import MoveTicket
+from orchestrator.core.values import Milestone, TicketKey
 from orchestrator.core.watch import hold_orphans, release_holds, report_unknown
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 
 
+@dataclass(frozen=True, kw_only=True)
+class _Turn:
+    """What the phase of one milestone reads to decide its action."""
+
+    snapshot: Snapshot
+    config: ProjectConfig
+    facts: MilestoneFacts
+    order: tuple[TicketKey, ...]
+    has_slot: bool
+
+
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     pause = snapshot.pause
     snapshot = _without_passed_pause(snapshot)
     failing = failing_rules(snapshot, config)
-    actions: list[Action] = reapply(snapshot)
-    if pause is not None and snapshot.pause is None:
-        assert pause.until is not None  # only a pause with a reset time can pass
-        actions.append(
-            EndPause(
-                rule="project.resume",
-                reason=f"the pause until {pause.until.isoformat()} has passed",
-            )
-        )
-    actions += [
-        _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
-        for name in snapshot.preconditions.failures
+    actions: list[Action] = [
+        *reapply(snapshot),
+        *_end_pause(pause, snapshot),
+        *_report_failed_preconditions(snapshot),
+        *stop_at_timeout(snapshot, config),
+        *collect(snapshot, config),
+        *release_holds(snapshot),
+        *hold_orphans(snapshot),
+        *report_unknown(snapshot),
     ]
-    actions += stop_at_timeout(snapshot, config)
-    actions += collect(snapshot, config)
-    actions += release_holds(snapshot)
-    actions += hold_orphans(snapshot)
-    actions += report_unknown(snapshot)
-    stopped = (
-        snapshot.pause is not None
-        or snapshot.kill_switch
-        or not snapshot.preconditions.satisfied
-        or any(isinstance(action, PauseProject) for action in actions)
-    )
-    slots = config.max_concurrent - len(
-        {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
-    )
-    phases = {}
+    stopped = _starts_nothing(snapshot, actions)
+    slots = config.max_concurrent - len(live_sessions(snapshot))
+    phases: dict[Milestone, MilestonePhase] = {}
     for milestone in in_order(snapshot):
         facts = facts_of(milestone, failing, snapshot.attempts)
         phase = derive_phase(facts)
         phases[milestone.key] = phase
         order = dependency_order(milestone)
+        step: list[Action]
         if order.cycle:
-            tickets = ", ".join(str(key) for key in order.cycle)
-            actions.append(
-                _degraded(
-                    snapshot,
-                    f"dependency_cycle:{milestone.key}",
-                    f"{milestone.key} has a dependency cycle between {tickets}",
-                    "milestone.dependency_cycle",
-                )
-            )
+            step = [_report_cycle(snapshot, milestone, order.cycle)]
         elif stopped:
-            continue
-        elif phase is MilestonePhase.IMPLEMENTING:
-            interrupted = resumable(snapshot, config, milestone)
-            resumed = next((key for key in order.tickets if key in interrupted), None)
-            started = next((key for key in order.tickets if key in facts.startable), None)
-            if slots > 0 and not facts.active and resumed is not None:
-                slots -= 1
-                actions.append(resume(snapshot, config, facts, resumed, interrupted[resumed]))
-            elif slots > 0 and started is not None:
-                slots -= 1
-                actions += start(snapshot, config, facts, started)
-        elif phase is MilestonePhase.ADDRESSING_REVIEW:
-            if slots > 0 and not facts.active:
-                round_ = review_round(snapshot, config, facts, order.tickets)
-                if round_ is not None:
-                    slots -= 1
-                    actions.append(round_)
-        elif phase is MilestonePhase.MERGED:
-            actions += _finish(facts)
-        elif phase is MilestonePhase.READY_TO_PUBLISH:
-            if slots > 0 and not publishing_held(snapshot, milestone):
-                slots -= 1
-                actions.append(publish(snapshot, config, milestone))
-        elif phase is MilestonePhase.DONE:
-            actions.append(_report(snapshot, milestone))
-        elif phase is MilestonePhase.AWAITING_HUMAN:
-            actions.append(_awaiting_human(snapshot, facts))
+            step = []
+        else:
+            turn = _Turn(
+                snapshot=snapshot,
+                config=config,
+                facts=facts,
+                order=order.tickets,
+                has_slot=slots > 0,
+            )
+            step = _act_on_phase(turn, phase)
+        actions += step
+        # Starting a session is the only thing that takes a slot.
+        slots -= sum(isinstance(action, StartSession) for action in step)
     return Decision(actions=tuple(actions), phases=phases, failing_rules=failing)
 
 
@@ -124,15 +101,71 @@ def _without_passed_pause(snapshot: Snapshot) -> Snapshot:
     return snapshot
 
 
-def _degraded(snapshot: Snapshot, name: str, reason: str, rule: str) -> Notify:
-    return Notify(
-        rule=rule,
-        reason=reason,
-        event="project.degraded",
-        severity=Severity.CRITICAL,
-        subject=f"{snapshot.project}:{name}",
-        one_time=False,
+def _end_pause(pause: Pause | None, snapshot: Snapshot) -> list[Action]:
+    if pause is None or snapshot.pause is not None:
+        return []
+    assert pause.until is not None  # only a pause with a reset time can pass
+    return [
+        EndPause(
+            rule="project.resume",
+            reason=f"the pause until {pause.until.isoformat()} has passed",
+        )
+    ]
+
+
+def _starts_nothing(snapshot: Snapshot, actions: list[Action]) -> bool:
+    return (
+        snapshot.pause is not None
+        or snapshot.kill_switch
+        or not snapshot.preconditions.satisfied
+        or any(isinstance(action, PauseProject) for action in actions)
     )
+
+
+def _act_on_phase(turn: _Turn, phase: MilestonePhase) -> list[Action]:
+    match phase:
+        case MilestonePhase.IMPLEMENTING:
+            return _implement(turn)
+        case MilestonePhase.ADDRESSING_REVIEW:
+            return _address_review(turn)
+        case MilestonePhase.MERGED:
+            return _finish(turn.facts)
+        case MilestonePhase.READY_TO_PUBLISH:
+            return _publish(turn)
+        case MilestonePhase.DONE:
+            return [_report_done(turn.snapshot, turn.facts.milestone)]
+        case MilestonePhase.AWAITING_HUMAN:
+            return [_awaiting_human(turn.snapshot, turn.facts)]
+        case MilestonePhase.IN_REVIEW | MilestonePhase.PUBLISHING | MilestonePhase.PLANNED:
+            return []
+
+
+def _implement(turn: _Turn) -> list[Action]:
+    if not turn.has_slot:
+        return []
+    facts = turn.facts
+    interrupted = resumable(turn.snapshot, turn.config, facts.milestone)
+    resumed = next((key for key in turn.order if key in interrupted), None)
+    if not facts.active and resumed is not None:
+        return [resume(turn.snapshot, turn.config, facts, resumed, interrupted[resumed])]
+    started = next((key for key in turn.order if key in facts.startable), None)
+    if started is not None:
+        return start(turn.snapshot, turn.config, facts, started)
+    return []
+
+
+def _address_review(turn: _Turn) -> list[Action]:
+    if not turn.has_slot or turn.facts.active:
+        return []
+    round_ = review_round(turn.snapshot, turn.config, turn.facts, turn.order)
+    return [] if round_ is None else [round_]
+
+
+def _publish(turn: _Turn) -> list[Action]:
+    milestone = turn.facts.milestone
+    if not turn.has_slot or publishing_held(turn.snapshot, milestone):
+        return []
+    return [publish(turn.snapshot, turn.config, milestone)]
 
 
 def _finish(facts: MilestoneFacts) -> list[Action]:
@@ -148,7 +181,7 @@ def _finish(facts: MilestoneFacts) -> list[Action]:
     ]
 
 
-def _report(snapshot: Snapshot, milestone: MilestoneSnapshot) -> Notify:
+def _report_done(snapshot: Snapshot, milestone: MilestoneSnapshot) -> Notify:
     return Notify(
         rule="milestone.report",
         reason=f"every ticket of {milestone.key} is finished",
@@ -173,4 +206,34 @@ def _awaiting_human(snapshot: Snapshot, facts: MilestoneFacts) -> Notify:
         severity=Severity.INFO,
         subject=f"{snapshot.project}:{milestone.key}",
         one_time=True,
+    )
+
+
+def _report_failed_preconditions(snapshot: Snapshot) -> list[Action]:
+    return [
+        _degraded(snapshot, name, f"precondition failed: {name}", "project.degraded")
+        for name in snapshot.preconditions.failures
+    ]
+
+
+def _report_cycle(
+    snapshot: Snapshot, milestone: MilestoneSnapshot, cycle: tuple[TicketKey, ...]
+) -> Notify:
+    tickets = ", ".join(str(key) for key in cycle)
+    return _degraded(
+        snapshot,
+        f"dependency_cycle:{milestone.key}",
+        f"{milestone.key} has a dependency cycle between {tickets}",
+        "milestone.dependency_cycle",
+    )
+
+
+def _degraded(snapshot: Snapshot, name: str, reason: str, rule: str) -> Notify:
+    return Notify(
+        rule=rule,
+        reason=reason,
+        event="project.degraded",
+        severity=Severity.CRITICAL,
+        subject=f"{snapshot.project}:{name}",
+        one_time=False,
     )

@@ -1,25 +1,10 @@
 """The sessions that ended: their outcome is recorded, then the orchestrator reacts to it."""
 
-from orchestrator.core.attempts import (
-    AttemptRecord,
-    AttemptState,
-    Situation,
-    StopCause,
-)
-from orchestrator.core.decision import (
-    Action,
-    HoldTicket,
-    Notify,
-    RecordOutcome,
-    Severity,
-)
+from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.reactions import hold_if_spent, react
-from orchestrator.core.session import (
-    actions_after,
-    compute_outcome,
-    publication_links,
-)
+from orchestrator.core.session import actions_after, compute_outcome, publication_links
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot
 from orchestrator.core.starts import ROUND_RUN_AGAIN_AFTER
 from orchestrator.core.tracker_actions import PostComment, TrackerAction
@@ -28,35 +13,44 @@ from orchestrator.core.tracker_actions import PostComment, TrackerAction
 def collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     actions: list[Action] = []
     for attempt in snapshot.attempts:
-        if attempt.state is not AttemptState.COLLECTING:
-            continue
-        if attempt.ticket is None:
-            actions += _collect_publication(snapshot, attempt)
-            continue
-        outcome = compute_outcome(
-            situation=attempt.situation,
-            ticket=attempt.ticket,
-            exit_code=attempt.exit_code,
-            output=attempt.output,
-            cancelled=attempt.stop is StopCause.OPERATOR,
-            timed_out=attempt.stop is StopCause.TIMEOUT,
-        )
-        actions.append(
-            RecordOutcome(
-                rule="attempt.collect",
-                reason=f"{attempt.id} ended {outcome.value}",
-                ticket=attempt.ticket,
-                session=attempt.session,
-                attempt=attempt.number,
-                outcome=outcome,
-                tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
-            )
-        )
-        if attempt.situation is not Situation.ADDRESS_REVIEW:
-            actions += react(snapshot, config, attempt, outcome)
-        elif outcome in ROUND_RUN_AGAIN_AFTER:
-            actions += hold_if_spent(snapshot, config, attempt, outcome)
+        if attempt.state is AttemptState.COLLECTING:
+            actions += _collect_attempt(snapshot, config, attempt)
     return actions
+
+
+def _collect_attempt(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord
+) -> list[Action]:
+    if attempt.ticket is None:
+        return _collect_publication(snapshot, attempt)
+    outcome = compute_outcome(
+        situation=attempt.situation,
+        ticket=attempt.ticket,
+        exit_code=attempt.exit_code,
+        output=attempt.output,
+        cancelled=attempt.stop is StopCause.OPERATOR,
+        timed_out=attempt.stop is StopCause.TIMEOUT,
+    )
+    record = RecordOutcome(
+        rule="attempt.collect",
+        reason=f"{attempt.id} ended {outcome.value}",
+        ticket=attempt.ticket,
+        session=attempt.session,
+        attempt=attempt.number,
+        outcome=outcome,
+        tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
+    )
+    return [record, *_after_outcome(snapshot, config, attempt, outcome)]
+
+
+def _after_outcome(
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+) -> list[Action]:
+    if attempt.situation is not Situation.ADDRESS_REVIEW:
+        return react(snapshot, config, attempt, outcome)
+    if outcome in ROUND_RUN_AGAIN_AFTER:
+        return hold_if_spent(snapshot, config, attempt, outcome)
+    return []
 
 
 def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:

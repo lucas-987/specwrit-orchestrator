@@ -1,15 +1,18 @@
 """What the orchestrator notices in the tracker: stale holds, orphaned tickets, unknown statuses."""
 
-from orchestrator.core.decision import (
-    Action,
-    HoldTicket,
-    Notify,
-    ReleaseHold,
-    Severity,
+from collections.abc import Set
+from datetime import datetime
+
+from orchestrator.core.decision import Action, HoldTicket, Notify, ReleaseHold, Severity
+from orchestrator.core.history import (
+    created_entry,
+    held_entries,
+    in_order,
+    live_sessions,
+    ticket_session,
 )
-from orchestrator.core.history import created_entry, in_order
 from orchestrator.core.snapshot import HoldReason, Snapshot, Ticket
-from orchestrator.core.values import SessionId
+from orchestrator.core.values import SessionId, TicketKey
 from orchestrator.core.workflow import WorkflowState
 
 
@@ -32,23 +35,12 @@ def release_holds(snapshot: Snapshot) -> list[Action]:
 
 
 def hold_orphans(snapshot: Snapshot) -> list[Action]:
-    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
-    live = snapshot.containers | {a.session for a in snapshot.attempts if not a.state.is_terminal}
+    held = held_entries(snapshot)
+    live = snapshot.containers | live_sessions(snapshot)
     actions: list[Action] = []
     for milestone in in_order(snapshot):
         for ticket in milestone.tickets:
-            session = SessionId(str(ticket.key))
-            entered = ticket.state_entered_at
-            ours = any(
-                attempt.session == session and created_entry(attempt, entered)
-                for attempt in snapshot.attempts
-            )
-            if (
-                ticket.state is WorkflowState.BEING_WORKED
-                and held.get(ticket.key) != entered
-                and session not in live
-                and not ours
-            ):
+            if _is_orphan(snapshot, ticket, held, live):
                 actions += _orphan(snapshot, ticket)
     return actions
 
@@ -69,6 +61,27 @@ def report_unknown(snapshot: Snapshot) -> list[Action]:
         for ticket in milestone.tickets
         if ticket.state is WorkflowState.UNKNOWN
     ]
+
+
+def _is_orphan(
+    snapshot: Snapshot,
+    ticket: Ticket,
+    held: dict[TicketKey, datetime],
+    live: Set[SessionId],
+) -> bool:
+    """A ticket being worked that neither a live session nor an attempt of its entry explains."""
+    session = ticket_session(ticket.key)
+    entered = ticket.state_entered_at
+    ours = any(
+        attempt.session == session and created_entry(attempt, entered)
+        for attempt in snapshot.attempts
+    )
+    return (
+        ticket.state is WorkflowState.BEING_WORKED
+        and held.get(ticket.key) != entered
+        and session not in live
+        and not ours
+    )
 
 
 def _orphan(snapshot: Snapshot, ticket: Ticket) -> list[Action]:
