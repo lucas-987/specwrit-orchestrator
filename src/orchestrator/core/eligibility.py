@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
+from orchestrator.core.history import is_held
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.values import TicketKey
@@ -31,7 +32,6 @@ class DependencyOrder:
 def failing_rules(
     snapshot: Snapshot, config: ProjectConfig
 ) -> Mapping[TicketKey, tuple[EligibilityRule, ...]]:
-    held = {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
     active = [attempt for attempt in snapshot.attempts if not attempt.state.is_terminal]
     sessions_running = len({attempt.session for attempt in active})
     project_stopped = (
@@ -61,7 +61,7 @@ def failing_rules(
                     ),
                 ),
                 (EligibilityRule.MILESTONE_FREE, milestone_busy),
-                (EligibilityRule.NOT_HELD, held.get(ticket.key) == ticket.state_entered_at),
+                (EligibilityRule.NOT_HELD, is_held(snapshot, ticket.key, ticket.state_entered_at)),
                 (EligibilityRule.PROJECT_RUNNING, project_stopped),
                 (EligibilityRule.CAPACITY, sessions_running >= config.max_concurrent),
             )

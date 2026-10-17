@@ -63,10 +63,8 @@ def _active(snapshot: Snapshot) -> list[AttemptRecord]:
 
 
 def _held(snapshot: Snapshot, ticket: Ticket) -> bool:
-    return any(
-        hold.ticket == ticket.key and hold.held_state_entered_at == ticket.state_entered_at
-        for hold in snapshot.holds
-    )
+    hold = snapshot.holds.get(ticket.key)
+    return hold is not None and hold.held_state_entered_at == ticket.state_entered_at
 
 
 def _latest(snapshot: Snapshot, session: SessionId) -> AttemptRecord | None:

@@ -10,8 +10,7 @@ from orchestrator.core.decision import Action, Notify, Severity, StartSession
 from orchestrator.core.history import (
     attempt_count,
     created_entry,
-    held_entries,
-    held_in_entry,
+    is_held,
     latest_attempt,
     resumptions,
     ticket_session,
@@ -117,7 +116,7 @@ def review_round(
     # backoff or with its budget spent; it alone can be run again.
     head = next(key for key in order if key in interrupted)
     ticket, last = interrupted[head]
-    if held_in_entry(snapshot, head, ticket.state_entered_at):
+    if is_held(snapshot, head, ticket.state_entered_at):
         return None
     if not _may_run_again(snapshot, config, ticket, last):
         return None
@@ -140,7 +139,7 @@ def publish(
 
 
 def publishing_held(snapshot: Snapshot, milestone: MilestoneSnapshot) -> bool:
-    return any(hold.ticket == milestone.issue for hold in snapshot.holds)
+    return milestone.issue in snapshot.holds
 
 
 def _next_round(
@@ -162,13 +161,12 @@ def _interrupted(
     *,
     skip_held: bool,
 ) -> list[tuple[Ticket, AttemptRecord]]:
-    held = held_entries(snapshot)
     interrupted: list[tuple[Ticket, AttemptRecord]] = []
     for ticket in milestone.tickets:
         last = latest_attempt(snapshot, ticket.key)
         if (
             ticket.state is WorkflowState.BEING_WORKED
-            and not (skip_held and held.get(ticket.key) == ticket.state_entered_at)
+            and not (skip_held and is_held(snapshot, ticket.key, ticket.state_entered_at))
             and last is not None
             and last.state in states
             and last.situation in situations

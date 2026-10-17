@@ -1,18 +1,17 @@
 """What the orchestrator notices in the tracker: stale holds, orphaned tickets, unknown statuses."""
 
 from collections.abc import Set
-from datetime import datetime
 
 from orchestrator.core.decision import Action, HoldTicket, Notify, ReleaseHold, Severity
 from orchestrator.core.history import (
     created_entry,
-    held_entries,
     in_order,
+    is_held,
     live_sessions,
     ticket_session,
 )
 from orchestrator.core.snapshot import HoldReason, Snapshot, Ticket
-from orchestrator.core.values import SessionId, TicketKey
+from orchestrator.core.values import SessionId
 from orchestrator.core.workflow import WorkflowState
 
 
@@ -29,18 +28,17 @@ def release_holds(snapshot: Snapshot) -> list[Action]:
             ticket=hold.ticket,
             hold=hold.reason,
         )
-        for hold in snapshot.holds
+        for hold in snapshot.holds.values()
         if hold.ticket in entered and entered[hold.ticket] != hold.held_state_entered_at
     ]
 
 
 def hold_orphans(snapshot: Snapshot) -> list[Action]:
-    held = held_entries(snapshot)
     live = snapshot.containers | live_sessions(snapshot)
     actions: list[Action] = []
     for milestone in in_order(snapshot):
         for ticket in milestone.tickets:
-            if _is_orphan(snapshot, ticket, held, live):
+            if _is_orphan(snapshot, ticket, live):
                 actions += _orphan(snapshot, ticket)
     return actions
 
@@ -63,12 +61,7 @@ def report_unknown(snapshot: Snapshot) -> list[Action]:
     ]
 
 
-def _is_orphan(
-    snapshot: Snapshot,
-    ticket: Ticket,
-    held: dict[TicketKey, datetime],
-    live: Set[SessionId],
-) -> bool:
+def _is_orphan(snapshot: Snapshot, ticket: Ticket, live: Set[SessionId]) -> bool:
     """A ticket being worked that neither a live session nor an attempt of its entry explains."""
     session = ticket_session(ticket.key)
     entered = ticket.state_entered_at
@@ -78,7 +71,7 @@ def _is_orphan(
     )
     return (
         ticket.state is WorkflowState.BEING_WORKED
-        and held.get(ticket.key) != entered
+        and not is_held(snapshot, ticket.key, entered)
         and session not in live
         and not ours
     )

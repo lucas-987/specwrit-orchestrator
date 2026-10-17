@@ -57,12 +57,7 @@ def resumptions(snapshot: Snapshot, session: SessionId, entered: datetime) -> in
     )
 
 
-def held_entries(snapshot: Snapshot) -> dict[TicketKey, datetime]:
-    """The state entry each held ticket was held in."""
-    return {hold.ticket: hold.held_state_entered_at for hold in snapshot.holds}
-
-
-def held_in_entry(snapshot: Snapshot, ticket: TicketKey, entered: datetime) -> bool:
-    return any(
-        hold.ticket == ticket and hold.held_state_entered_at == entered for hold in snapshot.holds
-    )
+def is_held(snapshot: Snapshot, ticket: TicketKey, entered: datetime) -> bool:
+    """Whether the ticket is held for the state entry `entered`, its current one."""
+    hold = snapshot.holds.get(ticket)
+    return hold is not None and hold.held_state_entered_at == entered

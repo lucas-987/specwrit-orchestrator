@@ -1,8 +1,10 @@
 """Everything one reconcile of one project observed."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from types import MappingProxyType
 
 from orchestrator.core.attempts import AttemptRecord
 from orchestrator.core.values import Milestone, ProjectId, SessionId, TicketKey
@@ -98,12 +100,17 @@ class Preconditions:
 
 @dataclass(frozen=True, kw_only=True)
 class Snapshot:
+    """`holds` maps each held ticket to its hold: a ticket is held at most once."""
+
     project: ProjectId
     now: datetime
     milestones: tuple[MilestoneSnapshot, ...]
     containers: frozenset[SessionId]
     attempts: tuple[AttemptRecord, ...]
-    holds: tuple[Hold, ...]
+    holds: Mapping[TicketKey, Hold]
     pause: Pause | None
     kill_switch: bool
     preconditions: Preconditions
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "holds", MappingProxyType(dict(self.holds)))

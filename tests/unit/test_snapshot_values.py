@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,7 @@ from orchestrator.core.snapshot import (
 from orchestrator.core.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
+from support.snapshots import given
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
 TEN = TicketKey("ALPHA-10")
@@ -120,7 +122,7 @@ def snapshot() -> Snapshot:
         milestones=(milestone(),),
         containers=frozenset({SessionId("ALPHA-10")}),
         attempts=(attempt(),),
-        holds=(hold(),),
+        holds={TEN: hold()},
         pause=pause(),
         kill_switch=False,
         preconditions=Preconditions(failures=("docker",)),
@@ -319,3 +321,12 @@ def test_preconditions_are_satisfied_when_none_fails() -> None:
         True,
         False,
     )
+
+
+def test_the_holds_of_a_snapshot_are_read_only_even_when_given_as_a_dict() -> None:
+    held = Hold(ticket=TEN, reason=HoldReason.TIMED_OUT, held_at=NOW, held_state_entered_at=NOW)
+    snapshot = dataclasses.replace(given().build(), holds={TEN: held})
+
+    assert isinstance(snapshot.holds, MappingProxyType)
+    with pytest.raises(TypeError):
+        snapshot.holds[TicketKey("ALPHA-11")] = held  # type: ignore[index]

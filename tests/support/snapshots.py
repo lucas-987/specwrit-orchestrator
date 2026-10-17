@@ -334,10 +334,13 @@ class SnapshotBuilder:
             milestones=tuple(self._milestone_snapshot(m) for m in self._milestones.values()),
             containers=frozenset(self._containers),
             attempts=tuple(self._attempt_record(a) for a in self._attempts),
-            holds=(
-                *(self._hold(t) for t in self._tickets.values() if t.hold is not None),
-                *(self._milestone_hold(m) for m in self._milestones.values() if m.hold),
-            ),
+            holds={
+                hold.ticket: hold
+                for hold in (
+                    *(self._hold(t) for t in self._tickets.values() if t.hold is not None),
+                    *(self._milestone_hold(m) for m in self._milestones.values() if m.hold),
+                )
+            },
             pause=self._pause,
             kill_switch=self._kill_switch,
             preconditions=Preconditions(failures=tuple(self._failures)),

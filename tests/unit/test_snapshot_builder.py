@@ -48,7 +48,7 @@ def test_an_empty_snapshot_is_for_project_alpha_at_the_fixed_time() -> None:
         milestones=(),
         containers=frozenset(),
         attempts=(),
-        holds=(),
+        holds={},
         pause=None,
         kill_switch=False,
         preconditions=Preconditions(failures=()),
@@ -653,14 +653,14 @@ def test_an_attempt_may_not_count_against_the_retry_budget() -> None:
 def test_a_ticket_is_held_since_the_state_it_is_in() -> None:
     snapshot = given().milestone("M3").ticket("ALPHA-10").held(HoldReason.BUDGET_EXHAUSTED).build()
 
-    assert snapshot.holds == (
-        Hold(
+    assert snapshot.holds == {
+        key("ALPHA-10"): Hold(
             ticket=key("ALPHA-10"),
             reason=HoldReason.BUDGET_EXHAUSTED,
             held_at=NOW - timedelta(minutes=30),
             held_state_entered_at=ENTERED,
-        ),
-    )
+        )
+    }
 
 
 def test_a_hold_keeps_the_entry_time_the_ticket_had_when_it_was_set() -> None:
@@ -673,7 +673,7 @@ def test_a_hold_keeps_the_entry_time_the_ticket_had_when_it_was_set() -> None:
         .build()
     )
 
-    assert snapshot.holds[0].held_state_entered_at == before
+    assert snapshot.holds[key("ALPHA-10")].held_state_entered_at == before
 
 
 def test_the_issue_of_a_milestone_is_held_since_the_publishing_attempt_was_requested() -> None:
@@ -681,14 +681,14 @@ def test_the_issue_of_a_milestone_is_held_since_the_publishing_attempt_was_reque
         given().milestone("M3", issue="ALPHA-903").milestone_held(HoldReason.PUBLISH_FAILED).build()
     )
 
-    assert snapshot.holds == (
-        Hold(
+    assert snapshot.holds == {
+        key("ALPHA-903"): Hold(
             ticket=key("ALPHA-903"),
             reason=HoldReason.PUBLISH_FAILED,
             held_at=NOW - timedelta(minutes=30),
             held_state_entered_at=NOW - timedelta(hours=2),
-        ),
-    )
+        )
+    }
 
 
 def test_a_milestone_held_before_any_milestone_is_refused() -> None:

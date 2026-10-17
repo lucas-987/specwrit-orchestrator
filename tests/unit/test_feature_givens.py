@@ -283,7 +283,7 @@ def test_given_a_ticket_held_because_its_retry_budget_is_exhausted() -> None:
         .build()
     )
 
-    assert [(h.ticket, h.reason, h.held_state_entered_at) for h in snapshot.holds] == [
+    assert [(h.ticket, h.reason, h.held_state_entered_at) for h in snapshot.holds.values()] == [
         (TEN, HoldReason.BUDGET_EXHAUSTED, ENTERED)
     ]
 
