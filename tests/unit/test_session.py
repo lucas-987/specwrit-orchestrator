@@ -1,5 +1,15 @@
 import pytest
 
+from orchestrator.core.attempt_outcome import (
+    AgentStopped,
+    Cancelled,
+    Delivered,
+    Failed,
+    HandedToHuman,
+    Outcome,
+    TimedOut,
+    UsageLimited,
+)
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.output import ParsedOutput, UsageLimitNotice
 from orchestrator.core.session import compute_outcome
@@ -26,12 +36,18 @@ def pull_requests(*states: PullRequestState) -> tuple[PullRequest, ...]:
     )
 
 
-def ticket_outcome(
+def ticket_result(
     exit_code: int | None, message: str | None, situation: Situation = Situation.START_TICKET
-) -> AttemptState:
+) -> Outcome:
     return compute_outcome(
         situation=situation, ticket=OWN, exit_code=exit_code, output=said(message)
     )
+
+
+def ticket_outcome(
+    exit_code: int | None, message: str | None, situation: Situation = Situation.START_TICKET
+) -> AttemptState:
+    return ticket_result(exit_code, message, situation).state
 
 
 @pytest.mark.scenario("M1-S26")
@@ -81,7 +97,7 @@ def test_a_ticket_situation_reads_the_line_for_a_ticket(
 def test_a_ticket_situation_without_a_ticket_delivers_nothing() -> None:
     outcome = compute_outcome(
         situation=Situation.START_TICKET, ticket=None, exit_code=0, output=said(DELIVERED)
-    )
+    ).state
 
     assert outcome == AttemptState.AGENT_STOPPED
 
@@ -103,15 +119,14 @@ def test_an_output_without_a_final_message_is_agent_stopped(
         exit_code=0,
         output=output,
         pull_requests=pull_requests(OPEN),
-    )
+    ).state
 
     assert outcome == AttemptState.AGENT_STOPPED
 
 
 ALL_SITUATIONS = [*TICKET_SITUATIONS, Situation.PUBLISH_MILESTONE]
-LIMITED = ParsedOutput(
-    final_message=DELIVERED, usage_limit=UsageLimitNotice(message="usage limit reached")
-)
+LIMITED_NOTICE = UsageLimitNotice(message="usage limit reached")
+LIMITED = ParsedOutput(final_message=DELIVERED, usage_limit=LIMITED_NOTICE)
 
 
 def delivering(situation: Situation) -> ParsedOutput:
@@ -143,7 +158,7 @@ def test_a_stop_by_the_operator_or_the_timeout_wins_whatever_the_line(
         pull_requests=pull_requests(OPEN),
         cancelled=cancelled,
         timed_out=timed_out,
-    )
+    ).state
 
     assert result == outcome
 
@@ -167,7 +182,7 @@ def test_a_usage_limit_message_comes_after_a_stop_and_before_the_rest(
         start_failed=True,
         cancelled=cancelled,
         timed_out=timed_out,
-    )
+    ).state
 
     assert result == outcome
 
@@ -178,7 +193,7 @@ def test_a_usage_limit_message_wins_over_a_delivery_line_and_any_exit_code(
 ) -> None:
     result = compute_outcome(
         situation=Situation.START_TICKET, ticket=OWN, exit_code=exit_code, output=LIMITED
-    )
+    ).state
 
     assert result == AttemptState.USAGE_LIMITED
 
@@ -194,7 +209,7 @@ def test_a_non_zero_exit_code_fails_the_attempt_whatever_the_line(
         exit_code=exit_code,
         output=delivering(situation),
         pull_requests=pull_requests(OPEN),
-    )
+    ).state
 
     assert result == AttemptState.FAILED
 
@@ -207,7 +222,7 @@ def test_a_preparation_or_start_failure_fails_the_attempt(exit_code: int | None)
         exit_code=exit_code,
         output=said(DELIVERED),
         start_failed=True,
-    )
+    ).state
 
     assert result == AttemptState.FAILED
 
@@ -223,7 +238,7 @@ def publish_outcome(message: str | None, *states: PullRequestState) -> AttemptSt
         exit_code=0,
         output=said(message),
         pull_requests=pull_requests(*states),
-    )
+    ).state
 
 
 @pytest.mark.parametrize(
@@ -279,7 +294,7 @@ def test_publishing_failure_and_a_non_zero_exit_code_are_failed() -> None:
         exit_code=1,
         output=said("DONE: 1 pull requests"),
         pull_requests=pull_requests(OPEN),
-    )
+    ).state
 
     assert result == AttemptState.FAILED
 
@@ -291,6 +306,60 @@ def test_the_pull_requests_do_not_matter_to_a_ticket_session() -> None:
         exit_code=0,
         output=said(DELIVERED),
         pull_requests=pull_requests(PullRequestState.NONE),
-    )
+    ).state
 
     assert result == AttemptState.DELIVERED
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state"),
+    [
+        pytest.param(Delivered(said(DELIVERED)), AttemptState.DELIVERED, id="delivered"),
+        pytest.param(HandedToHuman("BLOCKED: q"), AttemptState.HANDED_TO_HUMAN, id="handed"),
+        pytest.param(UsageLimited(LIMITED_NOTICE), AttemptState.USAGE_LIMITED, id="limited"),
+        pytest.param(AgentStopped(), AttemptState.AGENT_STOPPED, id="stopped"),
+        pytest.param(Failed(), AttemptState.FAILED, id="failed"),
+        pytest.param(TimedOut(), AttemptState.TIMED_OUT, id="timed-out"),
+        pytest.param(Cancelled(), AttemptState.CANCELLED, id="cancelled"),
+    ],
+)
+def test_every_outcome_stands_for_one_attempt_state(outcome: Outcome, state: AttemptState) -> None:
+    assert outcome.state is state
+
+
+def test_a_delivery_carries_the_output_it_was_read_from() -> None:
+    output = said(DELIVERED)
+
+    result = compute_outcome(
+        situation=Situation.START_TICKET, ticket=OWN, exit_code=0, output=output
+    )
+
+    assert result == Delivered(output)
+
+
+def test_a_publication_delivery_carries_the_output_it_was_read_from() -> None:
+    output = said("DONE: 1 pull requests")
+
+    result = compute_outcome(
+        situation=Situation.PUBLISH_MILESTONE,
+        ticket=None,
+        exit_code=0,
+        output=output,
+        pull_requests=pull_requests(OPEN),
+    )
+
+    assert result == Delivered(output)
+
+
+def test_a_hand_over_carries_the_final_message_for_the_human() -> None:
+    assert ticket_result(0, "BLOCKED: Which rounding applies?") == HandedToHuman(
+        "BLOCKED: Which rounding applies?"
+    )
+
+
+def test_a_usage_limit_carries_the_notice_it_was_read_from() -> None:
+    result = compute_outcome(
+        situation=Situation.START_TICKET, ticket=OWN, exit_code=1, output=LIMITED
+    )
+
+    assert result == UsageLimited(LIMITED_NOTICE)

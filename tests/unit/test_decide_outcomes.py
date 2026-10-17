@@ -307,6 +307,12 @@ def test_a_delivered_ticket_is_moved_to_review_reported_and_the_next_one_starts(
             id="the-other-token-count",
         ),
         pytest.param(
+            (0, 0),
+            timedelta(minutes=1),
+            "ALPHA-10 is in review (wall time 0:01:00, 0 tokens)",
+            id="zero-tokens-are-known",
+        ),
+        pytest.param(
             (None, None),
             timedelta(minutes=1),
             "ALPHA-10 is in review (wall time 0:01:00)",

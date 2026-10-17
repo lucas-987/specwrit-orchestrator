@@ -1,5 +1,6 @@
 """The sessions that ended: their outcome is recorded, then the orchestrator reacts to it."""
 
+from orchestrator.core.attempt_outcome import Delivered, Outcome
 from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
 from orchestrator.core.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
 from orchestrator.core.project_config import ProjectConfig
@@ -33,23 +34,23 @@ def _collect_attempt(
     )
     record = RecordOutcome(
         rule="attempt.collect",
-        reason=f"{attempt.id} ended {outcome.value}",
+        reason=f"{attempt.id} ended {outcome.state.value}",
         ticket=attempt.ticket,
         session=attempt.session,
         attempt=attempt.attempt,
-        outcome=outcome,
-        tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome),
+        outcome=outcome.state,
+        tracker_actions=actions_after(attempt.situation, attempt.ticket, outcome.state),
     )
     return [record, *_after_outcome(snapshot, config, attempt, outcome)]
 
 
 def _after_outcome(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: Outcome
 ) -> list[Action]:
     if attempt.situation is not Situation.ADDRESS_REVIEW:
         return react(snapshot, config, attempt, outcome)
-    if outcome in ROUND_RUN_AGAIN_AFTER:
-        return hold_if_spent(snapshot, config, attempt, outcome)
+    if outcome.state in ROUND_RUN_AGAIN_AFTER:
+        return hold_if_spent(snapshot, config, attempt, outcome.state)
     return []
 
 
@@ -65,18 +66,20 @@ def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Act
         timed_out=attempt.stop_cause is StopCause.TIMEOUT,
     )
     if milestone is None:
-        return [_publication_record(attempt, outcome, ())]
-    if outcome is not AttemptState.DELIVERED:
+        return [_publication_record(attempt, outcome.state, ())]
+    if not isinstance(outcome, Delivered):
         return [
-            _publication_record(attempt, outcome, ()),
-            *_hold_publication(snapshot, attempt, milestone, outcome),
+            _publication_record(attempt, outcome.state, ()),
+            *_hold_publication(snapshot, attempt, milestone, outcome.state),
         ]
     links = publication_links(milestone)
     return [
-        _publication_record(attempt, outcome, (PostComment(issue=milestone.issue, text=links),)),
+        _publication_record(
+            attempt, outcome.state, (PostComment(issue=milestone.issue, text=links),)
+        ),
         Notify(
             rule="milestone.published",
-            reason=f"{attempt.id} ended {outcome.value}",
+            reason=f"{attempt.id} ended {outcome.state.value}",
             event="milestone.published",
             severity=Severity.INFO,
             subject=f"{snapshot.project}:{milestone.key}",

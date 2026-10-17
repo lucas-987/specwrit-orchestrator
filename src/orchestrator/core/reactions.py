@@ -2,6 +2,16 @@
 
 from datetime import timedelta
 
+from orchestrator.core.attempt_outcome import (
+    AgentStopped,
+    Cancelled,
+    Delivered,
+    Failed,
+    HandedToHuman,
+    Outcome,
+    TimedOut,
+    UsageLimited,
+)
 from orchestrator.core.attempts import AttemptRecord, AttemptState, StopCause
 from orchestrator.core.decision import (
     Action,
@@ -12,6 +22,7 @@ from orchestrator.core.decision import (
     StopSession,
 )
 from orchestrator.core.history import created_entry, resumptions, ticket_of
+from orchestrator.core.output import ParsedOutput, UsageLimitNotice
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.session import reached_timeout
 from orchestrator.core.snapshot import HoldReason, Snapshot
@@ -42,27 +53,24 @@ def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
 
 
 def react(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: Outcome
 ) -> list[Action]:
     """The notice, pause or hold that follows the outcome of a ticket session."""
-    if outcome is AttemptState.DELIVERED:
-        return [
-            _attempt_notice(
-                snapshot, attempt, outcome, Severity.INFO, _delivery_message(snapshot, attempt)
-            )
-        ]
-    if outcome is AttemptState.HANDED_TO_HUMAN:
-        assert attempt.output is not None  # only a final message hands a ticket to the human
-        message = attempt.output.final_message
-        return [_attempt_notice(snapshot, attempt, outcome, Severity.WARNING, message)]
-    if outcome is AttemptState.USAGE_LIMITED:
-        return _pause_for_usage_limit(snapshot, config, attempt)
-    if outcome is AttemptState.TIMED_OUT:
-        return _react_to_timeout(snapshot, attempt)
-    if outcome is AttemptState.CANCELLED:
-        cause = f"{attempt.id} was cancelled by the operator"
-        return hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
-    return hold_if_spent(snapshot, config, attempt, outcome)
+    match outcome:
+        case Delivered(output=output):
+            message = _delivery_message(snapshot, attempt, output)
+            return [_attempt_notice(snapshot, attempt, outcome.state, Severity.INFO, message)]
+        case HandedToHuman(message=message):
+            return [_attempt_notice(snapshot, attempt, outcome.state, Severity.WARNING, message)]
+        case UsageLimited(notice=notice):
+            return _pause_for_usage_limit(snapshot, config, attempt, notice)
+        case TimedOut():
+            return _react_to_timeout(snapshot, attempt)
+        case Cancelled():
+            cause = f"{attempt.id} was cancelled by the operator"
+            return hold_of_attempt(snapshot, attempt, HoldReason.CANCELLED, cause, cause)
+        case AgentStopped() | Failed():
+            return hold_if_spent(snapshot, config, attempt, outcome.state)
 
 
 def hold_if_spent(
@@ -113,12 +121,11 @@ def hold_of_attempt(
 
 
 def _pause_for_usage_limit(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord
+    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, notice: UsageLimitNotice
 ) -> list[Action]:
     if snapshot.pause is not None:
         return []
-    assert attempt.output is not None and attempt.output.usage_limit is not None
-    until = attempt.output.usage_limit.reset_at or snapshot.now + config.default_pause
+    until = notice.reset_at or snapshot.now + config.default_pause
     reason = f"{attempt.id} ended {AttemptState.USAGE_LIMITED.value}"
     return [
         PauseProject(
@@ -155,7 +162,7 @@ def _attempt_notice(
     attempt: AttemptRecord,
     outcome: AttemptState,
     severity: Severity,
-    message: str | None,
+    message: str,
 ) -> Notify:
     return Notify(
         rule=f"ticket.{outcome.value}",
@@ -168,12 +175,11 @@ def _attempt_notice(
     )
 
 
-def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord) -> str:
-    assert attempt.output is not None  # only a final message delivers a ticket
+def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord, output: ParsedOutput) -> str:
     details: list[str] = []
     if attempt.started_at is not None:
         details.append(f"wall time {hms(snapshot.now - attempt.started_at)}")
-    usage = attempt.output.usage
+    usage = output.usage
     counts = [n for n in (usage.input_tokens, usage.output_tokens) if n is not None]
     if counts:
         details.append(f"{sum(counts)} tokens")

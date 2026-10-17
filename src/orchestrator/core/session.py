@@ -4,6 +4,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from orchestrator.core.attempt_outcome import (
+    AgentStopped,
+    Cancelled,
+    Delivered,
+    Failed,
+    HandedToHuman,
+    Outcome,
+    TimedOut,
+    UsageLimited,
+)
 from orchestrator.core.attempts import AttemptState, Situation
 from orchestrator.core.decision import StartSession
 from orchestrator.core.outcome_line import (
@@ -36,7 +46,7 @@ def compute_outcome(
     cancelled: bool = False,
     timed_out: bool = False,
     start_failed: bool = False,
-) -> AttemptState:
+) -> Outcome:
     """The outcome of a finished attempt; the first matching rule wins.
 
     `ticket` is the session's own ticket, None for a publishing session. `pull_requests`
@@ -44,25 +54,26 @@ def compute_outcome(
     or start failure; no exit code means the same.
     """
     if cancelled:
-        return AttemptState.CANCELLED
+        return Cancelled()
     if timed_out:
-        return AttemptState.TIMED_OUT
+        return TimedOut()
     if output is not None and output.usage_limit is not None:
-        return AttemptState.USAGE_LIMITED
+        return UsageLimited(output.usage_limit)
     if start_failed or exit_code != 0:
-        return AttemptState.FAILED
+        return Failed()
     if output is None or output.final_message is None:
-        return AttemptState.AGENT_STOPPED
+        return AgentStopped()
 
-    line = parse_outcome_line(output.final_message)
+    message = output.final_message
+    line = parse_outcome_line(message)
     if situation is Situation.PUBLISH_MILESTONE:
         if isinstance(line, DoneWithPullRequests) and _all_open(pull_requests):
-            return AttemptState.DELIVERED
+            return Delivered(output)
     elif isinstance(line, DoneForTicket) and line.key == ticket:
-        return AttemptState.DELIVERED
+        return Delivered(output)
     elif isinstance(line, Blocked):
-        return AttemptState.HANDED_TO_HUMAN
-    return AttemptState.AGENT_STOPPED
+        return HandedToHuman(message)
+    return AgentStopped()
 
 
 def reached_timeout(started_at: datetime, timeout: timedelta, now: datetime) -> bool:
