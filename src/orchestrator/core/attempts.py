@@ -57,6 +57,17 @@ def publish_session(project: ProjectId, milestone: Milestone) -> SessionId:
     return SessionId(f"{project}-{milestone.lower}-publish")
 
 
+class InconsistentAttempt(ValueError):
+    """The ticket of an attempt does not fit its situation: only a publishing session has none."""
+
+    def __init__(self, attempt: str, situation: Situation, ticket: TicketKey | None) -> None:
+        requirement = "has no ticket" if ticket is not None else "needs a ticket"
+        super().__init__(f"{attempt}: a {situation.value} session {requirement}")
+        self.attempt = attempt
+        self.situation = situation
+        self.ticket = ticket
+
+
 @dataclass(frozen=True, kw_only=True)
 class AttemptRecord:
     """One row of the `attempt` table.
@@ -83,6 +94,11 @@ class AttemptRecord:
     exit_code: int | None = None
     output: ParsedOutput | None = None
     stop_cause: StopCause | None = None
+
+    def __post_init__(self) -> None:
+        publishing = self.situation is Situation.PUBLISH_MILESTONE
+        if publishing != (self.ticket is None):
+            raise InconsistentAttempt(self.id, self.situation, self.ticket)
 
     @property
     def id(self) -> str:
