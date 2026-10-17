@@ -98,7 +98,7 @@ def dependency_order(milestone: MilestoneSnapshot) -> DependencyOrder:
 
 
 def _sort_key(ticket: Ticket) -> tuple[str, int, str]:
-    return (ticket.rank, int(ticket.key.text.rsplit("-", 1)[1]), ticket.key.text)
+    return (ticket.rank, ticket.key.number, ticket.key.text)
 
 
 def _reachable(blockers: Mapping[TicketKey, set[TicketKey]], start: TicketKey) -> set[TicketKey]:

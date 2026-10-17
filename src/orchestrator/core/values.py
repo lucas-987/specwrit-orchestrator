@@ -13,10 +13,11 @@ class InvalidValue(ValueError):
     """A raw input does not have the well-formed shape of the value type it was given to."""
 
 
-def _check(text: object, pattern: re.Pattern[str], what: str) -> str:
-    if not isinstance(text, str) or pattern.fullmatch(text) is None:
+def _check(text: object, pattern: re.Pattern[str], what: str) -> re.Match[str]:
+    match = pattern.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
         raise InvalidValue(f"{text!r} is not {what}")
-    return text
+    return match
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -26,10 +27,15 @@ _PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 @dataclass(frozen=True)
 class TicketKey:
     text: str
-    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
+    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9]+-([0-9]+)")
 
     def __post_init__(self) -> None:
         _check(self.text, self._PATTERN, "a ticket key")
+
+    @property
+    def number(self) -> int:
+        """The number after the dash: 12 for ALPHA-12."""
+        return int(_check(self.text, self._PATTERN, "a ticket key")[1])
 
     def __str__(self) -> str:
         return self.text
@@ -38,10 +44,15 @@ class TicketKey:
 @dataclass(frozen=True)
 class Milestone:
     text: str
-    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"M[0-9]+")
+    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"M([0-9]+)")
 
     def __post_init__(self) -> None:
         _check(self.text, self._PATTERN, "a milestone")
+
+    @property
+    def number(self) -> int:
+        """The number after the M: 3 for M3."""
+        return int(_check(self.text, self._PATTERN, "a milestone")[1])
 
     @property
     def lower(self) -> str:

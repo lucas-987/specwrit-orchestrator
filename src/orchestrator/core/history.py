@@ -8,7 +8,7 @@ from orchestrator.core.values import SessionId, TicketKey
 
 
 def in_order(snapshot: Snapshot) -> list[MilestoneSnapshot]:
-    return sorted(snapshot.milestones, key=lambda m: int(m.key.text[1:]))
+    return sorted(snapshot.milestones, key=lambda m: m.key.number)
 
 
 def ticket_session(ticket: TicketKey) -> SessionId:

@@ -38,6 +38,18 @@ def test_ticket_key_refuses_other_shapes(text: str) -> None:
         TicketKey(text)
 
 
+@pytest.mark.parametrize(
+    ("text", "number"), [("ALPHA-12", 12), ("A1-1", 1), ("AB-0", 0), ("X9Y-100", 100)]
+)
+def test_ticket_key_has_the_number_after_its_dash(text: str, number: int) -> None:
+    assert TicketKey(text).number == number
+
+
+@pytest.mark.parametrize(("text", "number"), [("M3", 3), ("M0", 0), ("M12", 12)])
+def test_milestone_has_its_number(text: str, number: int) -> None:
+    assert Milestone(text).number == number
+
+
 def test_milestone_has_a_lowercase_form() -> None:
     milestone = Milestone("M3")
 
