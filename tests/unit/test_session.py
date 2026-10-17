@@ -6,6 +6,7 @@ from orchestrator.core.attempt_outcome import (
     Delivered,
     Failed,
     HandedToHuman,
+    LinkedPullRequest,
     Outcome,
     TimedOut,
     UsageLimited,
@@ -30,9 +31,18 @@ def said(message: str | None) -> ParsedOutput:
     return ParsedOutput(final_message=message)
 
 
+def url_of(index: int) -> str:
+    return f"https://code.example/repo-{index}/pull/1"
+
+
 def pull_requests(*states: PullRequestState) -> tuple[PullRequest, ...]:
     return tuple(
-        PullRequest(repository=f"repo-{index}", state=state) for index, state in enumerate(states)
+        PullRequest(
+            repository=f"repo-{index}",
+            state=state,
+            url=None if state is PullRequestState.NONE else url_of(index),
+        )
+        for index, state in enumerate(states)
     )
 
 
@@ -348,7 +358,48 @@ def test_a_publication_delivery_carries_the_output_it_was_read_from() -> None:
         pull_requests=pull_requests(OPEN),
     )
 
-    assert result == Delivered(output)
+    assert result == Delivered(output, (LinkedPullRequest("repo-0", url_of(0)),))
+
+
+def test_a_publication_delivery_carries_every_pull_request_with_its_link() -> None:
+    output = said("DONE: 2 pull requests")
+
+    result = compute_outcome(
+        situation=Situation.PUBLISH_MILESTONE,
+        ticket=None,
+        exit_code=0,
+        output=output,
+        pull_requests=pull_requests(OPEN, OPEN),
+    )
+
+    assert result == Delivered(
+        output, (LinkedPullRequest("repo-0", url_of(0)), LinkedPullRequest("repo-1", url_of(1)))
+    )
+
+
+def test_a_ticket_delivery_carries_no_pull_request() -> None:
+    result = compute_outcome(
+        situation=Situation.START_TICKET,
+        ticket=OWN,
+        exit_code=0,
+        output=said(DELIVERED),
+        pull_requests=pull_requests(OPEN),
+    )
+
+    assert isinstance(result, Delivered)
+    assert result.pull_requests == ()
+
+
+def test_publishing_is_agent_stopped_when_an_open_pull_request_has_no_link() -> None:
+    result = compute_outcome(
+        situation=Situation.PUBLISH_MILESTONE,
+        ticket=None,
+        exit_code=0,
+        output=said("DONE: 1 pull requests"),
+        pull_requests=(PullRequest(repository="repo-0", state=OPEN),),
+    )
+
+    assert result == AgentStopped()
 
 
 def test_a_hand_over_carries_the_final_message_for_the_human() -> None:

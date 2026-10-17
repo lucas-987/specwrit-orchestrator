@@ -12,10 +12,22 @@ from orchestrator.core.output import ParsedOutput, UsageLimitNotice
 
 
 @dataclass(frozen=True)
+class LinkedPullRequest:
+    """An open pull request of a milestone, with its link."""
+
+    repository: str
+    url: str
+
+
+@dataclass(frozen=True)
 class Delivered:
-    """The agent reported the work of the session as done."""
+    """The agent reported the work of the session as done.
+
+    `pull_requests` are those of a delivered milestone, one per required repository; a
+    ticket delivers none."""
 
     output: ParsedOutput
+    pull_requests: tuple[LinkedPullRequest, ...] = ()
     state: ClassVar[AttemptState] = AttemptState.DELIVERED
 
 

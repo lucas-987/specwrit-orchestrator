@@ -10,6 +10,7 @@ from orchestrator.core.attempt_outcome import (
     Delivered,
     Failed,
     HandedToHuman,
+    LinkedPullRequest,
     Outcome,
     TimedOut,
     UsageLimited,
@@ -24,13 +25,12 @@ from orchestrator.core.outcome_line import (
 )
 from orchestrator.core.output import ParsedOutput
 from orchestrator.core.snapshot import (
-    MilestoneSnapshot,
     Preconditions,
     PullRequest,
     PullRequestState,
 )
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import TicketKey
+from orchestrator.core.values import Milestone, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
 ADDRESSED = "Changes addressed — see the pull request replies"
@@ -67,8 +67,9 @@ def compute_outcome(
     message = output.final_message
     line = parse_outcome_line(message)
     if situation is Situation.PUBLISH_MILESTONE:
-        if isinstance(line, DoneWithPullRequests) and _all_open(pull_requests):
-            return Delivered(output)
+        linked = _linked_if_all_open(pull_requests)
+        if isinstance(line, DoneWithPullRequests) and linked:
+            return Delivered(output, linked)
     elif isinstance(line, DoneForTicket) and line.key == ticket:
         return Delivered(output)
     elif isinstance(line, Blocked):
@@ -80,10 +81,14 @@ def reached_timeout(started_at: datetime, timeout: timedelta, now: datetime) -> 
     return started_at + timeout <= now
 
 
-def _all_open(pull_requests: Sequence[PullRequest]) -> bool:
-    return bool(pull_requests) and all(
-        pull_request.state is PullRequestState.OPEN for pull_request in pull_requests
+def _linked_if_all_open(pull_requests: Sequence[PullRequest]) -> tuple[LinkedPullRequest, ...]:
+    """The pull requests with their links, or none unless every one is open and has a link."""
+    linked = tuple(
+        LinkedPullRequest(pull_request.repository, pull_request.url)
+        for pull_request in pull_requests
+        if pull_request.state is PullRequestState.OPEN and pull_request.url is not None
     )
+    return linked if len(linked) == len(pull_requests) else ()
 
 
 def actions_after(
@@ -100,11 +105,10 @@ def actions_after(
     return (submit,)
 
 
-def publication_links(milestone: MilestoneSnapshot) -> str:
+def publication_links(milestone: Milestone, pull_requests: Sequence[LinkedPullRequest]) -> str:
     """The fixed text and the links of the milestone's pull requests, by repository name."""
-    lines = [f"Pull requests of {milestone.key}:"]
-    for pull_request in sorted(milestone.pull_requests, key=lambda p: p.repository):
-        assert pull_request.url is not None  # a published milestone has every pull request open
+    lines = [f"Pull requests of {milestone}:"]
+    for pull_request in sorted(pull_requests, key=lambda p: p.repository):
         lines.append(f"- {pull_request.repository}: {pull_request.url}")
     return "\n".join(lines)
 

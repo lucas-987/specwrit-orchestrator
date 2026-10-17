@@ -72,7 +72,7 @@ def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Act
             _publication_record(attempt, outcome.state, ()),
             *_hold_publication(snapshot, attempt, milestone, outcome.state),
         ]
-    links = publication_links(milestone)
+    links = publication_links(milestone.key, outcome.pull_requests)
     return [
         _publication_record(
             attempt, outcome.state, (PostComment(issue=milestone.issue, text=links),)
