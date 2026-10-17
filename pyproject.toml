@@ -21,6 +21,7 @@ dev = [
     "pytest",
     "pytest-cov",
     "pytest-asyncio",
+    "pytest-timeout",
     "hypothesis",
     "ruff",
     "mypy",
@@ -51,6 +52,8 @@ exclude = ["^mutants/"]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
 asyncio_mode = "auto"
+# A test that never ends fails instead of blocking the whole run.
+timeout = 30
 pythonpath = ["tests"]
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
