@@ -27,7 +27,16 @@ from orchestrator.core.values import (
     TicketKey,
 )
 from orchestrator.core.workflow import TransitionKey, WorkflowState
-from support.snapshots import ENTERED, NOW, BuilderError, UnknownTicket, given
+from support.snapshots import (
+    ENTERED,
+    NOW,
+    NoAttemptGiven,
+    NoMilestoneGiven,
+    NotAnOutcome,
+    NotARequiredRepository,
+    UnknownTicket,
+    given,
+)
 
 M3 = Milestone("M3")
 
@@ -232,15 +241,19 @@ def test_a_ticket_that_blocks_another_is_one_of_its_dependencies() -> None:
 def test_a_dependency_on_a_ticket_the_builder_does_not_know_is_refused() -> None:
     builder = given().milestone("M3").ticket("ALPHA-10")
 
-    with pytest.raises(UnknownTicket, match="ALPHA-99"):
+    with pytest.raises(UnknownTicket) as refused:
         builder.depends_on("ALPHA-99")
+
+    assert refused.value.key == "ALPHA-99"
 
 
 def test_a_ticket_that_blocks_a_ticket_the_builder_does_not_know_is_refused() -> None:
     builder = given().milestone("M3").ticket("ALPHA-10")
 
-    with pytest.raises(UnknownTicket, match="ALPHA-99"):
+    with pytest.raises(UnknownTicket) as refused:
         builder.blocks("ALPHA-99")
+
+    assert refused.value.key == "ALPHA-99"
 
 
 @pytest.mark.parametrize("text", ["alpha-10", "ALPHA", "10", "ALPHA-10 "])
@@ -264,7 +277,7 @@ def test_a_milestone_that_is_not_a_milestone_is_refused() -> None:
 
 
 def test_a_ticket_given_before_any_milestone_is_refused() -> None:
-    with pytest.raises(BuilderError, match="no milestone"):
+    with pytest.raises(NoMilestoneGiven):
         given().ticket("ALPHA-10")
 
 
@@ -330,8 +343,10 @@ def test_a_pull_request_in_one_repository_leaves_the_others_without() -> None:
 def test_a_pull_request_in_a_repository_the_project_does_not_require_is_refused() -> None:
     builder = given().milestone("M3")
 
-    with pytest.raises(BuilderError, match="beta"):
+    with pytest.raises(NotARequiredRepository) as refused:
         builder.pull_request("beta", PullRequestState.OPEN)
+
+    assert refused.value.repository == "beta"
 
 
 def test_the_pull_requests_of_one_milestone_do_not_touch_another() -> None:
@@ -441,17 +456,19 @@ def test_an_attempt_of_a_ticket_belongs_to_the_milestone_of_the_ticket() -> None
 
 
 def test_an_attempt_of_a_ticket_the_builder_does_not_know_is_refused() -> None:
-    with pytest.raises(UnknownTicket, match="ALPHA-10"):
+    with pytest.raises(UnknownTicket) as refused:
         given().milestone("M3").attempt_of("ALPHA-10")
+
+    assert refused.value.key == "ALPHA-10"
 
 
 def test_a_publishing_attempt_given_before_any_milestone_is_refused() -> None:
-    with pytest.raises(BuilderError, match="no milestone"):
+    with pytest.raises(NoMilestoneGiven):
         given().publish_attempt()
 
 
 def test_an_attempt_given_before_any_attempt_cannot_be_changed() -> None:
-    with pytest.raises(BuilderError, match="no attempt"):
+    with pytest.raises(NoAttemptGiven):
         given().milestone("M3").running()
 
 
@@ -604,8 +621,10 @@ def test_an_attempt_reports_the_tokens_it_used() -> None:
 def test_an_attempt_cannot_end_in_a_state_that_is_not_an_outcome() -> None:
     builder = given().milestone("M3").ticket("ALPHA-10").attempt_of("ALPHA-10")
 
-    with pytest.raises(BuilderError, match="running"):
+    with pytest.raises(NotAnOutcome) as refused:
         builder.ended(AttemptState.RUNNING)
+
+    assert refused.value.state is AttemptState.RUNNING
 
 
 def test_an_attempt_has_the_entry_times_of_the_states_it_was_requested_and_moved_in() -> None:
@@ -692,7 +711,7 @@ def test_the_issue_of_a_milestone_is_held_since_the_publishing_attempt_was_reque
 
 
 def test_a_milestone_held_before_any_milestone_is_refused() -> None:
-    with pytest.raises(BuilderError):
+    with pytest.raises(NoMilestoneGiven):
         given().milestone_held(HoldReason.PUBLISH_FAILED)
 
 

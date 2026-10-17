@@ -5,6 +5,7 @@ import pytest
 
 from orchestrator.config import from_mapping
 from orchestrator.config.core_view import project_config
+from orchestrator.config.effective import UnknownProject
 from orchestrator.core.attempts import Situation
 from orchestrator.core.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.values import ProjectId
@@ -192,5 +193,7 @@ def test_the_profile_of_a_situation_is_the_one_it_names(minimal_config: dict[str
 
 
 def test_the_view_of_an_unknown_project_is_refused(minimal_config: dict[str, Any]) -> None:
-    with pytest.raises(KeyError, match="gamma"):
+    with pytest.raises(UnknownProject) as refused:
         view_of(minimal_config, "gamma")
+
+    assert refused.value.project == "gamma"

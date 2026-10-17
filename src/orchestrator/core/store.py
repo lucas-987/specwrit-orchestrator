@@ -14,9 +14,18 @@ from orchestrator.core.values import Attempt, ProjectId, SessionId, TicketKey
 class NoSuchAttempt(LookupError):
     """The store holds no attempt with this session and number."""
 
+    def __init__(self, session: SessionId, attempt: Attempt) -> None:
+        super().__init__(f"no attempt {attempt} of the session {session}")
+        self.session = session
+        self.attempt = attempt
+
 
 class NoSuchNotification(LookupError):
     """The outbox holds no notification with this id."""
+
+    def __init__(self, notification: int) -> None:
+        super().__init__(f"no notification {notification} in the outbox")
+        self.notification = notification
 
 
 @dataclass(frozen=True, kw_only=True)

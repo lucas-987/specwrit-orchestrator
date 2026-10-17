@@ -37,9 +37,19 @@ class ContainerSpec:
 class ContainerExists(Exception):
     """A container of this session and role already exists."""
 
+    def __init__(self, session: SessionId, role: ContainerRole) -> None:
+        super().__init__(f"a {role} container of the session {session} already exists")
+        self.session = session
+        self.role = role
+
 
 class NoSuchContainer(Exception):
     """No container of this session and role exists."""
+
+    def __init__(self, session: SessionId, role: ContainerRole) -> None:
+        super().__init__(f"no {role} container of the session {session}")
+        self.session = session
+        self.role = role
 
 
 class ContainerEngine(Protocol):

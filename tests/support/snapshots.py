@@ -63,8 +63,49 @@ class BuilderError(LookupError):
     """A builder call that needs something not given yet, or that the project cannot hold."""
 
 
+class NoMilestoneGiven(BuilderError):
+    """A call needs a milestone and none was given yet."""
+
+    def __init__(self) -> None:
+        super().__init__("no milestone was given yet")
+
+
+class NoTicketGiven(BuilderError):
+    """A call needs a ticket and none was given yet."""
+
+    def __init__(self) -> None:
+        super().__init__("no ticket was given yet")
+
+
+class NoAttemptGiven(BuilderError):
+    """A call needs an attempt and none was given yet."""
+
+    def __init__(self) -> None:
+        super().__init__("no attempt was given yet")
+
+
 class UnknownTicket(BuilderError):
     """A call names a ticket that was not given yet."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"{key} was not given as a ticket")
+        self.key = key
+
+
+class NotARequiredRepository(BuilderError):
+    """A pull request is given in a repository the project does not require."""
+
+    def __init__(self, repository: str) -> None:
+        super().__init__(f"{repository} is not a repository the project requires")
+        self.repository = repository
+
+
+class NotAnOutcome(BuilderError):
+    """An attempt is ended in a state that is not terminal."""
+
+    def __init__(self, state: AttemptState) -> None:
+        super().__init__(f"{state.value} is not an outcome")
+        self.state = state
 
 
 @dataclass
@@ -214,7 +255,7 @@ class SnapshotBuilder:
 
     def pull_request(self, repository: str, state: PullRequestState) -> Self:
         if repository not in self._repositories:
-            raise BuilderError(f"{repository} is not a repository the project requires")
+            raise NotARequiredRepository(repository)
         self._current_milestone().pull_requests[repository] = state
         return self
 
@@ -258,7 +299,7 @@ class SnapshotBuilder:
 
     def ended(self, outcome: AttemptState, reason: str | None = None) -> Self:
         if not outcome.is_terminal:
-            raise BuilderError(f"{outcome.value} is not an outcome")
+            raise NotAnOutcome(outcome)
         attempt = self._current_attempt()
         attempt.state = outcome
         attempt.outcome_reason = reason
@@ -370,23 +411,23 @@ class SnapshotBuilder:
 
     def _current_milestone(self) -> _Milestone:
         if self._milestone is None:
-            raise BuilderError("no milestone was given yet")
+            raise NoMilestoneGiven()
         return self._milestone
 
     def _current_ticket(self) -> _Ticket:
         if self._ticket is None:
-            raise BuilderError("no ticket was given yet")
+            raise NoTicketGiven()
         return self._ticket
 
     def _current_attempt(self) -> _Attempt:
         if self._attempt is None:
-            raise BuilderError("no attempt was given yet")
+            raise NoAttemptGiven()
         return self._attempt
 
     def _known(self, key: str) -> _Ticket:
         ticket_key = TicketKey(key)
         if ticket_key not in self._tickets:
-            raise UnknownTicket(f"{key} was not given as a ticket")
+            raise UnknownTicket(key)
         return self._tickets[ticket_key]
 
     def _milestone_snapshot(self, milestone: _Milestone) -> MilestoneSnapshot:

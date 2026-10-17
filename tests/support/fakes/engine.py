@@ -40,10 +40,7 @@ class FakeEngine:
     async def start(self, spec: ContainerSpec) -> None:
         identity = (spec.container.session, spec.container.role)
         if identity in self._present:
-            raise ContainerExists(
-                f"a {spec.container.role} container of the session "
-                f"{spec.container.session} already exists"
-            )
+            raise ContainerExists(spec.container.session, spec.container.role)
         self._present[identity] = spec.container
         self.started.append(spec)
 
@@ -62,4 +59,4 @@ class FakeEngine:
 
     def _require(self, session: SessionId, role: ContainerRole) -> None:
         if (session, role) not in self._present:
-            raise NoSuchContainer(f"no {role} container of the session {session}")
+            raise NoSuchContainer(session, role)

@@ -29,7 +29,7 @@ from orchestrator.core.profiles import (
     SITUATIONS,
     Resolution,
     SituationSpec,
-    UnresolvedSituation,
+    UnknownMaintenanceProfile,
     resolve_situation,
 )
 
@@ -81,10 +81,26 @@ class Command:
     timeout: timedelta
 
 
+class IncompleteProjectEntry(ValueError):
+    """A project entry built by hand lacks a field that the global entry cannot fill in."""
+
+    def __init__(self, where: str) -> None:
+        super().__init__(f"{where} is missing: a project entry replaces the global one as a whole")
+        self.where = where
+
+
+class UnknownProject(KeyError):
+    """The configuration has no project with this id."""
+
+    def __init__(self, project: str) -> None:
+        super().__init__(project)
+        self.project = project
+
+
 def effective(config: Config, project_id: str) -> Effective:
     project = config.projects.get(project_id)
     if project is None:
-        raise KeyError(project_id)
+        raise UnknownProject(project_id)
     settings = _global_settings(config)
     for path, value in _overrides(project, project_id).items():
         settings[path] = Setting(value, Origin.PROJECT)
@@ -130,7 +146,7 @@ def _command(
     for step in resolution.prepare:
         found = settings.get(("runner", "maintenance", step))
         if found is None:
-            raise UnresolvedSituation(f"the maintenance profile {step!r} does not exist")
+            raise UnknownMaintenanceProfile(step)
         steps.append(found.value)
     return Command(
         profile_name=resolution.profile,
@@ -244,7 +260,7 @@ def _complete(override: Any, cls: type, project_id: str, path: SettingPath) -> A
     }
     if "image" not in given:
         where = ".".join(("projects", project_id, path[0], *path[1:], "image"))
-        raise ValueError(f"{where} is missing: a project entry replaces the global one as a whole")
+        raise IncompleteProjectEntry(where)
     return cls(**given)
 
 

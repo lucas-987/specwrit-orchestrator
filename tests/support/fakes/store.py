@@ -130,11 +130,11 @@ class FakeStore:
     def _attempt(self, session: SessionId, attempt: Attempt) -> tuple[ProjectId, AttemptRecord]:
         found = self._attempts.get((session, attempt))
         if found is None:
-            raise NoSuchAttempt(f"no attempt {attempt} of the session {session}")
+            raise NoSuchAttempt(session, attempt)
         return found
 
     def _notification(self, notification: int) -> OutboxEntry:
         found = self._outbox.get(notification)
         if found is None:
-            raise NoSuchNotification(f"no notification {notification} in the outbox")
+            raise NoSuchNotification(notification)
         return found

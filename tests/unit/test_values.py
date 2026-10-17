@@ -14,6 +14,13 @@ from orchestrator.core.values import (
 )
 
 
+def assert_refused(kind: type, raw: object) -> None:
+    with pytest.raises(InvalidValue) as refused:
+        kind(raw)
+
+    assert (refused.value.value, refused.value.kind) == (raw, kind)
+
+
 @pytest.mark.parametrize("text", ["ALPHA-12", "A1-1", "AB-0", "X9Y-100"])
 def test_ticket_key_accepts_its_shape(text: str) -> None:
     assert str(TicketKey(text)) == text
@@ -34,8 +41,7 @@ def test_ticket_key_accepts_its_shape(text: str) -> None:
     ],
 )
 def test_ticket_key_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a ticket key"):
-        TicketKey(text)
+    assert_refused(TicketKey, text)
 
 
 @pytest.mark.parametrize(
@@ -59,8 +65,7 @@ def test_milestone_has_a_lowercase_form() -> None:
 
 @pytest.mark.parametrize("text", ["m3", "M", "M3a", "M-3", "M3\n", " M3", ""])
 def test_milestone_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a milestone"):
-        Milestone(text)
+    assert_refused(Milestone, text)
 
 
 @pytest.mark.parametrize("text", ["alpha", "a", "A.b_c-d", "0abc", "x.y"])
@@ -70,8 +75,7 @@ def test_project_id_accepts_configuration_ids(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["", "-a", ".a", "_a", "a b", "a/b", "a;b", "a\n", "é"])
 def test_project_id_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a project id"):
-        ProjectId(text)
+    assert_refused(ProjectId, text)
 
 
 @pytest.mark.parametrize("text", ["alpha-m3-1", "s.1", "A"])
@@ -81,8 +85,7 @@ def test_session_id_accepts_its_shape(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["", "-s", "a b", "a/b", "a;b", "$(x)"])
 def test_session_id_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a session id"):
-        SessionId(text)
+    assert_refused(SessionId, text)
 
 
 @pytest.mark.parametrize("number", [1, 2, 99])
@@ -92,8 +95,7 @@ def test_attempt_accepts_positive_integers(number: int) -> None:
 
 @pytest.mark.parametrize("number", [0, -1, True, "1", 1.5])
 def test_attempt_refuses_other_values(number: object) -> None:
-    with pytest.raises(InvalidValue, match="not an attempt"):
-        Attempt(number)  # type: ignore[arg-type]
+    assert_refused(Attempt, number)
 
 
 @pytest.mark.parametrize("text", ["/", "/srv/workspace", "/a/b.c_d-e", "/srv/ws/"])
@@ -106,8 +108,7 @@ def test_workspace_path_accepts_absolute_paths(text: str) -> None:
     ["", "srv/ws", "./ws", "/srv/ws with space", "/srv/$HOME", "/srv/..", "/../x", "/a;b", "/a\n"],
 )
 def test_workspace_path_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a workspace path"):
-        WorkspacePath(text)
+    assert_refused(WorkspacePath, text)
 
 
 @pytest.mark.parametrize("text", ["db", "postgres-16", "a.b_c"])
@@ -117,8 +118,7 @@ def test_sidecar_name_accepts_its_shape(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["", "-db", "a b", "a/b", "a;b"])
 def test_sidecar_name_refuses_other_shapes(text: str) -> None:
-    with pytest.raises(InvalidValue, match="not a sidecar name"):
-        SidecarName(text)
+    assert_refused(SidecarName, text)
 
 
 def test_values_are_frozen() -> None:
@@ -129,5 +129,4 @@ def test_values_are_frozen() -> None:
 
 
 def test_non_string_input_is_refused_as_invalid_value() -> None:
-    with pytest.raises(InvalidValue, match="not a ticket key"):
-        TicketKey(12)  # type: ignore[arg-type]
+    assert_refused(TicketKey, 12)

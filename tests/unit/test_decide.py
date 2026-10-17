@@ -662,5 +662,7 @@ def test_a_session_with_two_live_attempts_takes_one_slot() -> None:
 def test_a_start_argv_with_a_placeholder_decide_does_not_provide_is_refused() -> None:
     config = with_situation(a_config(), Situation.START_TICKET, argv=("{workspace}",))
 
-    with pytest.raises(MissingValue, match=r"no value for the placeholder \{workspace\}"):
+    with pytest.raises(MissingValue) as refused:
         decide(m3().ticket("ALPHA-10").ready().build(), config)
+
+    assert refused.value.name == "workspace"

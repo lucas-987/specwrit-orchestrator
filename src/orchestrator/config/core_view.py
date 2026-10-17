@@ -8,7 +8,8 @@ from orchestrator.core.values import ProjectId
 
 
 def project_config(config: Config, project_id: str) -> ProjectConfig:
-    """Raises `KeyError` for an unknown project, `UnresolvedSituation` for an unresolved one."""
+    """Raises `UnknownProject` for an unknown project, `UnresolvedSituation` for an unresolved
+    situation."""
     result = effective(config, project_id)
     settings = result.settings
     commands = resolve(result)

@@ -2,7 +2,13 @@ from datetime import timedelta
 
 import pytest
 
-from orchestrator.config.units import parse_duration, parse_size
+from orchestrator.config.units import (
+    DurationTooLarge,
+    MalformedDuration,
+    MalformedSize,
+    parse_duration,
+    parse_size,
+)
 
 
 @pytest.mark.parametrize(
@@ -24,13 +30,19 @@ def test_a_duration_is_a_number_and_a_unit(text: str, expected: timedelta) -> No
     "text", ["", "10", "3 m", " 3m", "3m ", "3m\n", "-1s", "+1s", "1.5h", "3M", "3ms", "m", "٣m"]
 )
 def test_a_malformed_duration_is_refused(text: str) -> None:
-    with pytest.raises(ValueError, match="duration"):
+    with pytest.raises(MalformedDuration) as refused:
         parse_duration(text)
+
+    assert refused.value.text == text
 
 
 def test_a_duration_too_large_to_represent_is_refused() -> None:
-    with pytest.raises(ValueError, match="duration"):
-        parse_duration("9" * 20 + "d")
+    text = "9" * 20 + "d"
+
+    with pytest.raises(DurationTooLarge) as refused:
+        parse_duration(text)
+
+    assert refused.value.text == text
 
 
 @pytest.mark.parametrize(
@@ -52,5 +64,7 @@ def test_a_size_is_a_number_and_a_unit_in_bytes(text: str, expected: int) -> Non
     "text", ["", "10", "10 GB", "-1GB", "1.5GB", "10gb", "10G", "10GiB", "GB", "10GB\n"]
 )
 def test_a_malformed_size_is_refused(text: str) -> None:
-    with pytest.raises(ValueError, match="size"):
+    with pytest.raises(MalformedSize) as refused:
         parse_size(text)
+
+    assert refused.value.text == text
