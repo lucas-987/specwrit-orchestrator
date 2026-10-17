@@ -17,8 +17,11 @@ from orchestrator.core.decision import (
     Severity,
     StartSession,
 )
+from orchestrator.core.eligibility import failing_rules
+from orchestrator.core.milestone import facts_of
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import HoldReason, PullRequestState
+from orchestrator.core.starts import review_round
 from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey
@@ -591,6 +594,14 @@ def test_with_two_interrupted_rounds_only_the_first_in_order_is_run_again() -> N
     )
 
     assert actions_of(second_stopped, max_concurrent=2) == ()
+
+
+def test_an_interrupted_round_left_out_of_the_dependency_order_starts_no_round() -> None:
+    snapshot = worked(ROUND_STOPPED_A_WHILE_AGO).pull_requests_open().build()
+    config = a_config()
+    facts = facts_of(snapshot.milestones[0], failing_rules(snapshot, config), snapshot.attempts)
+
+    assert review_round(snapshot, config, facts, ()) is None
 
 
 @pytest.mark.parametrize(

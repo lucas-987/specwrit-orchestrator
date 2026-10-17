@@ -110,11 +110,12 @@ def review_round(
             snapshot, facts.milestone, _REVIEW_ROUNDS, ROUND_RUN_AGAIN_AFTER, skip_held=False
         )
     }
-    if not interrupted:
-        return _next_round(snapshot, config, facts, order)
     # The first interrupted round in order blocks every other round, held, in its
-    # backoff or with its budget spent; it alone can be run again.
-    head = next(key for key in order if key in interrupted)
+    # backoff or with its budget spent; it alone can be run again. A ticket left out of the
+    # order has no place in it, and blocks nothing.
+    head = next((key for key in order if key in interrupted), None)
+    if head is None:
+        return _next_round(snapshot, config, facts, order)
     ticket, last = interrupted[head]
     if is_held(snapshot, head, ticket.state_entered_at):
         return None
