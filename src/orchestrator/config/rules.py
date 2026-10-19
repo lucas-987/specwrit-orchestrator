@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from orchestrator.config.errors import Kind, Problem
-from orchestrator.core.profiles import PLACEHOLDERS, SITUATIONS, placeholders_in
+from orchestrator.core.session.profiles import PLACEHOLDERS, SITUATIONS, placeholders_in
 
 
 def rule_problems(document: Mapping[str, Any]) -> list[Problem]:

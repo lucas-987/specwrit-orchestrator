@@ -2,7 +2,7 @@ from typing import Any
 
 from orchestrator.config import from_mapping
 from orchestrator.config.tracker_check import read_workflows
-from orchestrator.core.tracker import Transition
+from orchestrator.core.ports.tracker import Transition
 from support.fakes import FakeTracker, workflow
 
 

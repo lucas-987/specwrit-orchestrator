@@ -2,23 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 
-from orchestrator.core.history import is_held
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
-from orchestrator.core.values import TicketKey
-from orchestrator.core.workflow import DELIVERED_STATES, WorkflowState
-
-
-class EligibilityRule(StrEnum):
-    STATE = "eligible.state"
-    SAME_MILESTONE_BLOCKERS = "eligible.same_milestone_blockers"
-    OTHER_BLOCKERS = "eligible.other_blockers"
-    MILESTONE_FREE = "eligible.milestone_free"
-    NOT_HELD = "eligible.not_held"
-    PROJECT_RUNNING = "eligible.project_running"
-    CAPACITY = "eligible.capacity"
+from orchestrator.core.model.decision import EligibilityRule
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import MilestoneSnapshot, Snapshot, Ticket
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import DELIVERED_STATES, WorkflowState
+from orchestrator.core.rules.history import is_held
 
 
 @dataclass(frozen=True, kw_only=True)

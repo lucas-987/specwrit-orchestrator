@@ -1,8 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
-from orchestrator.core.codehost import CodeHost
-from orchestrator.core.ports import Clock, Heartbeat, Notifier
-from orchestrator.core.snapshot import PullRequest, PullRequestState
+from orchestrator.core.model.snapshot import PullRequest, PullRequestState
+from orchestrator.core.ports.codehost import CodeHost
+from orchestrator.core.ports.runtime import Clock, Heartbeat, Notifier
 from support.fakes import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier
 
 BRANCH = "milestone-m1"

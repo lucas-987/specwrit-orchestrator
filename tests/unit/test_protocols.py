@@ -3,11 +3,11 @@ from typing import Any
 
 import pytest
 
-from orchestrator.core.codehost import CodeHost
-from orchestrator.core.engine import ContainerEngine
-from orchestrator.core.ports import Clock, Heartbeat, Notifier
-from orchestrator.core.store import Store
-from orchestrator.core.tracker import Tracker
+from orchestrator.core.ports.codehost import CodeHost
+from orchestrator.core.ports.engine import ContainerEngine
+from orchestrator.core.ports.runtime import Clock, Heartbeat, Notifier
+from orchestrator.core.ports.store import Store
+from orchestrator.core.ports.tracker import Tracker
 
 
 def methods(protocol: type) -> dict[str, Any]:

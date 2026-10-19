@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from orchestrator.core.values import (
+from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
     Milestone,

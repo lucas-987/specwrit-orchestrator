@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from types import MappingProxyType
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.values import ProjectId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.values import ProjectId
 
 
 @dataclass(frozen=True, kw_only=True)

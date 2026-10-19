@@ -6,8 +6,8 @@ import pytest
 from orchestrator.config import Config, Kind, Problem, from_mapping
 from orchestrator.config.effective import effective
 from orchestrator.config.tracker_check import validate_against_workflows
-from orchestrator.core.tracker import Transition, Workflow
-from orchestrator.core.workflow import TransitionKey, WorkflowState, build_mapping
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState, build_mapping
+from orchestrator.core.ports.tracker import Transition, Workflow
 from support.fakes import BOARD, STATUSES, FakeTracker, workflow
 
 type ProblemsOf = Callable[[dict[str, Any]], list[tuple[str, Kind]]]

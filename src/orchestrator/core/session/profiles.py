@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
-from orchestrator.core.values import (
+from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
     Milestone,

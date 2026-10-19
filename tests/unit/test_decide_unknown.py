@@ -1,8 +1,8 @@
 import pytest
 
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import Decision, MilestonePhase, Notify, Severity
-from orchestrator.core.values import Milestone
+from orchestrator.core.model.decision import Decision, MilestonePhase, Notify, Severity
+from orchestrator.core.model.values import Milestone
+from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
 from support.snapshots import SnapshotBuilder, given
 

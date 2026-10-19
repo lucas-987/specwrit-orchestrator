@@ -6,11 +6,20 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 
-from orchestrator.core.attempts import AttemptState, Situation, StopCause
-from orchestrator.core.eligibility import EligibilityRule
-from orchestrator.core.snapshot import HoldReason
-from orchestrator.core.tracker_actions import TrackerAction
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.attempts import AttemptState, Situation, StopCause
+from orchestrator.core.model.snapshot import HoldReason
+from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+
+
+class EligibilityRule(StrEnum):
+    STATE = "eligible.state"
+    SAME_MILESTONE_BLOCKERS = "eligible.same_milestone_blockers"
+    OTHER_BLOCKERS = "eligible.other_blockers"
+    MILESTONE_FREE = "eligible.milestone_free"
+    NOT_HELD = "eligible.not_held"
+    PROJECT_RUNNING = "eligible.project_running"
+    CAPACITY = "eligible.capacity"
 
 
 class MilestonePhase(StrEnum):

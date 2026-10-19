@@ -2,9 +2,9 @@
 
 from datetime import datetime
 
-from orchestrator.core.attempts import AttemptRecord, TicketAttempt
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
-from orchestrator.core.values import SessionId, TicketKey
+from orchestrator.core.model.attempts import AttemptRecord, TicketAttempt
+from orchestrator.core.model.snapshot import MilestoneSnapshot, Snapshot, Ticket
+from orchestrator.core.model.values import SessionId, TicketKey
 
 
 def in_order(snapshot: Snapshot) -> list[MilestoneSnapshot]:

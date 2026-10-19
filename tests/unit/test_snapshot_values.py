@@ -7,17 +7,16 @@ from typing import Any
 
 import pytest
 
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempts import (
     AttemptState,
     PublishingAttempt,
     Situation,
     TicketAttempt,
     publish_session,
 )
-from orchestrator.core.decision import Action, Decision, MilestonePhase, TrackerStep
-from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
-from orchestrator.core.profiles import SITUATIONS
-from orchestrator.core.snapshot import (
+from orchestrator.core.model.decision import Action, Decision, MilestonePhase, TrackerStep
+from orchestrator.core.model.output import ParsedOutput, Usage, UsageLimitNotice
+from orchestrator.core.model.snapshot import (
     Dependency,
     Hold,
     HoldReason,
@@ -30,9 +29,10 @@ from orchestrator.core.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.session.profiles import SITUATIONS
 from support.snapshots import given
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)

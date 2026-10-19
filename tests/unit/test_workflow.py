@@ -1,6 +1,6 @@
 import pytest
 
-from orchestrator.core.workflow import (
+from orchestrator.core.model.workflow import (
     MOVES,
     Fault,
     InvalidMapping,

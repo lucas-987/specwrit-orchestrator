@@ -3,9 +3,8 @@ from datetime import timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptState, Situation
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import (
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.decision import (
     Action,
     HoldTicket,
     Notify,
@@ -14,11 +13,12 @@ from orchestrator.core.decision import (
     Severity,
     StartSession,
 )
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.snapshot import HoldReason
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import HoldReason
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey
+from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config, with_situation
 from support.histories import (
     BEFORE_START,

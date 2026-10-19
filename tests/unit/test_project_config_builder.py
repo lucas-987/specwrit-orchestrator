@@ -1,8 +1,8 @@
 from datetime import timedelta
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.project_config import ProjectConfig, SituationConfig
-from orchestrator.core.values import ProjectId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
+from orchestrator.core.model.values import ProjectId
 from support.configs import a_project_config, with_situation
 
 

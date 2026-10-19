@@ -2,15 +2,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempts import (
     AttemptState,
     PublishingAttempt,
     Situation,
     StopCause,
     TicketAttempt,
 )
-from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
-from orchestrator.core.snapshot import (
+from orchestrator.core.model.output import ParsedOutput, Usage, UsageLimitNotice
+from orchestrator.core.model.snapshot import (
     Dependency,
     Hold,
     HoldReason,
@@ -23,8 +23,8 @@ from orchestrator.core.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import (
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
     Milestone,
@@ -32,7 +32,7 @@ from orchestrator.core.values import (
     SessionId,
     TicketKey,
 )
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.snapshots import (
     ENTERED,
     NOW,

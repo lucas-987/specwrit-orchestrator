@@ -1,14 +1,19 @@
 """The sessions to start: a ticket, its resumption, a review session, the publication."""
 
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempts import (
     AttemptState,
     Situation,
     TicketAttempt,
     TicketSituation,
     publish_session,
 )
-from orchestrator.core.decision import Action, Notify, Severity, StartSession
-from orchestrator.core.history import (
+from orchestrator.core.model.decision import Action, Notify, Severity, StartSession
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import MilestoneSnapshot, Snapshot, Ticket
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.rules.history import (
     attempt_count,
     created_entry,
     is_held,
@@ -16,13 +21,8 @@ from orchestrator.core.history import (
     resumptions,
     ticket_session,
 )
-from orchestrator.core.milestone import MilestoneFacts
-from orchestrator.core.profiles import Value, render
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
-from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.rules.milestone import MilestoneFacts
+from orchestrator.core.session.profiles import Value, render
 
 TICKET_SESSION_INTERRUPTIONS = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)

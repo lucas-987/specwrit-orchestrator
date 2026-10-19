@@ -20,7 +20,7 @@ from orchestrator.config.errors import ConfigError, Problem
 from orchestrator.config.loader import load
 from orchestrator.config.model import Config
 from orchestrator.config.tracker_check import read_workflows, validate_against_workflows
-from orchestrator.core.tracker import Tracker
+from orchestrator.core.ports.tracker import Tracker
 
 logger = logging.getLogger(__name__)
 

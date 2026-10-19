@@ -2,11 +2,17 @@ from datetime import timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptState, Situation
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import Decision, MilestonePhase, Notify, Severity, StartSession
-from orchestrator.core.snapshot import HoldReason, PullRequestState
-from orchestrator.core.values import Attempt, Milestone, SessionId
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.decision import (
+    Decision,
+    MilestonePhase,
+    Notify,
+    Severity,
+    StartSession,
+)
+from orchestrator.core.model.snapshot import HoldReason, PullRequestState
+from orchestrator.core.model.values import Attempt, Milestone, SessionId
+from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config, with_situation
 from support.snapshots import SnapshotBuilder, given
 

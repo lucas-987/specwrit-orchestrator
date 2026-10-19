@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 from orchestrator.config import Config, from_mapping
 from orchestrator.config.effective import Origin, UnknownProject, effective, resolve, view
 from orchestrator.config.model import Maintenance, Profile
-from orchestrator.core.profiles import SituationWithoutProfile
+from orchestrator.core.session.profiles import SituationWithoutProfile
 
 BETA = {"tracker_key": "BETA", "repositories": ["beta"]}
 ADDRESS_ALPHA = {

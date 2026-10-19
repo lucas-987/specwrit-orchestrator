@@ -2,8 +2,9 @@ from datetime import timedelta
 
 import pytest
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.engine import (
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.values import Attempt, ProjectId, SessionId
+from orchestrator.core.ports.engine import (
     Container,
     ContainerEngine,
     ContainerExists,
@@ -11,7 +12,6 @@ from orchestrator.core.engine import (
     ContainerSpec,
     NoSuchContainer,
 )
-from orchestrator.core.values import Attempt, ProjectId, SessionId
 from support.fakes import FakeEngine, Stopped
 
 GRACE = timedelta(seconds=60)

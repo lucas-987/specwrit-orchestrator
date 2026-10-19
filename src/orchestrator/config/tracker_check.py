@@ -6,8 +6,7 @@ from typing import Any
 
 from orchestrator.config.errors import Kind, Problem
 from orchestrator.config.model import Config
-from orchestrator.core.tracker import Tracker, Transition, Workflow
-from orchestrator.core.workflow import (
+from orchestrator.core.model.workflow import (
     MAPPED_STATES,
     MOVES,
     InvalidMapping,
@@ -17,6 +16,7 @@ from orchestrator.core.workflow import (
     build_mapping,
     normalise,
 )
+from orchestrator.core.ports.tracker import Tracker, Transition, Workflow
 
 _TABLES = ("states", "transitions", "model")
 _KNOWN_STATE_KEYS = frozenset(state.value for state in MAPPED_STATES)

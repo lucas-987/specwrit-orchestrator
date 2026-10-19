@@ -9,9 +9,8 @@ from datetime import timedelta
 
 from hypothesis import HealthCheck, given, settings
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import (
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation
+from orchestrator.core.model.decision import (
     Action,
     Decision,
     DropPending,
@@ -25,10 +24,11 @@ from orchestrator.core.decision import (
     StopSession,
     TrackerStep,
 )
-from orchestrator.core.snapshot import PullRequestState, Snapshot, Ticket
-from orchestrator.core.tracker_actions import MoveTicket
-from orchestrator.core.values import Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import MOVES, TransitionKey, WorkflowState
+from orchestrator.core.model.snapshot import PullRequestState, Snapshot, Ticket
+from orchestrator.core.model.tracker_actions import MoveTicket
+from orchestrator.core.model.values import Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import MOVES, TransitionKey, WorkflowState
+from orchestrator.core.rules.decide import decide
 from support.generators import Scenario, scenarios
 
 # Fixed seeds keep the run reproducible; the example count is what the milestone asks for.

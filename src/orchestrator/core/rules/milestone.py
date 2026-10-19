@@ -7,12 +7,16 @@ review and publication of the milestone and are added at the top of `_ROWS`.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from orchestrator.core.attempts import AttemptRecord, PublishingAttempt, Situation, TicketAttempt
-from orchestrator.core.decision import MilestonePhase
-from orchestrator.core.eligibility import EligibilityRule
-from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
-from orchestrator.core.values import SessionId, TicketKey
-from orchestrator.core.workflow import DELIVERED_STATES, WorkflowState
+from orchestrator.core.model.attempts import (
+    AttemptRecord,
+    PublishingAttempt,
+    Situation,
+    TicketAttempt,
+)
+from orchestrator.core.model.decision import EligibilityRule, MilestonePhase
+from orchestrator.core.model.snapshot import MilestoneSnapshot, PullRequestState, Ticket
+from orchestrator.core.model.values import SessionId, TicketKey
+from orchestrator.core.model.workflow import DELIVERED_STATES, WorkflowState
 
 _PROJECT_WIDE_RULES = frozenset((EligibilityRule.PROJECT_RUNNING, EligibilityRule.CAPACITY))
 

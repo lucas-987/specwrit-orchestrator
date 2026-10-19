@@ -4,10 +4,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from orchestrator.core.session import Moved, Posted, Refused
-from orchestrator.core.tracker import TrackedMilestone, Transition, Workflow
-from orchestrator.core.values import TicketKey
-from orchestrator.core.workflow import TransitionKey, normalise
+from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import TransitionKey, normalise
+from orchestrator.core.ports.tracker import TrackedMilestone, Transition, Workflow
 
 TRANSITION_NAMES = {
     TransitionKey.START: "Start",

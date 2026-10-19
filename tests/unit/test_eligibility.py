@@ -3,10 +3,10 @@ from datetime import timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptState
-from orchestrator.core.eligibility import dependency_order, failing_rules
-from orchestrator.core.snapshot import HoldReason
-from orchestrator.core.values import Milestone, TicketKey
+from orchestrator.core.model.attempts import AttemptState
+from orchestrator.core.model.snapshot import HoldReason
+from orchestrator.core.model.values import Milestone, TicketKey
+from orchestrator.core.rules.eligibility import dependency_order, failing_rules
 from support.configs import a_project_config
 from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 

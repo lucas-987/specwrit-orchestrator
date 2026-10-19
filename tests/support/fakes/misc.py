@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from orchestrator.core.snapshot import PullRequest, PullRequestState
+from orchestrator.core.model.snapshot import PullRequest, PullRequestState
 
 
 @dataclass

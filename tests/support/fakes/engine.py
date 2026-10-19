@@ -3,14 +3,14 @@
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from orchestrator.core.engine import (
+from orchestrator.core.model.values import SessionId
+from orchestrator.core.ports.engine import (
     Container,
     ContainerExists,
     ContainerRole,
     ContainerSpec,
     NoSuchContainer,
 )
-from orchestrator.core.values import SessionId
 
 
 @dataclass(frozen=True)

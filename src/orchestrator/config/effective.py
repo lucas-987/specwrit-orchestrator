@@ -25,7 +25,7 @@ from orchestrator.config.model import (
     Situation,
     Situations,
 )
-from orchestrator.core.profiles import (
+from orchestrator.core.session.profiles import (
     SITUATIONS,
     Resolution,
     SituationSpec,

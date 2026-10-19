@@ -7,8 +7,7 @@ milestone, in the order of its number, gets the action of its phase.
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from orchestrator.core.collection import collect
-from orchestrator.core.decision import (
+from orchestrator.core.model.decision import (
     Action,
     Decision,
     EndPause,
@@ -19,14 +18,18 @@ from orchestrator.core.decision import (
     StartSession,
     TrackerStep,
 )
-from orchestrator.core.eligibility import dependency_order, failing_rules
-from orchestrator.core.history import in_order, live_sessions
-from orchestrator.core.milestone import MilestoneFacts, derive_phase, facts_of
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.reactions import stop_at_timeout
-from orchestrator.core.reapply import reapply
-from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
-from orchestrator.core.starts import (
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import MilestoneSnapshot, Snapshot
+from orchestrator.core.model.tracker_actions import MoveTicket
+from orchestrator.core.model.values import Milestone, TicketKey
+from orchestrator.core.model.workflow import DELIVERED_STATES, TransitionKey, WorkflowState
+from orchestrator.core.rules.collection import collect
+from orchestrator.core.rules.eligibility import dependency_order, failing_rules
+from orchestrator.core.rules.history import in_order, live_sessions
+from orchestrator.core.rules.milestone import MilestoneFacts, derive_phase, facts_of
+from orchestrator.core.rules.reactions import stop_at_timeout
+from orchestrator.core.rules.reapply import reapply
+from orchestrator.core.rules.starts import (
     pick_review_session_to_start,
     publish,
     publishing_held,
@@ -34,10 +37,7 @@ from orchestrator.core.starts import (
     resume,
     start,
 )
-from orchestrator.core.tracker_actions import MoveTicket
-from orchestrator.core.values import Milestone, TicketKey
-from orchestrator.core.watch import hold_orphans, release_holds, report_unknown
-from orchestrator.core.workflow import DELIVERED_STATES, TransitionKey, WorkflowState
+from orchestrator.core.rules.watch import hold_orphans, release_holds, report_unknown
 
 
 @dataclass(frozen=True, kw_only=True)

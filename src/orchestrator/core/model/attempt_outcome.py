@@ -7,8 +7,8 @@ whoever reacts to it needs no check that it is there.
 from dataclasses import dataclass
 from typing import ClassVar
 
-from orchestrator.core.attempts import AttemptState
-from orchestrator.core.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.model.attempts import AttemptState
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
 
 
 @dataclass(frozen=True)

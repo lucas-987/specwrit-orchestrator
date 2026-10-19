@@ -3,10 +3,10 @@ table, or a kind of start, proves nothing about it."""
 
 from hypothesis import HealthCheck, given, settings
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import MilestonePhase, StartSession
-from orchestrator.core.workflow import WorkflowState
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.decision import MilestonePhase, StartSession
+from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.rules.decide import decide
 from support.generators import MAX_TICKETS, Scenario, scenarios
 
 EXAMPLES = 500

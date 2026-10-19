@@ -6,9 +6,9 @@ from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 
-from orchestrator.core.attempts import AttemptRecord
-from orchestrator.core.values import Milestone, ProjectId, SessionId, TicketKey
-from orchestrator.core.workflow import WorkflowState
+from orchestrator.core.model.attempts import AttemptRecord
+from orchestrator.core.model.values import Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.workflow import WorkflowState
 
 
 @dataclass(frozen=True, kw_only=True)

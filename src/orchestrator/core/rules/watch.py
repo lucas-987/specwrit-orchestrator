@@ -2,17 +2,17 @@
 
 from collections.abc import Set
 
-from orchestrator.core.decision import Action, HoldTicket, Notify, ReleaseHold, Severity
-from orchestrator.core.history import (
+from orchestrator.core.model.decision import Action, HoldTicket, Notify, ReleaseHold, Severity
+from orchestrator.core.model.snapshot import HoldReason, Snapshot, Ticket
+from orchestrator.core.model.values import SessionId
+from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.rules.history import (
     created_entry,
     in_order,
     is_held,
     live_sessions,
     ticket_session,
 )
-from orchestrator.core.snapshot import HoldReason, Snapshot, Ticket
-from orchestrator.core.values import SessionId
-from orchestrator.core.workflow import WorkflowState
 
 
 def release_holds(snapshot: Snapshot) -> list[Action]:

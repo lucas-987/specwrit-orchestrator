@@ -6,9 +6,9 @@ import pytest
 from orchestrator.config import from_mapping
 from orchestrator.config.core_view import project_config
 from orchestrator.config.effective import UnknownProject
-from orchestrator.core.attempts import Situation
-from orchestrator.core.project_config import ProjectConfig, SituationConfig
-from orchestrator.core.values import ProjectId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
+from orchestrator.core.model.values import ProjectId
 
 BETA = {"tracker_key": "BETA", "repositories": ["beta", "beta-docs"]}
 

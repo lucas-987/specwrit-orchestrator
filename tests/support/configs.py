@@ -4,9 +4,9 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.project_config import ProjectConfig, SituationConfig
-from orchestrator.core.values import ProjectId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
+from orchestrator.core.model.values import ProjectId
 
 
 def a_project_config(**changes: Any) -> ProjectConfig:

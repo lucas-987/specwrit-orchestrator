@@ -1,6 +1,6 @@
 import pytest
 
-from orchestrator.core.attempt_outcome import (
+from orchestrator.core.model.attempt_outcome import (
     AgentStopped,
     Cancelled,
     Delivered,
@@ -11,11 +11,11 @@ from orchestrator.core.attempt_outcome import (
     TimedOut,
     UsageLimited,
 )
-from orchestrator.core.attempts import AttemptState, Situation
-from orchestrator.core.output import ParsedOutput, UsageLimitNotice
-from orchestrator.core.session import compute_outcome
-from orchestrator.core.snapshot import PullRequest, PullRequestState
-from orchestrator.core.values import TicketKey
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.model.snapshot import PullRequest, PullRequestState
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.session.outcome import compute_outcome
 
 OWN = TicketKey("ALPHA-10")
 TICKET_SITUATIONS = [

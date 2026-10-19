@@ -2,10 +2,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptState, Situation, TicketAttempt
-from orchestrator.core.decision import Decision, Severity
-from orchestrator.core.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.store import (
+from orchestrator.core.model.attempts import AttemptState, Situation, TicketAttempt
+from orchestrator.core.model.decision import Decision, Severity
+from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey
+from orchestrator.core.ports.store import (
     AttemptTransition,
     DecisionEntry,
     NoSuchAttempt,
@@ -14,9 +17,6 @@ from orchestrator.core.store import (
     OutboxEntry,
     Store,
 )
-from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey
 from support.fakes import FakeStore
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)

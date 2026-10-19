@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from orchestrator.core.attempts import AttemptState, Situation
+from orchestrator.core.model.attempts import AttemptState, Situation
 from support.snapshots import ENTERED, SnapshotBuilder, given
 
 BEFORE_START = ENTERED - timedelta(days=1)

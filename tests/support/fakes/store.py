@@ -4,10 +4,12 @@ import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState
-from orchestrator.core.decision import Severity
-from orchestrator.core.snapshot import Hold, Pause
-from orchestrator.core.store import (
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.decision import Severity
+from orchestrator.core.model.snapshot import Hold, Pause
+from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
+from orchestrator.core.ports.store import (
     AttemptTransition,
     DecisionEntry,
     NoSuchAttempt,
@@ -15,8 +17,6 @@ from orchestrator.core.store import (
     NotificationPayload,
     OutboxEntry,
 )
-from orchestrator.core.tracker_actions import TrackerAction
-from orchestrator.core.values import Attempt, ProjectId, SessionId, TicketKey
 
 type _AttemptKey = tuple[SessionId, Attempt]
 

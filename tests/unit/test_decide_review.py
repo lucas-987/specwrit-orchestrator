@@ -1,11 +1,11 @@
 import pytest
 
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import Decision, MilestonePhase, Notify, Severity, TrackerStep
-from orchestrator.core.snapshot import PullRequestState
-from orchestrator.core.tracker_actions import MoveTicket
-from orchestrator.core.values import Milestone, TicketKey
-from orchestrator.core.workflow import TransitionKey
+from orchestrator.core.model.decision import Decision, MilestonePhase, Notify, Severity, TrackerStep
+from orchestrator.core.model.snapshot import PullRequestState
+from orchestrator.core.model.tracker_actions import MoveTicket
+from orchestrator.core.model.values import Milestone, TicketKey
+from orchestrator.core.model.workflow import TransitionKey
+from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
 from support.snapshots import SnapshotBuilder, given
 

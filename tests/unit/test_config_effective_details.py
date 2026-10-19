@@ -22,7 +22,7 @@ from orchestrator.config.model import (
     ProjectRunner,
     Situation,
 )
-from orchestrator.core.profiles import UnknownMaintenanceProfile
+from orchestrator.core.session.profiles import UnknownMaintenanceProfile
 
 
 def with_project_runner(config: Config, runner: ProjectRunner) -> Config:

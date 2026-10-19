@@ -21,12 +21,12 @@ from typing import NamedTuple
 
 from hypothesis import strategies as st
 
-from orchestrator.core.attempts import AttemptState, Situation, StopCause
-from orchestrator.core.project_config import ProjectConfig, SituationConfig
-from orchestrator.core.snapshot import HoldReason, PullRequestState, Snapshot
-from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.attempts import AttemptState, Situation, StopCause
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
+from orchestrator.core.model.snapshot import HoldReason, PullRequestState, Snapshot
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config
 from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 

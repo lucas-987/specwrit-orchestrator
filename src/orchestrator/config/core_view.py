@@ -2,9 +2,9 @@
 
 from orchestrator.config.effective import effective, resolve
 from orchestrator.config.model import Config
-from orchestrator.core.attempts import Situation
-from orchestrator.core.project_config import ProjectConfig, SituationConfig
-from orchestrator.core.values import ProjectId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
+from orchestrator.core.model.values import ProjectId
 
 
 def project_config(config: Config, project_id: str) -> ProjectConfig:

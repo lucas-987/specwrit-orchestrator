@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from orchestrator.core.attempt_outcome import (
+from orchestrator.core.model.attempt_outcome import (
     AgentStopped,
     Cancelled,
     Delivered,
@@ -12,8 +12,8 @@ from orchestrator.core.attempt_outcome import (
     TimedOut,
     UsageLimited,
 )
-from orchestrator.core.attempts import AttemptState, StopCause, TicketAttempt
-from orchestrator.core.decision import (
+from orchestrator.core.model.attempts import AttemptState, StopCause, TicketAttempt
+from orchestrator.core.model.decision import (
     Action,
     HoldTicket,
     Notify,
@@ -21,12 +21,12 @@ from orchestrator.core.decision import (
     Severity,
     StopSession,
 )
-from orchestrator.core.history import created_entry, resumptions, ticket_of
-from orchestrator.core.output import ParsedOutput, UsageLimitNotice
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.session import reached_timeout
-from orchestrator.core.snapshot import HoldReason, Snapshot
-from orchestrator.core.workflow import WorkflowState
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import HoldReason, Snapshot
+from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.rules.history import created_entry, resumptions, ticket_of
+from orchestrator.core.session.outcome import reached_timeout
 
 
 def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:

@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from orchestrator.core.values import InvalidValue, TicketKey
+from orchestrator.core.model.values import InvalidValue, TicketKey
 
 
 @dataclass(frozen=True)

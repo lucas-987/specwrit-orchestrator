@@ -5,18 +5,18 @@ import pytest
 from hypothesis import given as generated
 from hypothesis import strategies as st
 
-from orchestrator.core.attempts import AttemptState, Situation, TicketAttempt
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import (
+from orchestrator.core.model.attempts import AttemptState, Situation, TicketAttempt
+from orchestrator.core.model.decision import (
     Action,
     Decision,
     DropPending,
     ReapplyStep,
     StartSession,
 )
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
 from support.histories import BEFORE_START
 from support.snapshots import ENTERED, SnapshotBuilder, given

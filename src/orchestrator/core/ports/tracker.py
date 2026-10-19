@@ -4,10 +4,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from orchestrator.core.session import Moved, Posted, Refused
-from orchestrator.core.snapshot import Ticket
-from orchestrator.core.values import Milestone, TicketKey
-from orchestrator.core.workflow import TransitionKey
+from orchestrator.core.model.snapshot import Ticket
+from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.values import Milestone, TicketKey
+from orchestrator.core.model.workflow import TransitionKey
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from orchestrator.core.outcome_line import (
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.session.outcome_line import (
     Blocked,
     DoneForTicket,
     DoneWithPullRequests,
@@ -13,7 +14,6 @@ from orchestrator.core.outcome_line import (
     Unparsable,
     parse_outcome_line,
 )
-from orchestrator.core.values import TicketKey
 
 
 @pytest.mark.parametrize(

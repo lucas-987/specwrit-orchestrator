@@ -2,7 +2,7 @@
 
 from typing import Protocol
 
-from orchestrator.core.snapshot import PullRequest
+from orchestrator.core.model.snapshot import PullRequest
 
 
 class CodeHost(Protocol):

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Self, TypedDict
 
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempts import (
     AttemptRecord,
     AttemptState,
     PublishingAttempt,
@@ -19,8 +19,8 @@ from orchestrator.core.attempts import (
     TicketAttempt,
     publish_session,
 )
-from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
-from orchestrator.core.snapshot import (
+from orchestrator.core.model.output import ParsedOutput, Usage, UsageLimitNotice
+from orchestrator.core.model.snapshot import (
     Dependency,
     Hold,
     HoldReason,
@@ -33,15 +33,15 @@ from orchestrator.core.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.tracker_actions import TrackerAction
-from orchestrator.core.values import (
+from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.values import (
     Attempt,
     Milestone,
     ProjectId,
     SessionId,
     TicketKey,
 )
-from orchestrator.core.workflow import WorkflowState
+from orchestrator.core.model.workflow import WorkflowState
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
 ENTERED = NOW - timedelta(days=1)

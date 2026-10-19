@@ -6,8 +6,8 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Protocol
 
-from orchestrator.core.attempts import Situation
-from orchestrator.core.values import Attempt, ProjectId, SessionId
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 
 
 class ContainerRole(StrEnum):

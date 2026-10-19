@@ -1,7 +1,7 @@
 """The sessions that ended: their outcome is recorded, then the orchestrator reacts to it."""
 
-from orchestrator.core.attempt_outcome import Delivered, Outcome
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempt_outcome import Delivered, Outcome
+from orchestrator.core.model.attempts import (
     AttemptRecord,
     AttemptState,
     PublishingAttempt,
@@ -9,13 +9,13 @@ from orchestrator.core.attempts import (
     StopCause,
     TicketAttempt,
 )
-from orchestrator.core.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
-from orchestrator.core.project_config import ProjectConfig
-from orchestrator.core.reactions import hold_if_spent, react
-from orchestrator.core.session import actions_after, compute_outcome, publication_links
-from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot
-from orchestrator.core.starts import REVIEW_SESSION_INTERRUPTIONS
-from orchestrator.core.tracker_actions import PostComment, TrackerAction
+from orchestrator.core.model.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
+from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.snapshot import HoldReason, MilestoneSnapshot, Snapshot
+from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
+from orchestrator.core.rules.reactions import hold_if_spent, react
+from orchestrator.core.rules.starts import REVIEW_SESSION_INTERRUPTIONS
+from orchestrator.core.session.outcome import actions_after, compute_outcome, publication_links
 
 
 def collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:

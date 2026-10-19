@@ -2,8 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
-from orchestrator.core.attempts import AttemptState, Situation
-from orchestrator.core.snapshot import (
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.snapshot import (
     Dependency,
     HoldReason,
     Pause,
@@ -11,9 +11,9 @@ from orchestrator.core.snapshot import (
     PullRequestState,
     Snapshot,
 )
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.values import Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config, with_situation
 from support.snapshots import ENTERED, NOW, given
 

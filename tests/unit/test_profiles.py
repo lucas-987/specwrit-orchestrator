@@ -4,7 +4,17 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from orchestrator.core.profiles import (
+from orchestrator.core.model.values import (
+    Attempt,
+    InvalidValue,
+    Milestone,
+    ProjectId,
+    SessionId,
+    SidecarName,
+    TicketKey,
+    WorkspacePath,
+)
+from orchestrator.core.session.profiles import (
     PLACEHOLDERS,
     SITUATIONS,
     MissingValue,
@@ -19,16 +29,6 @@ from orchestrator.core.profiles import (
     render,
     render_text,
     resolve_situation,
-)
-from orchestrator.core.values import (
-    Attempt,
-    InvalidValue,
-    Milestone,
-    ProjectId,
-    SessionId,
-    SidecarName,
-    TicketKey,
-    WorkspacePath,
 )
 
 TICKET = TicketKey("ALPHA-12")

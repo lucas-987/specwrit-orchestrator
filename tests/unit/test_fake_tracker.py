@@ -2,11 +2,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.session import Moved, Posted, Refused
-from orchestrator.core.snapshot import Dependency, Ticket
-from orchestrator.core.tracker import TrackedMilestone, Tracker
-from orchestrator.core.values import Milestone, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
+from orchestrator.core.model.snapshot import Dependency, Ticket
+from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.values import Milestone, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.ports.tracker import TrackedMilestone, Tracker
 from support.fakes import CommentMade, FakeTracker, MoveMade
 
 ENTERED = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)

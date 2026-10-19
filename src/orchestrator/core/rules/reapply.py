@@ -1,12 +1,12 @@
 """Tracker actions an earlier attempt still owes, made again or dropped."""
 
-from orchestrator.core.attempts import AttemptRecord
-from orchestrator.core.decision import Action, DropPending, ReapplyStep
-from orchestrator.core.history import in_order
-from orchestrator.core.snapshot import Snapshot
-from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAction
-from orchestrator.core.values import TicketKey
-from orchestrator.core.workflow import MOVES, WorkflowState
+from orchestrator.core.model.attempts import AttemptRecord
+from orchestrator.core.model.decision import Action, DropPending, ReapplyStep
+from orchestrator.core.model.snapshot import Snapshot
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import MOVES, WorkflowState
+from orchestrator.core.rules.history import in_order
 
 
 def reapply(snapshot: Snapshot) -> list[Action]:

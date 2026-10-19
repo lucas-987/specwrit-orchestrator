@@ -2,24 +2,27 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptState, Situation
-from orchestrator.core.decide import decide
-from orchestrator.core.decision import StartSession
-from orchestrator.core.session import (
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.decision import StartSession
+from orchestrator.core.model.snapshot import Preconditions
+from orchestrator.core.model.tracker_actions import (
     ActionResult,
-    MaintenanceStep,
     Moved,
+    MoveTicket,
+    PostComment,
     Posted,
-    Preparation,
     Refused,
     ResultLost,
+)
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.rules.decide import decide
+from orchestrator.core.session.preparation import (
+    MaintenanceStep,
+    Preparation,
     maintenance_steps,
     prepare,
 )
-from orchestrator.core.snapshot import Preconditions
-from orchestrator.core.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config, with_situation
 from support.snapshots import given
 

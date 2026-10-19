@@ -2,14 +2,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from orchestrator.core.attempts import (
+from orchestrator.core.model.attempts import (
     AttemptState,
     PublishingAttempt,
     Situation,
     TicketAttempt,
     TicketSituation,
 )
-from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 
 TICKET = TicketKey("ALPHA-10")
 TICKET_SITUATIONS: list[TicketSituation] = [
