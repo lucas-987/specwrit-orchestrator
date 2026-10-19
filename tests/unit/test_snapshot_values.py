@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 
 from orchestrator.core.attempts import (
-    AttemptRecord,
     AttemptState,
+    PublishingAttempt,
     Situation,
+    TicketAttempt,
     publish_session,
 )
 from orchestrator.core.decision import Action, Decision, MilestonePhase, TrackerStep
@@ -86,8 +87,8 @@ def move() -> MoveTicket:
     return MoveTicket(ticket=TEN, transition=TransitionKey.SUBMIT)
 
 
-def attempt() -> AttemptRecord:
-    return AttemptRecord(
+def attempt() -> TicketAttempt:
+    return TicketAttempt(
         session=SessionId("ALPHA-10"),
         attempt=Attempt(1),
         ticket=TEN,
@@ -200,12 +201,10 @@ def test_an_attempt_id_is_the_session_then_a_and_the_number() -> None:
 
 
 def test_the_id_of_the_third_attempt_of_a_publishing_session() -> None:
-    publishing = AttemptRecord(
+    publishing = PublishingAttempt(
         session=publish_session(ProjectId("alpha"), Milestone("M3")),
         attempt=Attempt(3),
-        ticket=None,
         milestone=Milestone("M3"),
-        situation=Situation.PUBLISH_MILESTONE,
         state=AttemptState.RUNNING,
         requested_at=NOW,
     )
@@ -218,7 +217,7 @@ def test_the_publishing_session_of_alpha_and_m3_is_alpha_m3_publish() -> None:
 
 
 def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
-    record = AttemptRecord(
+    record = TicketAttempt(
         session=SessionId("ALPHA-10"),
         attempt=Attempt(1),
         ticket=TEN,

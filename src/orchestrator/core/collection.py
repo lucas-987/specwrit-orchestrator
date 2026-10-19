@@ -1,7 +1,14 @@
 """The sessions that ended: their outcome is recorded, then the orchestrator reacts to it."""
 
 from orchestrator.core.attempt_outcome import Delivered, Outcome
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.attempts import (
+    AttemptRecord,
+    AttemptState,
+    PublishingAttempt,
+    Situation,
+    StopCause,
+    TicketAttempt,
+)
 from orchestrator.core.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.reactions import hold_if_spent, react
@@ -22,8 +29,16 @@ def collect(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
 def _collect_attempt(
     snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord
 ) -> list[Action]:
-    if attempt.ticket is None:
-        return _collect_publication(snapshot, attempt)
+    match attempt:
+        case PublishingAttempt():
+            return _collect_publication(snapshot, attempt)
+        case TicketAttempt():
+            return _collect_ticket_attempt(snapshot, config, attempt)
+
+
+def _collect_ticket_attempt(
+    snapshot: Snapshot, config: ProjectConfig, attempt: TicketAttempt
+) -> list[Action]:
     outcome = compute_outcome(
         situation=attempt.situation,
         ticket=attempt.ticket,
@@ -45,7 +60,7 @@ def _collect_attempt(
 
 
 def _after_outcome(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: Outcome
+    snapshot: Snapshot, config: ProjectConfig, attempt: TicketAttempt, outcome: Outcome
 ) -> list[Action]:
     if attempt.situation is not Situation.ADDRESS_REVIEW:
         return react(snapshot, config, attempt, outcome)
@@ -54,7 +69,7 @@ def _after_outcome(
     return []
 
 
-def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
+def _collect_publication(snapshot: Snapshot, attempt: PublishingAttempt) -> list[Action]:
     milestone = next((m for m in snapshot.milestones if m.key == attempt.milestone), None)
     outcome = compute_outcome(
         situation=attempt.situation,
@@ -90,7 +105,7 @@ def _collect_publication(snapshot: Snapshot, attempt: AttemptRecord) -> list[Act
 
 
 def _publication_record(
-    attempt: AttemptRecord, outcome: AttemptState, tracker_actions: tuple[TrackerAction, ...]
+    attempt: PublishingAttempt, outcome: AttemptState, tracker_actions: tuple[TrackerAction, ...]
 ) -> RecordOutcome:
     return RecordOutcome(
         rule="attempt.collect",
@@ -104,7 +119,10 @@ def _publication_record(
 
 
 def _hold_publication(
-    snapshot: Snapshot, attempt: AttemptRecord, milestone: MilestoneSnapshot, outcome: AttemptState
+    snapshot: Snapshot,
+    attempt: PublishingAttempt,
+    milestone: MilestoneSnapshot,
+    outcome: AttemptState,
 ) -> list[Action]:
     return [
         HoldTicket(

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation
+from orchestrator.core.attempts import AttemptState, Situation, TicketAttempt
 from orchestrator.core.decision import Decision, Severity
 from orchestrator.core.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.store import (
@@ -34,8 +34,8 @@ def record(
     session: SessionId = SESSION,
     state: AttemptState = AttemptState.RUNNING,
     pending: tuple[TrackerAction, ...] = (),
-) -> AttemptRecord:
-    return AttemptRecord(
+) -> TicketAttempt:
+    return TicketAttempt(
         session=session,
         attempt=Attempt(number),
         ticket=ALPHA_10,

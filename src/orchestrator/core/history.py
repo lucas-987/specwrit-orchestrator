@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from orchestrator.core.attempts import AttemptRecord
+from orchestrator.core.attempts import AttemptRecord, TicketAttempt
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.values import SessionId, TicketKey
 
@@ -23,7 +23,7 @@ def live_sessions(snapshot: Snapshot) -> set[SessionId]:
     return {attempt.session for attempt in snapshot.attempts if not attempt.state.is_terminal}
 
 
-def ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
+def ticket_of(snapshot: Snapshot, attempt: TicketAttempt) -> Ticket | None:
     return next(
         (
             ticket
@@ -35,9 +35,13 @@ def ticket_of(snapshot: Snapshot, attempt: AttemptRecord) -> Ticket | None:
     )
 
 
-def latest_attempt(snapshot: Snapshot, ticket: TicketKey) -> AttemptRecord | None:
+def latest_attempt(snapshot: Snapshot, ticket: TicketKey) -> TicketAttempt | None:
     session = ticket_session(ticket)
-    history = [attempt for attempt in snapshot.attempts if attempt.session == session]
+    history = [
+        attempt
+        for attempt in snapshot.attempts
+        if isinstance(attempt, TicketAttempt) and attempt.session == session
+    ]
     return max(history, key=lambda attempt: attempt.attempt.number, default=None)
 
 

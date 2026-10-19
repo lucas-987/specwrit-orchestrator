@@ -3,64 +3,54 @@ from datetime import UTC, datetime
 import pytest
 
 from orchestrator.core.attempts import (
-    AttemptRecord,
     AttemptState,
-    InconsistentAttempt,
+    PublishingAttempt,
     Situation,
+    TicketAttempt,
+    TicketSituation,
 )
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 
 TICKET = TicketKey("ALPHA-10")
-TICKET_SITUATIONS = [
+TICKET_SITUATIONS: list[TicketSituation] = [
     Situation.START_TICKET,
     Situation.RESUME_TICKET,
     Situation.ADDRESS_REVIEW,
 ]
+REQUESTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-def a_record(situation: Situation, ticket: TicketKey | None) -> AttemptRecord:
-    return AttemptRecord(
-        session=SessionId("alpha-m1-publish" if ticket is None else str(ticket)),
+def a_ticket_record(situation: TicketSituation) -> TicketAttempt:
+    return TicketAttempt(
+        session=SessionId(str(TICKET)),
         attempt=Attempt(1),
-        ticket=ticket,
+        ticket=TICKET,
         milestone=Milestone("M1"),
         situation=situation,
         state=AttemptState.REQUESTED,
-        requested_at=datetime(2026, 1, 1, tzinfo=UTC),
+        requested_at=REQUESTED_AT,
+    )
+
+
+def a_publishing_record() -> PublishingAttempt:
+    return PublishingAttempt(
+        session=SessionId("alpha-m1-publish"),
+        attempt=Attempt(1),
+        milestone=Milestone("M1"),
+        state=AttemptState.REQUESTED,
+        requested_at=REQUESTED_AT,
     )
 
 
 @pytest.mark.parametrize("situation", TICKET_SITUATIONS)
-def test_a_ticket_session_has_its_ticket(situation: Situation) -> None:
-    assert a_record(situation, TICKET).ticket == TICKET
+def test_a_ticket_session_has_its_ticket_and_its_situation(situation: TicketSituation) -> None:
+    record = a_ticket_record(situation)
+
+    assert (record.ticket, record.situation) == (TICKET, situation)
 
 
-@pytest.mark.parametrize("situation", TICKET_SITUATIONS)
-def test_a_ticket_session_without_a_ticket_is_refused(situation: Situation) -> None:
-    same_session_and_attempt = a_record(Situation.PUBLISH_MILESTONE, None)
+def test_a_publishing_session_is_in_the_publish_situation_and_has_no_ticket() -> None:
+    record = a_publishing_record()
 
-    with pytest.raises(InconsistentAttempt) as refused:
-        a_record(situation, None)
-
-    assert (refused.value.attempt, refused.value.situation, refused.value.ticket) == (
-        same_session_and_attempt.id,
-        situation,
-        None,
-    )
-
-
-def test_a_publishing_session_has_no_ticket() -> None:
-    assert a_record(Situation.PUBLISH_MILESTONE, None).ticket is None
-
-
-def test_a_publishing_session_with_a_ticket_is_refused() -> None:
-    same_session_and_attempt = a_record(Situation.START_TICKET, TICKET)
-
-    with pytest.raises(InconsistentAttempt) as refused:
-        a_record(Situation.PUBLISH_MILESTONE, TICKET)
-
-    assert (refused.value.attempt, refused.value.situation, refused.value.ticket) == (
-        same_session_and_attempt.id,
-        Situation.PUBLISH_MILESTONE,
-        TICKET,
-    )
+    assert record.situation is Situation.PUBLISH_MILESTONE
+    assert not hasattr(record, "ticket")

@@ -2,7 +2,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from orchestrator.core.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.attempts import (
+    AttemptState,
+    PublishingAttempt,
+    Situation,
+    StopCause,
+    TicketAttempt,
+)
 from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.core.snapshot import (
     Dependency,
@@ -370,7 +376,7 @@ def test_a_running_attempt_of_a_ticket_is_in_its_situation_with_a_container() ->
     ).build()
 
     assert snapshot.attempts == (
-        AttemptRecord(
+        TicketAttempt(
             session=SessionId("ALPHA-10"),
             attempt=Attempt(1),
             ticket=key("ALPHA-10"),
@@ -435,12 +441,10 @@ def test_a_publishing_attempt_is_of_the_current_milestone_and_has_no_ticket() ->
     snapshot = given().milestone("M3").publish_attempt().build()
 
     assert snapshot.attempts == (
-        AttemptRecord(
+        PublishingAttempt(
             session=SessionId("alpha-m3-publish"),
             attempt=Attempt(1),
-            ticket=None,
             milestone=M3,
-            situation=Situation.PUBLISH_MILESTONE,
             state=AttemptState.REQUESTED,
             requested_at=NOW - timedelta(hours=2),
         ),

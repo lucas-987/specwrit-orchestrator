@@ -7,7 +7,7 @@ review and publication of the milestone and are added at the top of `_ROWS`.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from orchestrator.core.attempts import AttemptRecord, Situation
+from orchestrator.core.attempts import AttemptRecord, PublishingAttempt, Situation, TicketAttempt
 from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
 from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
@@ -97,7 +97,7 @@ def _in_review(facts: MilestoneFacts) -> bool:
 
 
 def _publishing(facts: MilestoneFacts) -> bool:
-    return any(attempt.situation is Situation.PUBLISH_MILESTONE for attempt in facts.active)
+    return any(isinstance(attempt, PublishingAttempt) for attempt in facts.active)
 
 
 # An active ticket session keeps the milestone `implementing`: at most one session is active
@@ -117,7 +117,7 @@ def _ready_to_publish(facts: MilestoneFacts) -> bool:
 def _implementing(facts: MilestoneFacts) -> bool:
     return (
         any(ticket.state is WorkflowState.BEING_WORKED for ticket in facts.tickets)
-        or any(attempt.ticket is not None for attempt in facts.active)
+        or any(isinstance(attempt, TicketAttempt) for attempt in facts.active)
         or bool(facts.startable)
     )
 

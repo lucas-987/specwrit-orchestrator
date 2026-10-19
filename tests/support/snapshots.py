@@ -8,13 +8,15 @@ builder already knows selects it again. Defaults are fixed values, never the clo
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Self
+from typing import Self, TypedDict
 
 from orchestrator.core.attempts import (
     AttemptRecord,
     AttemptState,
+    PublishingAttempt,
     Situation,
     StopCause,
+    TicketAttempt,
     publish_session,
 )
 from orchestrator.core.output import ParsedOutput, Usage, UsageLimitNotice
@@ -150,6 +152,26 @@ class _Attempt:
     usage_limit: UsageLimitNotice | None = None
     usage: Usage = field(default_factory=Usage)
     stop_cause: StopCause | None = None
+
+
+class _RecordFields(TypedDict):
+    """What both kinds of attempt record share, filled from the builder's attempt."""
+
+    session: SessionId
+    attempt: Attempt
+    milestone: Milestone
+    state: AttemptState
+    requested_at: datetime
+    outcome_reason: str | None
+    request_state_entered_at: datetime | None
+    moved_state_entered_at: datetime | None
+    pending_tracker_actions: tuple[TrackerAction, ...]
+    counts_against_budget: bool
+    started_at: datetime | None
+    ended_at: datetime | None
+    exit_code: int | None
+    output: ParsedOutput | None
+    stop_cause: StopCause | None
 
 
 def given(project: str = "alpha", repositories: tuple[str, ...] = ("alpha",)) -> "SnapshotBuilder":
@@ -483,12 +505,10 @@ class SnapshotBuilder:
         entered = attempt.request_state_entered_at
         if entered is None and attempt.ticket is not None:
             entered = self._tickets[attempt.ticket].entered_at
-        return AttemptRecord(
+        fields = _RecordFields(
             session=attempt.session,
             attempt=attempt.attempt,
-            ticket=attempt.ticket,
             milestone=attempt.milestone,
-            situation=attempt.situation,
             state=attempt.state,
             requested_at=requested_at,
             outcome_reason=attempt.outcome_reason,
@@ -502,6 +522,12 @@ class SnapshotBuilder:
             output=output,
             stop_cause=attempt.stop_cause,
         )
+        situation = attempt.situation
+        if attempt.ticket is None:
+            return PublishingAttempt(**fields)
+        if situation is Situation.PUBLISH_MILESTONE:
+            raise ValueError(f"{attempt.session} is the session of a ticket, not a publication")
+        return TicketAttempt(**fields, ticket=attempt.ticket, situation=situation)
 
     def _hold(self, ticket: _Ticket) -> Hold:
         assert ticket.hold is not None

@@ -12,7 +12,7 @@ from orchestrator.core.attempt_outcome import (
     TimedOut,
     UsageLimited,
 )
-from orchestrator.core.attempts import AttemptRecord, AttemptState, StopCause
+from orchestrator.core.attempts import AttemptState, StopCause, TicketAttempt
 from orchestrator.core.decision import (
     Action,
     HoldTicket,
@@ -53,7 +53,7 @@ def stop_at_timeout(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
 
 
 def react(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: Outcome
+    snapshot: Snapshot, config: ProjectConfig, attempt: TicketAttempt, outcome: Outcome
 ) -> list[Action]:
     """The notice, pause or hold that follows the outcome of a ticket session."""
     match outcome:
@@ -74,7 +74,7 @@ def react(
 
 
 def hold_if_spent(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, outcome: AttemptState
+    snapshot: Snapshot, config: ProjectConfig, attempt: TicketAttempt, outcome: AttemptState
 ) -> list[Action]:
     ticket = ticket_of(snapshot, attempt)
     if ticket is None:
@@ -92,7 +92,7 @@ def hold_if_spent(
 
 
 def hold_of_attempt(
-    snapshot: Snapshot, attempt: AttemptRecord, hold: HoldReason, reason: str, message: str
+    snapshot: Snapshot, attempt: TicketAttempt, hold: HoldReason, reason: str, message: str
 ) -> list[Action]:
     ticket = ticket_of(snapshot, attempt)
     if ticket is None or ticket.state is not WorkflowState.BEING_WORKED:
@@ -121,7 +121,7 @@ def hold_of_attempt(
 
 
 def _pause_for_usage_limit(
-    snapshot: Snapshot, config: ProjectConfig, attempt: AttemptRecord, notice: UsageLimitNotice
+    snapshot: Snapshot, config: ProjectConfig, attempt: TicketAttempt, notice: UsageLimitNotice
 ) -> list[Action]:
     if snapshot.pause is not None:
         return []
@@ -143,7 +143,7 @@ def _pause_for_usage_limit(
     ]
 
 
-def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action]:
+def _react_to_timeout(snapshot: Snapshot, attempt: TicketAttempt) -> list[Action]:
     cause = f"{attempt.id} was stopped at its timeout"
     alert = Notify(
         rule="session.timed_out",
@@ -159,7 +159,7 @@ def _react_to_timeout(snapshot: Snapshot, attempt: AttemptRecord) -> list[Action
 
 def _attempt_notice(
     snapshot: Snapshot,
-    attempt: AttemptRecord,
+    attempt: TicketAttempt,
     outcome: AttemptState,
     severity: Severity,
     message: str,
@@ -175,7 +175,7 @@ def _attempt_notice(
     )
 
 
-def _delivery_message(snapshot: Snapshot, attempt: AttemptRecord, output: ParsedOutput) -> str:
+def _delivery_message(snapshot: Snapshot, attempt: TicketAttempt, output: ParsedOutput) -> str:
     details: list[str] = []
     if attempt.started_at is not None:
         details.append(f"wall time {hms(snapshot.now - attempt.started_at)}")

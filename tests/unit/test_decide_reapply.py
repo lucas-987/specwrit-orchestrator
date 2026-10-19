@@ -5,7 +5,7 @@ import pytest
 from hypothesis import given as generated
 from hypothesis import strategies as st
 
-from orchestrator.core.attempts import AttemptState, Situation
+from orchestrator.core.attempts import AttemptState, Situation, TicketAttempt
 from orchestrator.core.decide import decide
 from orchestrator.core.decision import (
     Action,
@@ -263,8 +263,10 @@ def test_a_pending_transition_of_a_ticket_in_an_unknown_status_is_kept() -> None
 
 def test_a_pending_transition_of_a_ticket_the_snapshot_lacks_is_kept() -> None:
     snapshot = owing("being_worked", SUBMIT, ADDRESSED).build()
+    original = snapshot.attempts[0]
+    assert isinstance(original, TicketAttempt)
     attempt = replace(
-        snapshot.attempts[0],
+        original,
         ticket=TicketKey("ALPHA-99"),
         pending_tracker_actions=(
             MoveTicket(ticket=TicketKey("ALPHA-99"), transition=TransitionKey.SUBMIT),
