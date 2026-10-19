@@ -1,0 +1,53 @@
+"""The moves and comments the orchestrator owes the tracker around a session, and what the
+tracker answered."""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+
+
+@dataclass(frozen=True, kw_only=True)
+class MoveTicket:
+    ticket: TicketKey
+    transition: TransitionKey
+
+
+@dataclass(frozen=True, kw_only=True)
+class PostComment:
+    """A comment with a fixed text on an issue: a ticket or the milestone issue."""
+
+    issue: TicketKey
+    text: str
+
+
+type TrackerAction = MoveTicket | PostComment
+
+
+@dataclass(frozen=True, kw_only=True)
+class Moved:
+    """The move was made: the entry time of the state it created."""
+
+    entered_at: datetime
+
+
+@dataclass(frozen=True)
+class Posted:
+    """The comment was posted."""
+
+
+@dataclass(frozen=True)
+class Refused:
+    """The tracker refused the call."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResultLost:
+    """The call gave no answer; the ticket was read again: its state and its current entry."""
+
+    state: WorkflowState
+    entered_at: datetime
+
+
+type ActionResult = Moved | Posted | Refused | ResultLost

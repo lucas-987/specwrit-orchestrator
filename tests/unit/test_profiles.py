@@ -4,21 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from orchestrator.core.profiles import (
-    PLACEHOLDERS,
-    SITUATIONS,
-    MissingValue,
-    Resolution,
-    SituationSpec,
-    UnknownPlaceholder,
-    UnresolvedSituation,
-    Value,
-    placeholders_in,
-    render,
-    render_text,
-    resolve_situation,
-)
-from orchestrator.core.values import (
+from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
     Milestone,
@@ -27,6 +13,22 @@ from orchestrator.core.values import (
     SidecarName,
     TicketKey,
     WorkspacePath,
+)
+from orchestrator.core.session.profiles import (
+    PLACEHOLDERS,
+    SITUATIONS,
+    MissingValue,
+    NotASituation,
+    Resolution,
+    SituationSpec,
+    SituationWithoutProfile,
+    UnknownPlaceholder,
+    UnknownProfile,
+    Value,
+    placeholders_in,
+    render,
+    render_text,
+    resolve_situation,
 )
 
 TICKET = TicketKey("ALPHA-12")
@@ -74,8 +76,11 @@ def test_a_value_fills_its_placeholder_and_never_adds_an_argument(
     template = ["/implement-ticket", "{ticket}"]
 
     if expected is None:
-        with pytest.raises(InvalidValue, match="not a ticket key"):
+        with pytest.raises(InvalidValue) as refused:
             render(template, {"ticket": TicketKey(ticket)})
+
+        assert (refused.value.value, refused.value.kind) == (ticket, TicketKey)
+        assert str(refused.value) == f"{ticket!r} is not a valid TicketKey"
     else:
         assert render(template, {"ticket": TicketKey(ticket)}) == expected
 
@@ -104,23 +109,33 @@ def test_render_returns_a_text_without_placeholder_unchanged() -> None:
 
 
 def test_a_placeholder_without_value_is_an_error() -> None:
-    with pytest.raises(MissingValue, match="session"):
+    with pytest.raises(MissingValue) as refused:
         render(["{ticket}", "{session}"], {"ticket": TICKET})
+
+    assert refused.value.name == "session"
+    assert str(refused.value) == "no value for the placeholder {session}"
 
 
 def test_a_placeholder_outside_the_closed_set_is_an_error() -> None:
-    with pytest.raises(UnknownPlaceholder, match="ticket_title"):
+    with pytest.raises(UnknownPlaceholder) as refused:
         render_text("{ticket_title}", ALL_VALUES)
+
+    assert refused.value.name == "ticket_title"
+    assert str(refused.value) == "unknown placeholder {ticket_title}"
 
 
 def test_a_raw_string_is_not_a_value() -> None:
-    with pytest.raises(InvalidValue, match="ticket"):
+    with pytest.raises(InvalidValue) as refused:
         render(["{ticket}"], {"ticket": "ALPHA-12 --resume"})  # type: ignore[dict-item]
+
+    assert (refused.value.value, refused.value.kind) == ("ALPHA-12 --resume", TicketKey)
 
 
 def test_a_value_of_another_type_is_refused() -> None:
-    with pytest.raises(InvalidValue, match="ticket"):
+    with pytest.raises(InvalidValue) as refused:
         render(["{ticket}"], {"ticket": MILESTONE})
+
+    assert (refused.value.value, refused.value.kind) == (MILESTONE, TicketKey)
 
 
 def test_placeholders_in_reports_unknown_tokens_too() -> None:
@@ -199,17 +214,26 @@ def test_extra_arguments_and_maintenance_steps_are_kept_in_order() -> None:
 
 
 def test_a_situation_without_a_spec_does_not_resolve() -> None:
-    with pytest.raises(UnresolvedSituation, match="address_review"):
+    with pytest.raises(SituationWithoutProfile) as refused:
         resolve_situation("address_review", {}, {"implement": None}, DEFAULT_TIMEOUT)
+
+    assert refused.value.situation == "address_review"
+    assert str(refused.value) == "the situation address_review names no profile"
 
 
 def test_a_situation_naming_an_unknown_profile_does_not_resolve() -> None:
-    with pytest.raises(UnresolvedSituation, match="ghost"):
+    with pytest.raises(UnknownProfile) as refused:
         resolve_situation(
             "start_ticket", {"start_ticket": SituationSpec(profile="ghost")}, {}, DEFAULT_TIMEOUT
         )
 
+    assert (refused.value.situation, refused.value.profile) == ("start_ticket", "ghost")
+    assert str(refused.value) == "the situation start_ticket names the unknown profile 'ghost'"
+
 
 def test_an_unknown_situation_does_not_resolve() -> None:
-    with pytest.raises(UnresolvedSituation, match="deploy"):
+    with pytest.raises(NotASituation) as refused:
         resolve_situation("deploy", SPECS, {"implement": None}, DEFAULT_TIMEOUT)
+
+    assert refused.value.situation == "deploy"
+    assert str(refused.value) == "'deploy' is not a situation"

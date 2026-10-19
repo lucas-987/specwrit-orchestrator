@@ -1,0 +1,141 @@
+"""What the orchestrator keeps between reconciles, in the vocabulary of the snapshot."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Protocol
+
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.decision import Decision, Severity
+from orchestrator.core.model.snapshot import Hold, Pause
+from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
+
+
+class NoSuchAttempt(LookupError):
+    """The store holds no attempt with this session and number."""
+
+    def __init__(self, session: SessionId, attempt: Attempt) -> None:
+        super().__init__(f"no attempt {attempt} of the session {session}")
+        self.session = session
+        self.attempt = attempt
+
+
+class NoSuchNotification(LookupError):
+    """The outbox holds no notification with this id."""
+
+    def __init__(self, notification: int) -> None:
+        super().__init__(f"no notification {notification} in the outbox")
+        self.notification = notification
+
+
+@dataclass(frozen=True, kw_only=True)
+class AttemptTransition:
+    """One state change of an attempt; `seq` starts at 1 and `from_state` is None for the first."""
+
+    attempt_id: str
+    seq: int
+    from_state: AttemptState | None
+    to_state: AttemptState
+    at: datetime
+    reason: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecisionEntry:
+    """One row of the decision journal: a reconcile of a project, real or dry run."""
+
+    id: str
+    project: ProjectId
+    at: datetime
+    dry_run: bool
+    snapshot_digest: str
+    decision: Decision
+
+
+@dataclass(frozen=True)
+class NotificationPayload:
+    """What a notification says, as the channels send it."""
+
+    message: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class OutboxEntry:
+    """A notification waiting to be sent, or already sent when `sent_at` is set."""
+
+    id: int
+    event: str
+    subject: str
+    severity: Severity
+    payload: NotificationPayload
+    created_at: datetime
+    sent_at: datetime | None = None
+    attempts: int = 0
+    last_error: str | None = None
+
+
+class Store(Protocol):
+    """Writes are small, local and from one writer.
+
+    `save_attempt` inserts the record of `(session, number)` or replaces it in place: its state,
+    outcome and pending actions are stored together. `remove_pending` drops the first pending
+    action equal to the one given, none when it is not pending; `remove_pending` and
+    `record_transition` raise `NoSuchAttempt` for an unknown attempt. `mark_sent` and
+    `mark_failed` raise `NoSuchNotification` for an unknown id.
+    """
+
+    def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]: ...
+
+    def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None: ...
+
+    def remove_pending(
+        self, session: SessionId, attempt: Attempt, action: TrackerAction
+    ) -> None: ...
+
+    def record_transition(
+        self,
+        session: SessionId,
+        attempt: Attempt,
+        to_state: AttemptState,
+        at: datetime,
+        reason: str | None,
+    ) -> None: ...
+
+    def transitions(
+        self, session: SessionId, attempt: Attempt
+    ) -> tuple[AttemptTransition, ...]: ...
+
+    def holds(self, project: ProjectId) -> tuple[Hold, ...]: ...
+
+    def put_hold(self, project: ProjectId, hold: Hold) -> None: ...
+
+    def release_hold(self, ticket: TicketKey) -> None: ...
+
+    def pause(self, project: ProjectId) -> Pause | None: ...
+
+    def set_pause(self, project: ProjectId, pause: Pause) -> None: ...
+
+    def clear_pause(self, project: ProjectId) -> None: ...
+
+    def kill_switch(self) -> bool: ...
+
+    def set_kill_switch(self, on: bool) -> None: ...
+
+    def record_decision(self, entry: DecisionEntry) -> None: ...
+
+    def decisions(self, project: ProjectId) -> tuple[DecisionEntry, ...]: ...
+
+    def enqueue(
+        self,
+        event: str,
+        subject: str,
+        severity: Severity,
+        payload: NotificationPayload,
+        created_at: datetime,
+    ) -> OutboxEntry: ...
+
+    def unsent(self) -> tuple[OutboxEntry, ...]: ...
+
+    def mark_sent(self, notification: int, at: datetime) -> None: ...
+
+    def mark_failed(self, notification: int, error: str) -> None: ...

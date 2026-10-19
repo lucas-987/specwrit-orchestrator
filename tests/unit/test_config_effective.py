@@ -11,9 +11,9 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from orchestrator.config import Config, from_mapping
-from orchestrator.config.effective import Origin, effective, resolve, view
+from orchestrator.config.effective import Origin, UnknownProject, effective, resolve, view
 from orchestrator.config.model import Maintenance, Profile
-from orchestrator.core.profiles import UnresolvedSituation
+from orchestrator.core.session.profiles import SituationWithoutProfile
 
 BETA = {"tracker_key": "BETA", "repositories": ["beta"]}
 ADDRESS_ALPHA = {
@@ -147,8 +147,11 @@ def test_the_effective_values_cannot_be_changed(global_runner_config: dict[str, 
 
 
 def test_an_unknown_project_is_refused(global_runner_config: dict[str, Any]) -> None:
-    with pytest.raises(KeyError, match="gamma"):
+    with pytest.raises(UnknownProject) as refused:
         effective(from_mapping(global_runner_config), "gamma")
+
+    assert refused.value.project == "gamma"
+    assert str(refused.value) == "no project 'gamma' in the configuration"
 
 
 @pytest.mark.scenario("M0-S09")
@@ -224,8 +227,10 @@ def test_resolving_a_configuration_built_by_hand_without_a_situation_fails(
         config.runner, situations=dataclasses.replace(config.runner.situations, address_review=None)
     )
 
-    with pytest.raises(UnresolvedSituation, match="address_review"):
+    with pytest.raises(SituationWithoutProfile) as refused:
         resolve(effective(dataclasses.replace(config, runner=runner), "beta"))
+
+    assert refused.value.situation == "address_review"
 
 
 @pytest.mark.scenario("M0-S02")

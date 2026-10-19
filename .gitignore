@@ -13,3 +13,4 @@ venv/
 coverage.json
 htmlcov/
 mutants/
+poetry.lock

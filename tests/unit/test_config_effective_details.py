@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 
 from orchestrator.config import Config, from_mapping
-from orchestrator.config.effective import Origin, effective, plain, resolve, view
+from orchestrator.config.effective import (
+    IncompleteProjectEntry,
+    Origin,
+    effective,
+    plain,
+    resolve,
+    view,
+)
 from orchestrator.config.model import (
     Maintenance,
     MaintenanceOverride,
@@ -15,7 +22,7 @@ from orchestrator.config.model import (
     ProjectRunner,
     Situation,
 )
-from orchestrator.core.profiles import UnresolvedSituation
+from orchestrator.core.session.profiles import UnknownMaintenanceProfile
 
 
 def with_project_runner(config: Config, runner: ProjectRunner) -> Config:
@@ -68,12 +75,13 @@ def test_a_project_entry_built_by_hand_without_an_image_names_its_path(
 ) -> None:
     config = with_project_runner(from_mapping(global_runner_config), runner)
 
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(IncompleteProjectEntry) as refused:
         effective(config, "alpha")
 
+    where = f"projects.alpha.runner.{group}.local.image"
+    assert refused.value.where == where
     assert str(refused.value) == (
-        f"projects.alpha.runner.{group}.local.image is missing: "
-        "a project entry replaces the global one as a whole"
+        f"{where} is missing: a project entry replaces the global one as a whole"
     )
 
 
@@ -99,9 +107,10 @@ def test_a_situation_preparing_with_an_unknown_maintenance_profile_names_it(
         config, runner=dataclasses.replace(config.runner, situations=situations)
     )
 
-    with pytest.raises(UnresolvedSituation) as refused:
+    with pytest.raises(UnknownMaintenanceProfile) as refused:
         resolve(effective(config, "alpha"))
 
+    assert refused.value.profile == "ghost"
     assert str(refused.value) == "the maintenance profile 'ghost' does not exist"
 
 

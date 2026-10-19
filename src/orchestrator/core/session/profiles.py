@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
-from orchestrator.core.values import (
+from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
     Milestone,
@@ -50,13 +50,46 @@ class PlaceholderError(ValueError):
 class UnknownPlaceholder(PlaceholderError):
     """A template uses a placeholder outside the closed set."""
 
+    def __init__(self, name: str) -> None:
+        super().__init__(f"unknown placeholder {{{name}}}")
+        self.name = name
+
 
 class MissingValue(PlaceholderError):
     """A template uses a placeholder for which no value was given."""
 
+    def __init__(self, name: str) -> None:
+        super().__init__(f"no value for the placeholder {{{name}}}")
+        self.name = name
+
 
 class UnresolvedSituation(ValueError):
-    """A situation names no profile that exists."""
+    """A situation does not resolve to a command."""
+
+
+class NotASituation(UnresolvedSituation):
+    def __init__(self, situation: str) -> None:
+        super().__init__(f"{situation!r} is not a situation")
+        self.situation = situation
+
+
+class SituationWithoutProfile(UnresolvedSituation):
+    def __init__(self, situation: str) -> None:
+        super().__init__(f"the situation {situation} names no profile")
+        self.situation = situation
+
+
+class UnknownProfile(UnresolvedSituation):
+    def __init__(self, situation: str, profile: str) -> None:
+        super().__init__(f"the situation {situation} names the unknown profile {profile!r}")
+        self.situation = situation
+        self.profile = profile
+
+
+class UnknownMaintenanceProfile(UnresolvedSituation):
+    def __init__(self, profile: str) -> None:
+        super().__init__(f"the maintenance profile {profile!r} does not exist")
+        self.profile = profile
 
 
 @dataclass(frozen=True)
@@ -83,14 +116,12 @@ def resolve_situation(
 ) -> Resolution:
     """Resolve `situation`; `profile_timeouts` maps each existing profile to its own timeout."""
     if situation not in SITUATIONS:
-        raise UnresolvedSituation(f"{situation!r} is not a situation")
+        raise NotASituation(situation)
     spec = specs.get(situation)
     if spec is None:
-        raise UnresolvedSituation(f"the situation {situation} names no profile")
+        raise SituationWithoutProfile(situation)
     if spec.profile not in profile_timeouts:
-        raise UnresolvedSituation(
-            f"the situation {situation} names the unknown profile {spec.profile!r}"
-        )
+        raise UnknownProfile(situation, spec.profile)
     candidates = (spec.timeout, profile_timeouts[spec.profile], default_timeout)
     timeout = next(value for value in candidates if value is not None)
     return Resolution(spec.profile, spec.extra_argv, spec.prepare, timeout)
@@ -106,7 +137,7 @@ def render_text(text: str, values: Mapping[str, Value]) -> str:
     names = placeholders_in(text)
     for name in names:
         if name not in PLACEHOLDERS:
-            raise UnknownPlaceholder(f"unknown placeholder {{{name}}}")
+            raise UnknownPlaceholder(name)
     texts = {name: _text_of(name, values) for name in names}
     return _TOKEN.sub(lambda token: texts[token.group(1)], text)
 
@@ -119,10 +150,10 @@ def render(template: Sequence[str], values: Mapping[str, Value]) -> list[str]:
 def _text_of(name: str, values: Mapping[str, Value]) -> str:
     key = "milestone" if name == "milestone_lower" else name
     if key not in values:
-        raise MissingValue(f"no value for the placeholder {{{name}}}")
+        raise MissingValue(name)
     value = values[key]
     if not isinstance(value, _VALUE_TYPES[key]):
-        raise InvalidValue(f"the value of {{{key}}} is not a {_VALUE_TYPES[key].__name__}")
+        raise InvalidValue(value, _VALUE_TYPES[key])
     if isinstance(value, Milestone) and name == "milestone_lower":
         return value.lower
     return str(value)

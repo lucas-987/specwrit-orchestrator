@@ -6,8 +6,7 @@ from typing import Any
 
 from orchestrator.config.errors import Kind, Problem
 from orchestrator.config.model import Config
-from orchestrator.core.tracker import Tracker, Transition
-from orchestrator.core.workflow import (
+from orchestrator.core.model.workflow import (
     MAPPED_STATES,
     MOVES,
     InvalidMapping,
@@ -17,10 +16,11 @@ from orchestrator.core.workflow import (
     build_mapping,
     normalise,
 )
+from orchestrator.core.ports.tracker import Tracker, Transition, Workflow
 
 _TABLES = ("states", "transitions", "model")
-_STATES = frozenset(state.value for state in MAPPED_STATES)
-_KEYS = frozenset(key.value for key in TransitionKey)
+_KNOWN_STATE_KEYS = frozenset(state.value for state in MAPPED_STATES)
+_KNOWN_TRANSITION_KEYS = frozenset(key.value for key in TransitionKey)
 
 
 @dataclass(frozen=True)
@@ -43,13 +43,31 @@ def mapping_problems(config: Config) -> list[Problem]:
     return problems
 
 
-def validate_against_tracker(config: Config, tracker: Tracker) -> list[Problem]:
+async def read_workflows(config: Config, tracker: Tracker) -> dict[str, Workflow]:
+    """The workflow of each enabled project, by project id; a disabled one is not read."""
+    workflows: dict[str, Workflow] = {}
+    for project_id, project in config.projects.items():
+        if project.enabled:
+            key = project.tracker_key
+            workflows[project_id] = Workflow(
+                statuses=await tracker.statuses(key),
+                transitions=await tracker.transitions(key),
+                issue_types=await tracker.issue_types(key),
+                link_types=await tracker.link_types(key),
+            )
+    return workflows
+
+
+def validate_against_workflows(config: Config, workflows: Mapping[str, Workflow]) -> list[Problem]:
+    """Every problem of the effective mapping of each enabled project against its workflow."""
     problems: list[Problem] = []
     for project_id, project in config.projects.items():
         if project.enabled:
             where = f"projects.{project_id}.tracker"
             paths = _paths(config, project_id, where)
-            problems += _against(_scope(config, project_id), paths, project.tracker_key, tracker)
+            problems += _against(
+                _scope(config, project_id), paths, project.tracker_key, workflows[project_id]
+            )
     return problems
 
 
@@ -66,8 +84,16 @@ def _scope(config: Config, project_id: str | None) -> _Scope:
         tables[table] = base if override is None else {**base, **override}
     # Keys the orchestrator does not know are reported by the schema; the mapping ignores them.
     return _Scope(
-        {WorkflowState(key): names for key, names in tables["states"].items() if key in _STATES},
-        {TransitionKey(key): name for key, name in tables["transitions"].items() if key in _KEYS},
+        {
+            WorkflowState(key): names
+            for key, names in tables["states"].items()
+            if key in _KNOWN_STATE_KEYS
+        },
+        {
+            TransitionKey(key): name
+            for key, name in tables["transitions"].items()
+            if key in _KNOWN_TRANSITION_KEYS
+        },
         tables["model"],
     )
 
@@ -96,25 +122,27 @@ def _internal(scope: _Scope, where: str) -> list[Problem]:
     return []
 
 
-def _against(scope: _Scope, paths: Mapping[str, str], key: str, tracker: Tracker) -> list[Problem]:
+def _against(
+    scope: _Scope, paths: Mapping[str, str], key: str, workflow: Workflow
+) -> list[Problem]:
     mapping = build_mapping(scope.states, scope.transitions, scope.model)
     problems: list[Problem] = []
 
     def absent(path: str, name: str) -> Problem:
         return Problem(path, Kind.UNKNOWN_REFERENCE, f'"{name}" does not exist in "{key}"')
 
-    existing = {normalise(status) for status in tracker.statuses(key)}
+    existing = {normalise(status) for status in workflow.statuses}
     for state, names in mapping.states.items():
         problems += [
             absent(f"{paths['states']}.{state.value}", name)
             for name in names
             if normalise(name) not in existing
         ]
-    problems += _transitions(mapping, paths["transitions"], tracker.transitions(key), absent)
+    problems += _transitions(mapping, paths["transitions"], workflow.transitions, absent)
     for field, known in (
-        ("milestone_issue_type", tracker.issue_types(key)),
-        ("ticket_issue_type", tracker.issue_types(key)),
-        ("dependency_link", tracker.link_types(key)),
+        ("milestone_issue_type", workflow.issue_types),
+        ("ticket_issue_type", workflow.issue_types),
+        ("dependency_link", workflow.link_types),
     ):
         wanted = getattr(mapping, field)
         if normalise(wanted) not in {normalise(name) for name in known}:

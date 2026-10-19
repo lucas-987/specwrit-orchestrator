@@ -1,14 +1,14 @@
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from orchestrator.config import Config, Kind, Problem, from_mapping
 from orchestrator.config.effective import effective
-from orchestrator.config.tracker_check import validate_against_tracker
-from orchestrator.core.tracker import Transition
-from orchestrator.core.workflow import TransitionKey, WorkflowState, build_mapping
+from orchestrator.config.tracker_check import validate_against_workflows
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState, build_mapping
+from orchestrator.core.ports.tracker import Transition, Workflow
+from support.fakes import BOARD, STATUSES, FakeTracker, workflow
 
 type ProblemsOf = Callable[[dict[str, Any]], list[tuple[str, Kind]]]
 type Refused = Callable[[dict[str, Any]], tuple[Problem, ...]]
@@ -20,48 +20,16 @@ TRANSITIONS = {
     "block": "Block",
     "finish": "Complete",
 }
-STATUSES = (
-    "Backlog",
-    "Ready",
-    "In Progress",
-    "Blocked",
-    "In Review",
-    "Changes Requested",
-    "Done",
-)
-
-BOARD = (
-    Transition("Start", "Ready", "In Progress"),
-    Transition("Resume", "Changes Requested", "In Progress"),
-    Transition("Submit for review", "In Progress", "In Review"),
-    Transition("Block", "In Progress", "Blocked"),
-    Transition("Complete", "In Review", "Done"),
-)
 
 
-@dataclass
-class FakeProject:
-    statuses: Sequence[str] = STATUSES
-    transitions: Sequence[Transition] = BOARD
-    issue_types: Sequence[str] = ("Epic", "Task")
-    link_types: Sequence[str] = ("Blocks",)
-
-
-@dataclass
-class FakeTracker:
-    projects: dict[str, FakeProject] = field(default_factory=lambda: {"ALPHA": FakeProject()})
-
-    def statuses(self, project_key: str) -> Sequence[str]:
-        return self.projects[project_key].statuses
-
-    def transitions(self, project_key: str) -> Sequence[Transition]:
-        return self.projects[project_key].transitions
-
-    def issue_types(self, project_key: str) -> Sequence[str]:
-        return self.projects[project_key].issue_types
-
-    def link_types(self, project_key: str) -> Sequence[str]:
-        return self.projects[project_key].link_types
+def check(config: Config, tracker: FakeTracker) -> list[Problem]:
+    """The pure check on what a read of every enabled project would have returned."""
+    workflows = {
+        project_id: tracker.projects[project.tracker_key]
+        for project_id, project in config.projects.items()
+        if project.enabled
+    }
+    return validate_against_workflows(config, workflows)
 
 
 def with_beta(document: dict[str, Any]) -> dict[str, Any]:
@@ -73,7 +41,7 @@ def with_beta(document: dict[str, Any]) -> dict[str, Any]:
 def test_a_consistent_mapping_matching_the_tracker_has_no_problem(
     minimal_config: dict[str, Any],
 ) -> None:
-    assert validate_against_tracker(from_mapping(minimal_config), FakeTracker()) == []
+    assert check(from_mapping(minimal_config), FakeTracker()) == []
 
 
 @pytest.mark.scenario("M0-S11")
@@ -83,7 +51,7 @@ def test_a_mapped_status_missing_from_the_tracker_refuses_the_configuration(
     """A mapped status missing from the tracker refuses the configuration."""
     minimal_config["tracker"]["states"]["ready_to_pick"] = ["Ready to start"]
 
-    problems = validate_against_tracker(from_mapping(minimal_config), FakeTracker())
+    problems = check(from_mapping(minimal_config), FakeTracker())
 
     assert [(p.path, p.kind) for p in problems] == [
         ("tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE),
@@ -217,14 +185,14 @@ def test_a_project_overriding_one_state_keeps_the_other_global_states(
     config = from_mapping(minimal_config)
     tracker = FakeTracker(
         {
-            "ALPHA": FakeProject(
+            "ALPHA": workflow(
                 statuses=(*STATUSES, "To Do"),
                 transitions=(*BOARD[1:], Transition("Start", "To Do", "In Progress")),
             )
         }
     )
 
-    assert validate_against_tracker(config, tracker) == []
+    assert check(config, tracker) == []
 
 
 def test_a_project_value_is_checked_against_its_own_tracker_project(
@@ -232,7 +200,7 @@ def test_a_project_value_is_checked_against_its_own_tracker_project(
 ) -> None:
     minimal_config["projects"]["alpha"]["tracker"] = {"states": {"ready_to_pick": ["To Do"]}}
 
-    problems = validate_against_tracker(from_mapping(minimal_config), FakeTracker())
+    problems = check(from_mapping(minimal_config), FakeTracker())
 
     assert [(p.path, p.kind) for p in problems] == [
         ("projects.alpha.tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE),
@@ -245,21 +213,21 @@ def test_the_status_comparison_against_the_tracker_ignores_case_and_spaces(
     minimal_config: dict[str, Any],
 ) -> None:
     minimal_config["tracker"]["states"]["ready_to_pick"] = [" ready "]
-    tracker = FakeTracker({"ALPHA": FakeProject(statuses=("READY", *STATUSES[2:], "Backlog"))})
+    tracker = FakeTracker({"ALPHA": workflow(statuses=("READY", *STATUSES[2:], "Backlog"))})
 
-    assert [p.path for p in validate_against_tracker(from_mapping(minimal_config), tracker)] == []
+    assert [p.path for p in check(from_mapping(minimal_config), tracker)] == []
 
 
 def test_every_problem_across_projects_is_returned(minimal_config: dict[str, Any]) -> None:
     config = from_mapping(with_beta(minimal_config))
     tracker = FakeTracker(
         {
-            "ALPHA": FakeProject(statuses=("Backlog",)),
-            "BETA": FakeProject(issue_types=("Epic",)),
+            "ALPHA": workflow(statuses=("Backlog",)),
+            "BETA": workflow(issue_types=("Epic",)),
         }
     )
 
-    problems = validate_against_tracker(config, tracker)
+    problems = check(config, tracker)
 
     assert {
         p.message.rsplit(" in ", 1)[-1] for p in problems if "does not exist in" in p.message
@@ -273,15 +241,15 @@ def test_every_problem_across_projects_is_returned(minimal_config: dict[str, Any
 def test_a_disabled_project_is_not_validated(minimal_config: dict[str, Any]) -> None:
     minimal_config["projects"]["alpha"]["enabled"] = False
 
-    assert validate_against_tracker(from_mapping(minimal_config), FakeTracker({})) == []
+    assert check(from_mapping(minimal_config), FakeTracker({})) == []
 
 
 def test_a_finish_transition_missing_from_the_tracker_is_refused(
     minimal_config: dict[str, Any],
 ) -> None:
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=BOARD[:4])})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=BOARD[:4])})
 
-    problems = validate_against_tracker(from_mapping(minimal_config), tracker)
+    problems = check(from_mapping(minimal_config), tracker)
 
     assert [(p.path, p.kind) for p in problems] == [
         ("tracker.transitions.finish", Kind.UNKNOWN_REFERENCE)
@@ -300,9 +268,9 @@ def test_a_finish_transition_missing_from_the_tracker_is_refused(
 def test_a_misdirected_finish_transition_is_refused(
     minimal_config: dict[str, Any], transition: Transition
 ) -> None:
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=(*BOARD[:4], transition))})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=(*BOARD[:4], transition))})
 
-    problems = validate_against_tracker(from_mapping(minimal_config), tracker)
+    problems = check(from_mapping(minimal_config), tracker)
 
     assert [(p.path, p.kind) for p in problems] == [
         ("tracker.transitions.finish", Kind.MISDIRECTED)
@@ -314,20 +282,16 @@ def test_the_finish_transition_is_found_ignoring_case_and_spaces(
     minimal_config: dict[str, Any],
 ) -> None:
     tracker = FakeTracker(
-        {
-            "ALPHA": FakeProject(
-                transitions=(*BOARD[:4], Transition(" complete ", "in review", "DONE"))
-            )
-        }
+        {"ALPHA": workflow(transitions=(*BOARD[:4], Transition(" complete ", "in review", "DONE")))}
     )
 
-    assert validate_against_tracker(from_mapping(minimal_config), tracker) == []
+    assert check(from_mapping(minimal_config), tracker) == []
 
 
 def test_one_qualifying_finish_transition_is_enough(minimal_config: dict[str, Any]) -> None:
     tracker = FakeTracker(
         {
-            "ALPHA": FakeProject(
+            "ALPHA": workflow(
                 transitions=(
                     *BOARD[:4],
                     Transition("Complete", "In Progress", "Done"),
@@ -337,23 +301,21 @@ def test_one_qualifying_finish_transition_is_enough(minimal_config: dict[str, An
         }
     )
 
-    assert validate_against_tracker(from_mapping(minimal_config), tracker) == []
+    assert check(from_mapping(minimal_config), tracker) == []
 
 
 @pytest.mark.parametrize(
     ("project", "name", "path"),
     [
-        (FakeProject(issue_types=("Task",)), "Epic", "tracker.model.milestone_issue_type"),
-        (FakeProject(issue_types=("Epic",)), "Task", "tracker.model.ticket_issue_type"),
-        (FakeProject(link_types=()), "Blocks", "tracker.model.dependency_link"),
+        (workflow(issue_types=("Task",)), "Epic", "tracker.model.milestone_issue_type"),
+        (workflow(issue_types=("Epic",)), "Task", "tracker.model.ticket_issue_type"),
+        (workflow(link_types=()), "Blocks", "tracker.model.dependency_link"),
     ],
 )
 def test_a_missing_issue_type_or_link_type_is_refused(
-    minimal_config: dict[str, Any], project: FakeProject, name: str, path: str
+    minimal_config: dict[str, Any], project: Workflow, name: str, path: str
 ) -> None:
-    problems = validate_against_tracker(
-        from_mapping(minimal_config), FakeTracker({"ALPHA": project})
-    )
+    problems = check(from_mapping(minimal_config), FakeTracker({"ALPHA": project}))
 
     assert [(p.path, p.kind) for p in problems] == [(path, Kind.UNKNOWN_REFERENCE)]
     assert f'"{name}" does not exist in "ALPHA"' in problems[0].message
@@ -395,7 +357,7 @@ SCENARIO_STATUSES = ("Ready", "In Progress", "Blocked", "In Review", "Changes Re
 
 
 def transition_problems(config: Config, tracker: FakeTracker) -> list[Problem]:
-    return [p for p in validate_against_tracker(config, tracker) if ".transitions." in p.path]
+    return [p for p in check(config, tracker) if ".transitions." in p.path]
 
 
 @pytest.mark.scenario("M0-S16")
@@ -429,7 +391,7 @@ def test_a_configured_transition_must_exist_on_the_board_and_lead_where_it_shoul
 ) -> None:
     """A configured transition must exist on the board and lead where it should."""
     minimal_config["tracker"]["transitions"][transition] = name
-    tracker = FakeTracker({"ALPHA": FakeProject(statuses=SCENARIO_STATUSES)})
+    tracker = FakeTracker({"ALPHA": workflow(statuses=SCENARIO_STATUSES)})
 
     assert transition_problems(from_mapping(minimal_config), tracker) == [
         Problem(f"tracker.transitions.{transition}", kind, message)
@@ -472,7 +434,7 @@ def test_a_transition_absent_from_the_board_is_unknown(
     minimal_config: dict[str, Any], transition: str
 ) -> None:
     _, _, _, name, _, _ = MOVES[transition]
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board_without(name))})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=board_without(name))})
 
     assert transition_problems(from_mapping(minimal_config), tracker) == [
         Problem(
@@ -494,7 +456,7 @@ def test_a_transition_with_the_wrong_source_or_target_is_misdirected(
         "Backlog" if fault == "source" else source,
         "Backlog" if fault == "target" else target,
     )
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board_without(name, wrong))})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=board_without(name, wrong))})
 
     assert transition_problems(from_mapping(minimal_config), tracker) == [
         Problem(
@@ -520,7 +482,7 @@ def test_every_transition_is_matched_ignoring_case_and_spaces(
         Transition("Complete", "In Review", "Done"),
     )
 
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board)})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=board)})
     assert transition_problems(from_mapping(minimal_config), tracker) == []
 
 
@@ -533,7 +495,7 @@ def test_one_qualifying_transition_among_several_of_the_same_name_is_enough(
         Transition("Start", "Blocked", "Done"),
     )
 
-    tracker = FakeTracker({"ALPHA": FakeProject(transitions=board)})
+    tracker = FakeTracker({"ALPHA": workflow(transitions=board)})
     assert transition_problems(from_mapping(minimal_config), tracker) == []
 
 
@@ -569,9 +531,7 @@ def test_the_same_fault_in_two_projects_is_reported_for_each(
     minimal_config["tracker"]["transitions"]["start"] = "Begin"
     config = from_mapping(with_beta(minimal_config))
 
-    problems = transition_problems(
-        config, FakeTracker({"ALPHA": FakeProject(), "BETA": FakeProject()})
-    )
+    problems = transition_problems(config, FakeTracker({"ALPHA": workflow(), "BETA": workflow()}))
 
     assert [(p.path, p.message) for p in problems] == [
         ("tracker.transitions.start", '"Begin" does not exist in "ALPHA"'),

@@ -10,13 +10,23 @@ from typing import ClassVar
 
 
 class InvalidValue(ValueError):
-    """A raw input does not have the well-formed shape of the value type it was given to."""
+    """A raw input does not have the well-formed shape of the value type it was given to.
+
+    `hint` says what the shape requires, when the type name does not."""
+
+    def __init__(self, value: object, kind: type, hint: str | None = None) -> None:
+        detail = "" if hint is None else f" ({hint})"
+        super().__init__(f"{value!r} is not a valid {kind.__name__}{detail}")
+        self.value = value
+        self.kind = kind
+        self.hint = hint
 
 
-def _check(text: object, pattern: re.Pattern[str], what: str) -> str:
-    if not isinstance(text, str) or pattern.fullmatch(text) is None:
-        raise InvalidValue(f"{text!r} is not {what}")
-    return text
+def _check(text: object, pattern: re.Pattern[str], kind: type) -> re.Match[str]:
+    match = pattern.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        raise InvalidValue(text, kind)
+    return match
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -26,10 +36,15 @@ _PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 @dataclass(frozen=True)
 class TicketKey:
     text: str
-    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
+    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9]+-([0-9]+)")
 
     def __post_init__(self) -> None:
-        _check(self.text, self._PATTERN, "a ticket key")
+        _check(self.text, self._PATTERN, TicketKey)
+
+    @property
+    def number(self) -> int:
+        """The number after the dash: 12 for ALPHA-12."""
+        return int(_check(self.text, self._PATTERN, TicketKey)[1])
 
     def __str__(self) -> str:
         return self.text
@@ -38,10 +53,15 @@ class TicketKey:
 @dataclass(frozen=True)
 class Milestone:
     text: str
-    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"M[0-9]+")
+    _PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"M([0-9]+)")
 
     def __post_init__(self) -> None:
-        _check(self.text, self._PATTERN, "a milestone")
+        _check(self.text, self._PATTERN, Milestone)
+
+    @property
+    def number(self) -> int:
+        """The number after the M: 3 for M3."""
+        return int(_check(self.text, self._PATTERN, Milestone)[1])
 
     @property
     def lower(self) -> str:
@@ -56,7 +76,7 @@ class ProjectId:
     text: str
 
     def __post_init__(self) -> None:
-        _check(self.text, _NAME, "a project id")
+        _check(self.text, _NAME, ProjectId)
 
     def __str__(self) -> str:
         return self.text
@@ -67,7 +87,7 @@ class SessionId:
     text: str
 
     def __post_init__(self) -> None:
-        _check(self.text, _NAME, "a session id")
+        _check(self.text, _NAME, SessionId)
 
     def __str__(self) -> str:
         return self.text
@@ -80,7 +100,7 @@ class Attempt:
     def __post_init__(self) -> None:
         # bool is an int subclass: True must not pass as attempt 1.
         if type(self.number) is not int or self.number < 1:
-            raise InvalidValue(f"{self.number!r} is not an attempt (a positive integer)")
+            raise InvalidValue(self.number, Attempt, "a positive integer")
 
     def __str__(self) -> str:
         return str(self.number)
@@ -91,9 +111,9 @@ class WorkspacePath:
     text: str
 
     def __post_init__(self) -> None:
-        _check(self.text, _PATH, "a workspace path")
+        _check(self.text, _PATH, WorkspacePath)
         if ".." in self.text.split("/"):
-            raise InvalidValue(f"{self.text!r} is not a workspace path (no '..' segment)")
+            raise InvalidValue(self.text, WorkspacePath, "no '..' segment")
 
     def __str__(self) -> str:
         return self.text
@@ -104,7 +124,7 @@ class SidecarName:
     text: str
 
     def __post_init__(self) -> None:
-        _check(self.text, _NAME, "a sidecar name")
+        _check(self.text, _NAME, SidecarName)
 
     def __str__(self) -> str:
         return self.text
