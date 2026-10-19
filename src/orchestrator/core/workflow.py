@@ -75,6 +75,7 @@ MOVES = (
 
 
 MAPPED_STATES = tuple(state for state in WorkflowState if state is not WorkflowState.UNKNOWN)
+DELIVERED_STATES = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 
 
 def normalise(status: str) -> str:

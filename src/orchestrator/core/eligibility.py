@@ -8,9 +8,7 @@ from orchestrator.core.history import is_held
 from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot, Ticket
 from orchestrator.core.values import TicketKey
-from orchestrator.core.workflow import WorkflowState
-
-_DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
+from orchestrator.core.workflow import DELIVERED_STATES, WorkflowState
 
 
 class EligibilityRule(StrEnum):
@@ -48,7 +46,8 @@ def failing_rules(
                 (
                     EligibilityRule.SAME_MILESTONE_BLOCKERS,
                     any(
-                        dependency.milestone == milestone.key and dependency.state not in _DELIVERED
+                        dependency.milestone == milestone.key
+                        and dependency.state not in DELIVERED_STATES
                         for dependency in ticket.dependencies
                     ),
                 ),

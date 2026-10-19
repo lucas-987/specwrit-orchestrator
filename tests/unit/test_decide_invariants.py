@@ -41,7 +41,7 @@ PROPERTY = settings(
     suppress_health_check=list(HealthCheck),
 )
 
-_DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
+_DELIVERED_STATES = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
 _TICKET_SESSION_INTERRUPTIONS = (
     AttemptState.AGENT_STOPPED,
     AttemptState.FAILED,
@@ -131,7 +131,7 @@ def _may_start(snapshot: Snapshot, capacity: int, milestone: Milestone, ticket: 
     return (
         ticket.state is WorkflowState.READY_TO_PICK
         and all(
-            dependency.state in _DELIVERED
+            dependency.state in _DELIVERED_STATES
             for dependency in ticket.dependencies
             if dependency.milestone == milestone
         )

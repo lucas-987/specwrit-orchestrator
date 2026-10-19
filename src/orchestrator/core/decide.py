@@ -37,9 +37,7 @@ from orchestrator.core.starts import (
 from orchestrator.core.tracker_actions import MoveTicket
 from orchestrator.core.values import Milestone, TicketKey
 from orchestrator.core.watch import hold_orphans, release_holds, report_unknown
-from orchestrator.core.workflow import TransitionKey, WorkflowState
-
-_DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
+from orchestrator.core.workflow import DELIVERED_STATES, TransitionKey, WorkflowState
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -201,7 +199,7 @@ def _awaiting_human(snapshot: Snapshot, facts: MilestoneFacts) -> Notify:
     waiting = ", ".join(
         f"{ticket.key} {ticket.state.value}"
         for ticket in facts.known_tickets
-        if ticket.state not in _DELIVERED
+        if ticket.state not in DELIVERED_STATES
     )
     return Notify(
         rule="milestone.awaiting_human",

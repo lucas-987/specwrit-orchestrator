@@ -12,9 +12,7 @@ from orchestrator.core.decision import MilestonePhase
 from orchestrator.core.eligibility import EligibilityRule
 from orchestrator.core.snapshot import MilestoneSnapshot, PullRequestState, Ticket
 from orchestrator.core.values import SessionId, TicketKey
-from orchestrator.core.workflow import WorkflowState
-
-_DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
+from orchestrator.core.workflow import DELIVERED_STATES, WorkflowState
 
 _PROJECT_WIDE_RULES = frozenset((EligibilityRule.PROJECT_RUNNING, EligibilityRule.CAPACITY))
 
@@ -106,7 +104,7 @@ def _is_publishing(facts: MilestoneFacts) -> bool:
 def _is_ready_to_publish(facts: MilestoneFacts) -> bool:
     return (
         bool(facts.known_tickets)
-        and all(ticket.state in _DELIVERED for ticket in facts.known_tickets)
+        and all(ticket.state in DELIVERED_STATES for ticket in facts.known_tickets)
         and all(
             pull_request.state is not PullRequestState.OPEN
             for pull_request in facts.milestone.pull_requests

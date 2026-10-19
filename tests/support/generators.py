@@ -36,7 +36,7 @@ _EARLIER = ENTERED - timedelta(days=1)
 _ENTRIES = (ENTERED, ENTERED, _EARLIER, NOW - timedelta(minutes=5))
 _ABSENT_TICKET = "ALPHA-999"
 _ALL_STATES = tuple(WorkflowState)
-_DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
+_DELIVERED_STATES = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
 _TERMINAL_STATES = tuple(state for state in AttemptState if state.is_terminal)
 _TICKET_SESSION_INTERRUPTIONS = (
     AttemptState.AGENT_STOPPED,
@@ -115,7 +115,7 @@ _STATE_POOLS: tuple[tuple[WorkflowState, ...], ...] = (
     _ALL_STATES,
     _ALL_STATES,
     (WorkflowState.READY_TO_PICK, WorkflowState.NOT_READY),
-    _DELIVERED,
+    _DELIVERED_STATES,
     (WorkflowState.FINISHED,),
     (WorkflowState.NOT_READY,),
     (WorkflowState.READY_TO_PICK,),
