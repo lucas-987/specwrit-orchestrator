@@ -390,7 +390,7 @@ def test_an_attempt_that_stopped_or_crashed_is_not_reported_as_an_outcome(
         ),
     ],
 )
-def test_a_review_round_is_not_reported_here(
+def test_a_review_session_is_not_reported_here(
     message: str, outcome: AttemptState, tracker_actions: tuple[TrackerAction, ...]
 ) -> None:
     decision = reconcile(collected(Situation.ADDRESS_REVIEW, message=message))

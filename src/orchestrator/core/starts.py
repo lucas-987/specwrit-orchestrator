@@ -1,4 +1,4 @@
-"""The sessions to start: a ticket, its resumption, a review round, the publication."""
+"""The sessions to start: a ticket, its resumption, a review session, the publication."""
 
 from orchestrator.core.attempts import (
     AttemptState,
@@ -24,12 +24,12 @@ from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAc
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
-RESUMED_AFTER = frozenset(
+RESUMABLE_STATES = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
-ROUND_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
+REVIEW_SESSION_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
 _TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
-_REVIEW_ROUNDS = frozenset((Situation.ADDRESS_REVIEW,))
+_REVIEW_SESSIONS = frozenset((Situation.ADDRESS_REVIEW,))
 
 
 def resumable(
@@ -39,7 +39,7 @@ def resumable(
     return {
         ticket.key: last.state
         for ticket, last in _interrupted(
-            snapshot, milestone, _TICKET_SESSIONS, RESUMED_AFTER, skip_held=True
+            snapshot, milestone, _TICKET_SESSIONS, RESUMABLE_STATES, skip_held=True
         )
         if _may_run_again(snapshot, config, ticket, last)
     }
@@ -99,7 +99,7 @@ def resume(
     )
 
 
-def review_round(
+def pick_review_session_to_start(
     snapshot: Snapshot,
     config: ProjectConfig,
     facts: MilestoneFacts,
@@ -108,15 +108,19 @@ def review_round(
     interrupted = {
         ticket.key: (ticket, last)
         for ticket, last in _interrupted(
-            snapshot, facts.milestone, _REVIEW_ROUNDS, ROUND_RUN_AGAIN_AFTER, skip_held=False
+            snapshot,
+            facts.milestone,
+            _REVIEW_SESSIONS,
+            REVIEW_SESSION_RUN_AGAIN_AFTER,
+            skip_held=False,
         )
     }
-    # The first interrupted round in order blocks every other round, held, in its
+    # The first interrupted review session in order blocks every other one, held, in its
     # backoff or with its budget spent; it alone can be run again. A ticket left out of the
     # order has no place in it, and blocks nothing.
     head = next((key for key in order if key in interrupted), None)
     if head is None:
-        return _next_round(snapshot, config, facts, order)
+        return _next_review_session(snapshot, config, facts, order)
     ticket, last = interrupted[head]
     if is_held(snapshot, head, ticket.state_entered_at):
         return None
@@ -145,13 +149,13 @@ def publishing_held(snapshot: Snapshot, milestone: MilestoneSnapshot) -> bool:
     return milestone.issue in snapshot.holds
 
 
-def _next_round(
+def _next_review_session(
     snapshot: Snapshot,
     config: ProjectConfig,
     facts: MilestoneFacts,
     order: tuple[TicketKey, ...],
 ) -> StartSession | None:
-    waiting = {t.key for t in facts.tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
+    waiting = {t.key for t in facts.known_tickets if t.state is WorkflowState.CHANGES_TO_ADDRESS}
     first = next((key for key in order if key in waiting), None)
     return None if first is None else _address_next(snapshot, config, facts, first)
 

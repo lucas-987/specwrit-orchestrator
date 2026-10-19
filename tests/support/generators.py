@@ -38,7 +38,7 @@ _ABSENT_TICKET = "ALPHA-999"
 _STATES = tuple(WorkflowState)
 _DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
 _TERMINAL = tuple(state for state in AttemptState if state.is_terminal)
-_RESUMED_AFTER = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
+_RESUMABLE_STATES = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 _TICKET_SITUATIONS = (
     Situation.START_TICKET,
     Situation.RESUME_TICKET,
@@ -224,7 +224,7 @@ def _with_attempts(
                 state = rng.choice((*AttemptState,) if last and active_left else _TERMINAL)
                 if last and calm and states.get(key or "") is WorkflowState.BEING_WORKED:
                     # A session that ended without delivering: the ticket can be resumed.
-                    state = rng.choice((*_RESUMED_AFTER, state))
+                    state = rng.choice((*_RESUMABLE_STATES, state))
                 if not state.is_terminal:
                     active_left = False
                 if key is None:

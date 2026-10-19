@@ -27,11 +27,11 @@ from orchestrator.core.reactions import stop_at_timeout
 from orchestrator.core.reapply import reapply
 from orchestrator.core.snapshot import MilestoneSnapshot, Snapshot
 from orchestrator.core.starts import (
+    pick_review_session_to_start,
     publish,
     publishing_held,
     resumable,
     resume,
-    review_round,
     start,
 )
 from orchestrator.core.tracker_actions import MoveTicket
@@ -43,7 +43,7 @@ _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 
 
 @dataclass(frozen=True, kw_only=True)
-class _Turn:
+class _MilestoneContext:
     """What the phase of one milestone reads to decide its action."""
 
     snapshot: Snapshot
@@ -80,14 +80,14 @@ def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
         elif stopped:
             step = []
         else:
-            turn = _Turn(
+            context = _MilestoneContext(
                 snapshot=snapshot,
                 config=config,
                 facts=facts,
                 order=order.tickets,
                 has_slot=slots > 0,
             )
-            step = _act_on_phase(turn, phase)
+            step = _act_on_phase(context, phase)
         actions += step
         # Starting a session is the only thing that takes a slot.
         slots -= sum(isinstance(action, StartSession) for action in step)
@@ -122,50 +122,54 @@ def _starts_nothing(snapshot: Snapshot, actions: list[Action]) -> bool:
     )
 
 
-def _act_on_phase(turn: _Turn, phase: MilestonePhase) -> list[Action]:
+def _act_on_phase(context: _MilestoneContext, phase: MilestonePhase) -> list[Action]:
     match phase:
         case MilestonePhase.IMPLEMENTING:
-            return _implement(turn)
+            return _implement(context)
         case MilestonePhase.ADDRESSING_REVIEW:
-            return _address_review(turn)
+            return _address_review(context)
         case MilestonePhase.MERGED:
-            return _finish(turn.facts)
+            return _finish(context.facts)
         case MilestonePhase.READY_TO_PUBLISH:
-            return _publish(turn)
+            return _publish(context)
         case MilestonePhase.DONE:
-            return [_report_done(turn.snapshot, turn.facts.milestone)]
+            return [_report_done(context.snapshot, context.facts.milestone)]
         case MilestonePhase.AWAITING_HUMAN:
-            return [_awaiting_human(turn.snapshot, turn.facts)]
+            return [_awaiting_human(context.snapshot, context.facts)]
         case MilestonePhase.IN_REVIEW | MilestonePhase.PUBLISHING | MilestonePhase.PLANNED:
             return []
 
 
-def _implement(turn: _Turn) -> list[Action]:
-    if not turn.has_slot:
+def _implement(context: _MilestoneContext) -> list[Action]:
+    if not context.has_slot:
         return []
-    facts = turn.facts
-    interrupted = resumable(turn.snapshot, turn.config, facts.milestone)
-    resumed = next((key for key in turn.order if key in interrupted), None)
-    if not facts.active and resumed is not None:
-        return [resume(turn.snapshot, turn.config, facts, resumed, interrupted[resumed])]
-    started = next((key for key in turn.order if key in facts.startable), None)
-    if started is not None:
-        return start(turn.snapshot, turn.config, facts, started)
+    facts = context.facts
+    resumable_tickets = resumable(context.snapshot, context.config, facts.milestone)
+    to_resume = next((key for key in context.order if key in resumable_tickets), None)
+    if not facts.active and to_resume is not None:
+        return [
+            resume(context.snapshot, context.config, facts, to_resume, resumable_tickets[to_resume])
+        ]
+    to_start = next((key for key in context.order if key in facts.startable), None)
+    if to_start is not None:
+        return start(context.snapshot, context.config, facts, to_start)
     return []
 
 
-def _address_review(turn: _Turn) -> list[Action]:
-    if not turn.has_slot or turn.facts.active:
+def _address_review(context: _MilestoneContext) -> list[Action]:
+    if not context.has_slot or context.facts.active:
         return []
-    round_ = review_round(turn.snapshot, turn.config, turn.facts, turn.order)
-    return [] if round_ is None else [round_]
+    session = pick_review_session_to_start(
+        context.snapshot, context.config, context.facts, context.order
+    )
+    return [] if session is None else [session]
 
 
-def _publish(turn: _Turn) -> list[Action]:
-    milestone = turn.facts.milestone
-    if not turn.has_slot or publishing_held(turn.snapshot, milestone):
+def _publish(context: _MilestoneContext) -> list[Action]:
+    milestone = context.facts.milestone
+    if not context.has_slot or publishing_held(context.snapshot, milestone):
         return []
-    return [publish(turn.snapshot, turn.config, milestone)]
+    return [publish(context.snapshot, context.config, milestone)]
 
 
 def _finish(facts: MilestoneFacts) -> list[Action]:
@@ -176,7 +180,7 @@ def _finish(facts: MilestoneFacts) -> list[Action]:
             f"{facts.milestone.key} is merged",
             action=MoveTicket(ticket=ticket.key, transition=TransitionKey.FINISH),
         )
-        for ticket in facts.tickets
+        for ticket in facts.known_tickets
         if ticket.state is WorkflowState.AWAITING_REVIEW
     ]
 
@@ -196,7 +200,7 @@ def _awaiting_human(snapshot: Snapshot, facts: MilestoneFacts) -> Notify:
     milestone = facts.milestone
     waiting = ", ".join(
         f"{ticket.key} {ticket.state.value}"
-        for ticket in facts.tickets
+        for ticket in facts.known_tickets
         if ticket.state not in _DELIVERED
     )
     return Notify(

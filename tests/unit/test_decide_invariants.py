@@ -42,8 +42,8 @@ PROPERTY = settings(
 )
 
 _DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
-_RESUMED_AFTER = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
-_ROUND_AGAIN_AFTER = (AttemptState.AGENT_STOPPED, AttemptState.FAILED)
+_RESUMABLE_STATES = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
+_REVIEW_SESSION_AGAIN_AFTER = (AttemptState.AGENT_STOPPED, AttemptState.FAILED)
 
 
 def _tickets(snapshot: Snapshot) -> dict[TicketKey, tuple[Milestone, Ticket]]:
@@ -149,7 +149,7 @@ def _may_resume(snapshot: Snapshot, backoff: timedelta, budget: int, ticket: Tic
         ticket.state is WorkflowState.BEING_WORKED
         and last is not None
         and last.situation in (Situation.START_TICKET, Situation.RESUME_TICKET)
-        and last.state in _RESUMED_AFTER
+        and last.state in _RESUMABLE_STATES
         and last.ended_at is not None
         and last.ended_at + backoff <= snapshot.now
         and (last.state is AttemptState.USAGE_LIMITED or budget > 0)
@@ -168,7 +168,7 @@ def _may_address(
         ticket.state is WorkflowState.BEING_WORKED
         and last is not None
         and last.situation is Situation.ADDRESS_REVIEW
-        and last.state in _ROUND_AGAIN_AFTER
+        and last.state in _REVIEW_SESSION_AGAIN_AFTER
         and last.ended_at is not None
         and last.ended_at + backoff <= snapshot.now
     )
@@ -278,7 +278,7 @@ def _check_start_moves(
     if start.situation is Situation.START_TICKET:
         wanted = [TransitionKey.START]
     elif start.situation is Situation.ADDRESS_REVIEW:
-        # Only a round from `changes_to_address` moves the ticket; a round run again does not.
+        # Only a review session from `changes_to_address` moves the ticket; one run again does not.
         assert start.ticket is not None
         waiting = tickets[start.ticket][1].state is WorkflowState.CHANGES_TO_ADDRESS
         wanted = [TransitionKey.RESUME] if waiting else []
