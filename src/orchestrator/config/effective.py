@@ -89,11 +89,11 @@ class IncompleteProjectEntry(ValueError):
         self.where = where
 
 
-class UnknownProject(KeyError):
+class UnknownProject(LookupError):
     """The configuration has no project with this id."""
 
     def __init__(self, project: str) -> None:
-        super().__init__(project)
+        super().__init__(f"no project {project!r} in the configuration")
         self.project = project
 
 

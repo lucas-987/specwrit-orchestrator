@@ -197,3 +197,4 @@ def test_the_view_of_an_unknown_project_is_refused(minimal_config: dict[str, Any
         view_of(minimal_config, "gamma")
 
     assert refused.value.project == "gamma"
+    assert str(refused.value) == "no project 'gamma' in the configuration"

@@ -151,6 +151,7 @@ def test_an_unknown_project_is_refused(global_runner_config: dict[str, Any]) -> 
         effective(from_mapping(global_runner_config), "gamma")
 
     assert refused.value.project == "gamma"
+    assert str(refused.value) == "no project 'gamma' in the configuration"
 
 
 @pytest.mark.scenario("M0-S09")
