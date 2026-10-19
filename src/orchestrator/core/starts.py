@@ -24,10 +24,10 @@ from orchestrator.core.tracker_actions import MoveTicket, PostComment, TrackerAc
 from orchestrator.core.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.workflow import TransitionKey, WorkflowState
 
-RESUMABLE_STATES = frozenset(
+TICKET_SESSION_INTERRUPTIONS = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
-REVIEW_SESSION_RUN_AGAIN_AFTER = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
+REVIEW_SESSION_INTERRUPTIONS = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
 _TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
 _REVIEW_SESSIONS = frozenset((Situation.ADDRESS_REVIEW,))
 
@@ -39,7 +39,7 @@ def resumable(
     return {
         ticket.key: last.state
         for ticket, last in _interrupted(
-            snapshot, milestone, _TICKET_SESSIONS, RESUMABLE_STATES, skip_held=True
+            snapshot, milestone, _TICKET_SESSIONS, TICKET_SESSION_INTERRUPTIONS, skip_held=True
         )
         if _may_run_again(snapshot, config, ticket, last)
     }
@@ -111,7 +111,7 @@ def pick_review_session_to_start(
             snapshot,
             facts.milestone,
             _REVIEW_SESSIONS,
-            REVIEW_SESSION_RUN_AGAIN_AFTER,
+            REVIEW_SESSION_INTERRUPTIONS,
             skip_held=False,
         )
     }

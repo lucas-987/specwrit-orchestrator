@@ -16,7 +16,7 @@ from orchestrator.core.workflow import WorkflowState
 
 _DELIVERED = frozenset((WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED))
 
-_PROJECT_WIDE = frozenset((EligibilityRule.PROJECT_RUNNING, EligibilityRule.CAPACITY))
+_PROJECT_WIDE_RULES = frozenset((EligibilityRule.PROJECT_RUNNING, EligibilityRule.CAPACITY))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -50,7 +50,7 @@ def facts_of(
         startable=tuple(
             ticket.key
             for ticket in milestone.tickets
-            if not set(failing[ticket.key]) - _PROJECT_WIDE
+            if not set(failing[ticket.key]) - _PROJECT_WIDE_RULES
         ),
         active=tuple(
             attempt

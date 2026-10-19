@@ -14,7 +14,7 @@ from orchestrator.core.project_config import ProjectConfig
 from orchestrator.core.reactions import hold_if_spent, react
 from orchestrator.core.session import actions_after, compute_outcome, publication_links
 from orchestrator.core.snapshot import HoldReason, MilestoneSnapshot, Snapshot
-from orchestrator.core.starts import REVIEW_SESSION_RUN_AGAIN_AFTER
+from orchestrator.core.starts import REVIEW_SESSION_INTERRUPTIONS
 from orchestrator.core.tracker_actions import PostComment, TrackerAction
 
 
@@ -64,7 +64,7 @@ def _after_outcome(
 ) -> list[Action]:
     if attempt.situation is not Situation.ADDRESS_REVIEW:
         return react(snapshot, config, attempt, outcome)
-    if outcome.state in REVIEW_SESSION_RUN_AGAIN_AFTER:
+    if outcome.state in REVIEW_SESSION_INTERRUPTIONS:
         return hold_if_spent(snapshot, config, attempt, outcome.state)
     return []
 

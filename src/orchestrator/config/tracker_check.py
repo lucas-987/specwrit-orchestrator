@@ -19,8 +19,8 @@ from orchestrator.core.workflow import (
 )
 
 _TABLES = ("states", "transitions", "model")
-_STATES = frozenset(state.value for state in MAPPED_STATES)
-_KEYS = frozenset(key.value for key in TransitionKey)
+_KNOWN_STATE_KEYS = frozenset(state.value for state in MAPPED_STATES)
+_KNOWN_TRANSITION_KEYS = frozenset(key.value for key in TransitionKey)
 
 
 @dataclass(frozen=True)
@@ -84,8 +84,16 @@ def _scope(config: Config, project_id: str | None) -> _Scope:
         tables[table] = base if override is None else {**base, **override}
     # Keys the orchestrator does not know are reported by the schema; the mapping ignores them.
     return _Scope(
-        {WorkflowState(key): names for key, names in tables["states"].items() if key in _STATES},
-        {TransitionKey(key): name for key, name in tables["transitions"].items() if key in _KEYS},
+        {
+            WorkflowState(key): names
+            for key, names in tables["states"].items()
+            if key in _KNOWN_STATE_KEYS
+        },
+        {
+            TransitionKey(key): name
+            for key, name in tables["transitions"].items()
+            if key in _KNOWN_TRANSITION_KEYS
+        },
         tables["model"],
     )
 

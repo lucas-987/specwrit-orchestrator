@@ -35,16 +35,20 @@ MAX_TICKETS = 12
 _EARLIER = ENTERED - timedelta(days=1)
 _ENTRIES = (ENTERED, ENTERED, _EARLIER, NOW - timedelta(minutes=5))
 _ABSENT_TICKET = "ALPHA-999"
-_STATES = tuple(WorkflowState)
+_ALL_STATES = tuple(WorkflowState)
 _DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
-_TERMINAL = tuple(state for state in AttemptState if state.is_terminal)
-_RESUMABLE_STATES = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
+_TERMINAL_STATES = tuple(state for state in AttemptState if state.is_terminal)
+_TICKET_SESSION_INTERRUPTIONS = (
+    AttemptState.AGENT_STOPPED,
+    AttemptState.FAILED,
+    AttemptState.USAGE_LIMITED,
+)
 _TICKET_SITUATIONS = (
     Situation.START_TICKET,
     Situation.RESUME_TICKET,
     Situation.ADDRESS_REVIEW,
 )
-_MOVES_OWED = (
+_PENDING_TRANSITIONS = (
     TransitionKey.START,
     TransitionKey.RESUME,
     TransitionKey.SUBMIT,
@@ -108,8 +112,8 @@ def _in_state(builder: SnapshotBuilder, state: WorkflowState) -> SnapshotBuilder
 # What a milestone draws its ticket states from: a mix, one state, or only delivered ones, so
 # that the rows needing uniform tickets (planned, done, merged) are reached.
 _STATE_POOLS: tuple[tuple[WorkflowState, ...], ...] = (
-    _STATES,
-    _STATES,
+    _ALL_STATES,
+    _ALL_STATES,
     (WorkflowState.READY_TO_PICK, WorkflowState.NOT_READY),
     _DELIVERED,
     (WorkflowState.FINISHED,),
@@ -142,7 +146,7 @@ def _owed(rng: Random, keys: tuple[str, ...], calm: bool) -> tuple[TrackerAction
     for _ in range(0 if calm and not _chance(rng, 4) else rng.randint(0, 3)):
         issue = TicketKey(rng.choice(issues))
         if rng.randrange(2) == 0:
-            actions.append(MoveTicket(ticket=issue, transition=rng.choice(_MOVES_OWED)))
+            actions.append(MoveTicket(ticket=issue, transition=rng.choice(_PENDING_TRANSITIONS)))
         else:
             actions.append(PostComment(issue=issue, text=rng.choice(_COMMENTS)))
     return tuple(actions)
@@ -221,10 +225,10 @@ def _with_attempts(
             count = rng.randint(1, 3)
             for position in range(count):
                 last = position == count - 1
-                state = rng.choice((*AttemptState,) if last and active_left else _TERMINAL)
+                state = rng.choice((*AttemptState,) if last and active_left else _TERMINAL_STATES)
                 if last and calm and states.get(key or "") is WorkflowState.BEING_WORKED:
                     # A session that ended without delivering: the ticket can be resumed.
-                    state = rng.choice((*_RESUMABLE_STATES, state))
+                    state = rng.choice((*_TICKET_SESSION_INTERRUPTIONS, state))
                 if not state.is_terminal:
                     active_left = False
                 if key is None:

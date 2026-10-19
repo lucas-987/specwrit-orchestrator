@@ -36,10 +36,10 @@ class AttemptState(StrEnum):
 
     @property
     def is_terminal(self) -> bool:
-        return self not in _ACTIVE
+        return self not in _ACTIVE_STATES
 
 
-_ACTIVE = frozenset(
+_ACTIVE_STATES = frozenset(
     (
         AttemptState.REQUESTED,
         AttemptState.PREPARING,

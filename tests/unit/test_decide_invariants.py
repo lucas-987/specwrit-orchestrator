@@ -42,8 +42,12 @@ PROPERTY = settings(
 )
 
 _DELIVERED = (WorkflowState.AWAITING_REVIEW, WorkflowState.FINISHED)
-_RESUMABLE_STATES = (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
-_REVIEW_SESSION_AGAIN_AFTER = (AttemptState.AGENT_STOPPED, AttemptState.FAILED)
+_TICKET_SESSION_INTERRUPTIONS = (
+    AttemptState.AGENT_STOPPED,
+    AttemptState.FAILED,
+    AttemptState.USAGE_LIMITED,
+)
+_REVIEW_SESSION_INTERRUPTIONS = (AttemptState.AGENT_STOPPED, AttemptState.FAILED)
 
 
 def _tickets(snapshot: Snapshot) -> dict[TicketKey, tuple[Milestone, Ticket]]:
@@ -149,7 +153,7 @@ def _may_resume(snapshot: Snapshot, backoff: timedelta, budget: int, ticket: Tic
         ticket.state is WorkflowState.BEING_WORKED
         and last is not None
         and last.situation in (Situation.START_TICKET, Situation.RESUME_TICKET)
-        and last.state in _RESUMABLE_STATES
+        and last.state in _TICKET_SESSION_INTERRUPTIONS
         and last.ended_at is not None
         and last.ended_at + backoff <= snapshot.now
         and (last.state is AttemptState.USAGE_LIMITED or budget > 0)
@@ -168,7 +172,7 @@ def _may_address(
         ticket.state is WorkflowState.BEING_WORKED
         and last is not None
         and last.situation is Situation.ADDRESS_REVIEW
-        and last.state in _REVIEW_SESSION_AGAIN_AFTER
+        and last.state in _REVIEW_SESSION_INTERRUPTIONS
         and last.ended_at is not None
         and last.ended_at + backoff <= snapshot.now
     )
