@@ -58,6 +58,7 @@ async def test_a_second_container_with_the_same_session_name_is_refused() -> Non
         SessionId("ALPHA-10"),
         ContainerRole.RUNNER,
     )
+    assert str(caught.value) == "a runner container of the session ALPHA-10 already exists"
     assert [s.image for s in engine.started] == ["agent-runner"]
 
 
@@ -107,6 +108,7 @@ async def test_stopping_or_removing_a_container_that_does_not_exist_is_refused()
             SessionId("ALPHA-10"),
             ContainerRole.RUNNER,
         )
+        assert str(refused.value) == "no runner container of the session ALPHA-10"
     assert engine.stopped == []
     assert engine.removed == []
 

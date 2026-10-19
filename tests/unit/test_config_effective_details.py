@@ -78,7 +78,11 @@ def test_a_project_entry_built_by_hand_without_an_image_names_its_path(
     with pytest.raises(IncompleteProjectEntry) as refused:
         effective(config, "alpha")
 
-    assert refused.value.where == f"projects.alpha.runner.{group}.local.image"
+    where = f"projects.alpha.runner.{group}.local.image"
+    assert refused.value.where == where
+    assert str(refused.value) == (
+        f"{where} is missing: a project entry replaces the global one as a whole"
+    )
 
 
 def test_a_situation_keeps_its_own_timeout(global_runner_config: dict[str, Any]) -> None:
@@ -107,6 +111,7 @@ def test_a_situation_preparing_with_an_unknown_maintenance_profile_names_it(
         resolve(effective(config, "alpha"))
 
     assert refused.value.profile == "ghost"
+    assert str(refused.value) == "the maintenance profile 'ghost' does not exist"
 
 
 @pytest.mark.parametrize(

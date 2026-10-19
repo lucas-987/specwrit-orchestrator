@@ -19,6 +19,7 @@ class InvalidValue(ValueError):
         super().__init__(f"{value!r} is not a valid {kind.__name__}{detail}")
         self.value = value
         self.kind = kind
+        self.hint = hint
 
 
 def _check(text: object, pattern: re.Pattern[str], kind: type) -> re.Match[str]:

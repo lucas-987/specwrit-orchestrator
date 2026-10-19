@@ -80,6 +80,7 @@ def test_a_value_fills_its_placeholder_and_never_adds_an_argument(
             render(template, {"ticket": TicketKey(ticket)})
 
         assert (refused.value.value, refused.value.kind) == (ticket, TicketKey)
+        assert str(refused.value) == f"{ticket!r} is not a valid TicketKey"
     else:
         assert render(template, {"ticket": TicketKey(ticket)}) == expected
 
@@ -112,6 +113,7 @@ def test_a_placeholder_without_value_is_an_error() -> None:
         render(["{ticket}", "{session}"], {"ticket": TICKET})
 
     assert refused.value.name == "session"
+    assert str(refused.value) == "no value for the placeholder {session}"
 
 
 def test_a_placeholder_outside_the_closed_set_is_an_error() -> None:
@@ -119,6 +121,7 @@ def test_a_placeholder_outside_the_closed_set_is_an_error() -> None:
         render_text("{ticket_title}", ALL_VALUES)
 
     assert refused.value.name == "ticket_title"
+    assert str(refused.value) == "unknown placeholder {ticket_title}"
 
 
 def test_a_raw_string_is_not_a_value() -> None:
@@ -215,6 +218,7 @@ def test_a_situation_without_a_spec_does_not_resolve() -> None:
         resolve_situation("address_review", {}, {"implement": None}, DEFAULT_TIMEOUT)
 
     assert refused.value.situation == "address_review"
+    assert str(refused.value) == "the situation address_review names no profile"
 
 
 def test_a_situation_naming_an_unknown_profile_does_not_resolve() -> None:
@@ -224,6 +228,7 @@ def test_a_situation_naming_an_unknown_profile_does_not_resolve() -> None:
         )
 
     assert (refused.value.situation, refused.value.profile) == ("start_ticket", "ghost")
+    assert str(refused.value) == "the situation start_ticket names the unknown profile 'ghost'"
 
 
 def test_an_unknown_situation_does_not_resolve() -> None:
@@ -231,3 +236,4 @@ def test_an_unknown_situation_does_not_resolve() -> None:
         resolve_situation("deploy", SPECS, {"implement": None}, DEFAULT_TIMEOUT)
 
     assert refused.value.situation == "deploy"
+    assert str(refused.value) == "'deploy' is not a situation"

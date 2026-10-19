@@ -34,6 +34,7 @@ def test_a_malformed_duration_is_refused(text: str) -> None:
         parse_duration(text)
 
     assert refused.value.text == text
+    assert str(refused.value) == f"{text!r} is not a duration such as '90s', '3m', '2h' or '30d'"
 
 
 def test_a_duration_too_large_to_represent_is_refused() -> None:
@@ -68,3 +69,4 @@ def test_a_malformed_size_is_refused(text: str) -> None:
         parse_size(text)
 
     assert refused.value.text == text
+    assert str(refused.value) == f"{text!r} is not a size such as '64KB' or '10GB'"

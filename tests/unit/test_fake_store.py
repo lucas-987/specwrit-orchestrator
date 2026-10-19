@@ -112,6 +112,7 @@ def test_removing_an_action_of_an_unknown_attempt_is_refused() -> None:
         store.remove_pending(SESSION, Attempt(1), SUBMIT)
 
     assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(1))
+    assert str(caught.value) == "no attempt 1 of the session ALPHA-10"
 
 
 def test_the_transitions_of_an_attempt_are_numbered_and_chained_in_order() -> None:
@@ -284,3 +285,4 @@ def test_marking_an_unknown_notification_is_refused(call: str) -> None:
             store.mark_failed(7, "x")
 
     assert caught.value.notification == 7
+    assert str(caught.value) == "no notification 7 in the outbox"

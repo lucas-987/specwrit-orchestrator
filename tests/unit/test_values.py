@@ -14,11 +14,13 @@ from orchestrator.core.model.values import (
 )
 
 
-def assert_refused(kind: type, raw: object) -> None:
+def assert_refused(kind: type, raw: object, hint: str | None = None) -> None:
     with pytest.raises(InvalidValue) as refused:
         kind(raw)
 
-    assert (refused.value.value, refused.value.kind) == (raw, kind)
+    detail = "" if hint is None else f" ({hint})"
+    assert (refused.value.value, refused.value.kind, refused.value.hint) == (raw, kind, hint)
+    assert str(refused.value) == f"{raw!r} is not a valid {kind.__name__}{detail}"
 
 
 @pytest.mark.parametrize("text", ["ALPHA-12", "A1-1", "AB-0", "X9Y-100"])
@@ -95,7 +97,7 @@ def test_attempt_accepts_positive_integers(number: int) -> None:
 
 @pytest.mark.parametrize("number", [0, -1, True, "1", 1.5])
 def test_attempt_refuses_other_values(number: object) -> None:
-    assert_refused(Attempt, number)
+    assert_refused(Attempt, number, "a positive integer")
 
 
 @pytest.mark.parametrize("text", ["/", "/srv/workspace", "/a/b.c_d-e", "/srv/ws/"])
@@ -104,11 +106,22 @@ def test_workspace_path_accepts_absolute_paths(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["", "srv/ws", "./ws", "/srv/ws with space", "/srv/$HOME", "/srv/..", "/../x", "/a;b", "/a\n"],
+    "text", ["", "srv/ws", "./ws", "/srv/ws with space", "/srv/$HOME", "/a;b", "/a\n"]
 )
 def test_workspace_path_refuses_other_shapes(text: str) -> None:
     assert_refused(WorkspacePath, text)
+
+
+@pytest.mark.parametrize("text", ["/srv/..", "/../x"])
+def test_workspace_path_refuses_a_parent_segment(text: str) -> None:
+    assert_refused(WorkspacePath, text, "no '..' segment")
+
+
+def test_a_refusal_says_the_value_the_type_and_what_the_shape_requires() -> None:
+    with pytest.raises(InvalidValue) as refused:
+        Attempt(0)
+
+    assert str(refused.value) == "0 is not a valid Attempt (a positive integer)"
 
 
 @pytest.mark.parametrize("text", ["db", "postgres-16", "a.b_c"])
