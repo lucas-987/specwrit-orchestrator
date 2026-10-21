@@ -20,6 +20,16 @@ class NoSuchAttempt(LookupError):
         self.attempt = attempt
 
 
+class AttemptRefused(ValueError):
+    """The record cannot be saved: its number skips one, or its milestone has another active
+    attempt."""
+
+    def __init__(self, session: SessionId, attempt: Attempt, why: str) -> None:
+        super().__init__(f"attempt {attempt} of the session {session} cannot be saved: {why}")
+        self.session = session
+        self.attempt = attempt
+
+
 class NoSuchNotification(LookupError):
     """The outbox holds no notification with this id."""
 
@@ -78,7 +88,10 @@ class Store(Protocol):
     """Writes are small, local and from one writer.
 
     `save_attempt` inserts the record of `(session, number)` or replaces it in place: its state,
-    outcome and pending actions are stored together. `remove_pending` drops the first pending
+    outcome and pending actions are stored together. A new record must be numbered one above
+    the last attempt of its session (1 for the first), and a record in a non-terminal state must
+    be the only one of its project's milestone: `save_attempt` raises `AttemptRefused` otherwise
+    and stores nothing. `remove_pending` drops the first pending
     action equal to the one given, none when it is not pending; `remove_pending` and
     `record_transition` raise `NoSuchAttempt` for an unknown attempt. `mark_sent` and
     `mark_failed` raise `NoSuchNotification` for an unknown id.
