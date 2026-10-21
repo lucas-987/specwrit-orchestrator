@@ -293,15 +293,16 @@ async def test_a_global_transition_in_a_workflow_of_one_status_has_no_source(
     assert await c.tracker.transitions("TEST") == []
 
 
+@pytest.mark.parametrize("read", ["statuses", "issue_types"])
 async def test_a_project_without_issue_types_has_no_status_and_no_issue_type(
-    connect: Connect,
+    connect: Connect, read: str
 ) -> None:
     c = await connect(
         Exchange(f"{PROJECT}/statuses", body=[]),
         Exchange(PROJECT, query={"expand": "issueTypes"}, body={"id": "7", "issueTypes": []}),
     )
 
-    assert (await c.tracker.statuses("TEST"), await c.tracker.issue_types("TEST")) == ([], [])
+    assert await getattr(c.tracker, read)("TEST") == []
 
 
 @pytest.mark.parametrize(
@@ -312,6 +313,11 @@ async def test_a_project_without_issue_types_has_no_status_and_no_issue_type(
             {"issueTypeMappings": {"1": "B", "2": "C", "3": "B"}},
             ["B", "C"],
             id="only-the-mapped-workflows-listed-once",
+        ),
+        pytest.param(
+            {"defaultWorkflow": None, "issueTypeMappings": {"1": None, "2": "B"}},
+            ["B"],
+            id="null-names-are-left-out",
         ),
     ],
 )
@@ -329,8 +335,19 @@ async def test_a_scheme_names_the_workflows_it_has(
     assert c.replay.requests[-1].body == {"workflowNames": names}
 
 
-async def test_a_scheme_without_any_workflow_is_reported_as_no_scheme(connect: Connect) -> None:
-    c = await connect(project_exchange(), scheme_exchange({"issueTypeMappings": {}}))
+@pytest.mark.parametrize(
+    "scheme",
+    [
+        pytest.param({"issueTypeMappings": {}}, id="no-default-and-no-mapping"),
+        pytest.param(
+            {"defaultWorkflow": None, "issueTypeMappings": {"1": None}}, id="only-null-names"
+        ),
+    ],
+)
+async def test_a_scheme_without_any_workflow_is_reported_as_no_scheme(
+    connect: Connect, scheme: dict[str, Any]
+) -> None:
+    c = await connect(project_exchange(), scheme_exchange(scheme))
 
     with pytest.raises(NoWorkflowScheme) as raised:
         await c.tracker.transitions("TEST")
@@ -395,6 +412,15 @@ async def test_a_project_key_the_site_does_not_know_is_reported_naming_the_key(
             id="messages-and-field-errors",
         ),
         pytest.param({}, "Jira answered 403", id="no-message"),
+        pytest.param(
+            {"errorMessages": "Forbidden."}, "Jira answered 403", id="messages-not-a-list"
+        ),
+        pytest.param({"errors": ["Not allowed."]}, "Jira answered 403", id="errors-not-an-object"),
+        pytest.param(
+            {"errorMessages": ["Forbidden.", 2], "errors": {"a": None, "b": "Not allowed."}},
+            "Jira answered 403: Forbidden.; Not allowed.",
+            id="entries-that-are-not-text-are-left-out",
+        ),
         pytest.param(["not", "an", "object"], "Jira answered 403", id="body-not-an-object"),
     ],
 )
@@ -453,7 +479,10 @@ async def test_a_credential_variable_unset_stops_the_connection_naming_it(
     with pytest.raises(MissingCredential) as raised:
         await connect(environ={"SVC_EMAIL": "service@example.org"})
 
-    assert (raised.value.variables, "s3cret-token" in str(raised.value)) == (("SVC_TOKEN",), False)
+    assert (raised.value.variables, str(raised.value)) == (
+        ("SVC_TOKEN",),
+        "tracker credentials missing from the environment: SVC_TOKEN",
+    )
 
 
 async def test_a_refusal_other_than_404_on_the_project_is_not_reported_as_an_unknown_project(
@@ -567,9 +596,23 @@ async def test_a_refusal_of_a_later_read_of_the_workflow_is_not_an_unknown_proje
             id="mappings-not-an-object",
         ),
         pytest.param(
-            one_workflow([status(1, "Open")], [directed("Close", [1], 9)]),
+            [
+                project_exchange(),
+                scheme_exchange({"defaultWorkflow": "A"}),
+                workflows_exchange(
+                    ["A"],
+                    [status(1, "Open")],
+                    [
+                        {
+                            "name": "A",
+                            "statuses": [status(1, "Open")],
+                            "transitions": [directed("Close", [1], 9)],
+                        }
+                    ],
+                ),
+            ],
             "transitions",
-            'no "r9"',
+            'no status "r9" for workflow "A"',
             id="transition-to-a-status-the-answer-does-not-list",
         ),
     ],
@@ -585,8 +628,17 @@ async def test_an_answer_not_in_the_expected_shape_is_reported_naming_the_read(
     assert str(raised.value) == f'Jira\'s answer to {read} of "TEST" was not recognised: {detail}'
 
 
-def test_every_error_of_the_adapter_is_a_jira_error() -> None:
-    assert all(
-        issubclass(error, JiraError)
-        for error in (UnknownProject, NoWorkflowScheme, UnexpectedAnswer, UnrecognisedAnswer)
-    )
+@pytest.mark.parametrize(
+    "exchange",
+    [
+        pytest.param(Exchange("/rest/api/3/issueLinkType", status=403, body={}), id="refusal"),
+        pytest.param(Exchange("/rest/api/3/issueLinkType", body={}), id="unrecognised-answer"),
+    ],
+)
+async def test_a_caller_handling_jira_error_catches_a_failure_of_a_read(
+    connect: Connect, exchange: Exchange
+) -> None:
+    c = await connect(exchange)
+
+    with pytest.raises(JiraError):
+        await c.tracker.link_types("TEST")

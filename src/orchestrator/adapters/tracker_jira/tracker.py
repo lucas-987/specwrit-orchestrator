@@ -71,12 +71,15 @@ class JiraTracker:
             if not schemes["values"]:
                 raise NoWorkflowScheme(project_key)
             scheme = schemes["values"][0]["workflowScheme"]
-            # Both fields are optional in a scheme: a scheme may map only some issue types.
+            # Both fields are optional in a scheme, and may be null: a scheme may map only some
+            # issue types.
             names = _unique(
-                [
-                    *([scheme["defaultWorkflow"]] if "defaultWorkflow" in scheme else []),
+                name
+                for name in [
+                    scheme.get("defaultWorkflow"),
                     *scheme.get("issueTypeMappings", {}).values(),
                 ]
+                if isinstance(name, str)
             )
             if not names:
                 raise NoWorkflowScheme(project_key)
@@ -164,12 +167,19 @@ def _basic(credentials: Credentials) -> str:
     return "Basic " + base64.b64encode(pair).decode()
 
 
+class _UnlistedStatus(Exception):
+    def __init__(self, reference: str, workflow: str) -> None:
+        super().__init__(f'no status "{reference}" for workflow "{workflow}"')
+
+
 @contextmanager
 def _recognised(read: str, key: str) -> Iterator[None]:
     """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`; the shapes of
     some answers are not confirmed against a real site."""
     try:
         yield
+    except _UnlistedStatus as bad:
+        raise UnrecognisedAnswer(f'{read} of "{key}"', str(bad)) from bad
     except (KeyError, TypeError, AttributeError) as bad:
         detail = f'no "{bad.args[0]}"' if isinstance(bad, KeyError) else "unexpected structure"
         raise UnrecognisedAnswer(f'{read} of "{key}"', detail) from bad
@@ -186,7 +196,12 @@ def _unique(names: Iterable[str]) -> list[str]:
 def _messages(body: Any) -> list[str]:
     if not isinstance(body, dict):
         return []
-    return [*body.get("errorMessages", []), *body.get("errors", {}).values()]
+    messages, fields = body.get("errorMessages"), body.get("errors")
+    texts = [
+        *(messages if isinstance(messages, list) else []),
+        *(fields.values() if isinstance(fields, dict) else []),
+    ]
+    return [text for text in texts if isinstance(text, str)]
 
 
 def _workflow_transitions(
@@ -194,15 +209,19 @@ def _workflow_transitions(
 ) -> Iterable[Transition]:
     """The initial transition, which creates an issue, has no source status and is left out; a
     global one is available from every status of the workflow but its target."""
+
+    def name_of(reference: str) -> str:
+        if reference not in status_names:
+            raise _UnlistedStatus(reference, workflow["name"])
+        return status_names[reference]
+
     for transition in workflow["transitions"]:
-        target = status_names[transition["toStatusReference"]]
+        target = name_of(transition["toStatusReference"])
         match transition["type"]:
             case "DIRECTED":
-                sources = [
-                    status_names[link["fromStatusReference"]] for link in transition["links"]
-                ]
+                sources = [name_of(link["fromStatusReference"]) for link in transition["links"]]
             case "GLOBAL":
-                every = (status_names[status["statusReference"]] for status in workflow["statuses"])
+                every = (name_of(status["statusReference"]) for status in workflow["statuses"])
                 sources = [name for name in every if name != target]
             case _:
                 continue
