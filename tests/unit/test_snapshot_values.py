@@ -96,6 +96,9 @@ def attempt() -> TicketAttempt:
         situation=Situation.START_TICKET,
         state=AttemptState.COLLECTING,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
         request_state_entered_at=NOW,
         pending_tracker_actions=(move(),),
         exit_code=0,
@@ -207,6 +210,9 @@ def test_the_id_of_the_third_attempt_of_a_publishing_session() -> None:
         milestone=Milestone("M3"),
         state=AttemptState.RUNNING,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
     )
 
     assert publishing.id == "alpha-m3-publish-a3"
@@ -225,6 +231,9 @@ def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
         situation=Situation.START_TICKET,
         state=AttemptState.REQUESTED,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
     )
 
     assert (
@@ -236,8 +245,10 @@ def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
         record.started_at,
         record.ended_at,
         record.exit_code,
+        record.container_id,
+        record.sidecar_id,
         record.output,
-    ) == (None, None, None, (), True, None, None, None, None)
+    ) == (None, None, None, (), True, None, None, None, None, None, None)
 
 
 def test_the_situations_are_the_four_of_the_profiles() -> None:

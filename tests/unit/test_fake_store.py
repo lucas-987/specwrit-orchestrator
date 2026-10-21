@@ -43,6 +43,9 @@ def record(
         situation=Situation.START_TICKET,
         state=state,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude", "-p"),
         pending_tracker_actions=pending,
     )
 

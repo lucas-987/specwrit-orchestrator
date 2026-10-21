@@ -29,6 +29,9 @@ def a_ticket_record(situation: TicketSituation) -> TicketAttempt:
         situation=situation,
         state=AttemptState.REQUESTED,
         requested_at=REQUESTED_AT,
+        profile="work",
+        image="agent-runner",
+        argv=("claude", "-p"),
     )
 
 
@@ -39,6 +42,9 @@ def a_publishing_record() -> PublishingAttempt:
         milestone=Milestone("M1"),
         state=AttemptState.REQUESTED,
         requested_at=REQUESTED_AT,
+        profile="work",
+        image="agent-runner",
+        argv=("claude", "-p"),
     )
 
 

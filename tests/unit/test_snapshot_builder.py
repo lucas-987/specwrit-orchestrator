@@ -34,8 +34,11 @@ from orchestrator.core.model.values import (
 )
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.snapshots import (
+    ARGV,
     ENTERED,
+    IMAGE,
     NOW,
+    PROFILE,
     NoAttemptGiven,
     NoMilestoneGiven,
     NotAnOutcome,
@@ -384,6 +387,9 @@ def test_a_running_attempt_of_a_ticket_is_in_its_situation_with_a_container() ->
             situation=Situation.START_TICKET,
             state=AttemptState.RUNNING,
             requested_at=NOW - timedelta(hours=2),
+            profile=PROFILE,
+            image=IMAGE,
+            argv=ARGV,
             request_state_entered_at=ENTERED,
             started_at=NOW - timedelta(hours=1),
         ),
@@ -447,6 +453,9 @@ def test_a_publishing_attempt_is_of_the_current_milestone_and_has_no_ticket() ->
             milestone=M3,
             state=AttemptState.REQUESTED,
             requested_at=NOW - timedelta(hours=2),
+            profile=PROFILE,
+            image=IMAGE,
+            argv=ARGV,
         ),
     )
 
