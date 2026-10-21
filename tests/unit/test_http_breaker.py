@@ -187,6 +187,21 @@ def test_a_failed_reconcile_after_the_cooldown_opens_the_breaker_again_at_once()
     assert refuses(b)
 
 
+def test_a_call_outside_a_reconcile_is_refused_while_the_breaker_is_open_after_a_failed_trial() -> (
+    None
+):
+    clock = FakeClock()
+    b = breaker(clock)
+    open_it(b)
+    clock.advance(COOLDOWN)
+    failed_reconcile(b)
+
+    with pytest.raises(PeerUnavailable) as raised:
+        b.before_call()
+
+    assert (raised.value.peer, raised.value.reason) == ("tracker", "circuit breaker open")
+
+
 def test_the_cooldown_restarts_when_the_breaker_opens_again() -> None:
     clock = FakeClock()
     b = breaker(clock)

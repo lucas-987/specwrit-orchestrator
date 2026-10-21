@@ -35,13 +35,17 @@ class CircuitBreaker:
     def reconcile(self) -> Iterator[None]:
         self._called = False
         self._failed = False
-        self._trial = self._opened_at is not None and self._clock.now() - self._opened_at >= (
-            self._cooldown
-        )
+        self._trial = self._cooldown_elapsed()
         try:
             yield
         finally:
             self._settle()
+            self._trial = False
+
+    def _cooldown_elapsed(self) -> bool:
+        if self._opened_at is None:
+            return False
+        return self._clock.now() - self._opened_at >= self._cooldown
 
     def before_call(self) -> None:
         if self._opened_at is not None and not self._trial:
