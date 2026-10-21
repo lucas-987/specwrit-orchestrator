@@ -17,7 +17,8 @@ class CircuitBreaker:
     again.
 
     A reconcile fails when one of its calls failed after its retries. A reconcile that sent no
-    call says nothing about the peer. Reconciles do not overlap on one breaker.
+    call says nothing about the peer. Reconciles do not overlap on one breaker. A call made
+    outside `reconcile()` is not counted, and is refused while the breaker is open.
     """
 
     def __init__(self, peer: str, *, failures: int, cooldown: timedelta, clock: Clock) -> None:

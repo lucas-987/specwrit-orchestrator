@@ -341,7 +341,7 @@ async def test_a_write_can_use_another_method(serve: Serve, harness: Build) -> N
 
     await h.client.write("/issues/X-1", body={"fields": {}}, method="PUT")
 
-    assert [r.method for r in peer.requests] == ["PUT"]
+    assert peer.requests == [Received("PUT", "/issues/X-1", {}, {"fields": {}})]
 
 
 @pytest.mark.parametrize(
