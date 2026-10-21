@@ -1,6 +1,7 @@
 """A local server that replays recorded Jira exchanges: each request is answered by the first
 exchange with the same method, path, query and body."""
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +15,8 @@ FIXTURES = Path(__file__).parent.parent / "fixtures" / "jira"
 
 @dataclass
 class Exchange:
-    """`times` bounds how often the exchange answers; None means every time."""
+    """`times` bounds how often the exchange answers; None means every time. With `hang`, the
+    request is held until the replay stops and never answered."""
 
     path: str
     status: int = 200
@@ -23,6 +25,7 @@ class Exchange:
     query: dict[str, str] = field(default_factory=dict)
     request_body: Any = None
     times: int | None = None
+    hang: bool = False
 
     @staticmethod
     def recorded(name: str) -> "Exchange":
@@ -56,12 +59,14 @@ class Seen:
 
 
 class JiraReplay:
-    """Answers 501 to a request no exchange matches. `requests` lists what it received."""
+    """Answers 501 to a request no exchange matches. `requests` lists what it received, with the
+    path as sent (percent-encoding kept)."""
 
     def __init__(self, *exchanges: Exchange) -> None:
         self._exchanges = list(exchanges)
         self.requests: list[Seen] = []
         self.url = ""
+        self._release = asyncio.Event()
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._handle)
         self._server = TestServer(app)
@@ -71,18 +76,23 @@ class JiraReplay:
         self.url = str(self._server.make_url("")).rstrip("/")
 
     async def stop(self) -> None:
+        self._release.set()
         await self._server.close()
 
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         raw = await request.read()
+        path = request.rel_url.raw_path
         query = dict(request.query)
         body = json.loads(raw or "null")
         self.requests.append(
-            Seen(request.method, request.path, query, body, request.headers.get("Authorization"))
+            Seen(request.method, path, query, body, request.headers.get("Authorization"))
         )
         for exchange in self._exchanges:
-            if exchange.matches(request.method, request.path, query, body):
+            if exchange.matches(request.method, path, query, body):
                 if exchange.times is not None:
                     exchange.times -= 1
+                if exchange.hang:
+                    await self._release.wait()
+                    return web.Response(status=500)
                 return web.json_response(exchange.body, status=exchange.status)
-        return web.Response(status=501, text=f"no exchange for {request.method} {request.path}")
+        return web.Response(status=501, text=f"no exchange for {request.method} {path}")

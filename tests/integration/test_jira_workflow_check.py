@@ -24,7 +24,15 @@ def mapped_like_the_recorded_board(minimal_config: dict[str, Any]) -> dict[str, 
     return document
 
 
-async def problems_of_board(minimal_config: dict[str, Any], workflows: str) -> list[Problem]:
+def workflows_without(transition: str) -> Exchange:
+    """The recorded workflows with every transition named `transition` removed."""
+    exchange = Exchange.recorded("workflows-test")
+    for workflow in exchange.body["workflows"]:
+        workflow["transitions"] = [t for t in workflow["transitions"] if t["name"] != transition]
+    return exchange
+
+
+async def problems_of_board(minimal_config: dict[str, Any], workflows: Exchange) -> list[Problem]:
     replay = JiraReplay(
         *(
             Exchange.recorded(name)
@@ -33,9 +41,9 @@ async def problems_of_board(minimal_config: dict[str, Any], workflows: str) -> l
                 "project-test-statuses",
                 "workflowscheme-project-test",
                 "issuelinktype",
-                workflows,
             )
-        )
+        ),
+        workflows,
     )
     await replay.start()
     try:
@@ -52,13 +60,13 @@ async def problems_of_board(minimal_config: dict[str, Any], workflows: str) -> l
 async def test_the_recorded_board_of_the_mapping_reports_no_problem(
     minimal_config: dict[str, Any],
 ) -> None:
-    assert await problems_of_board(minimal_config, "workflows-test") == []
+    assert await problems_of_board(minimal_config, Exchange.recorded("workflows-test")) == []
 
 
 async def test_a_recorded_board_without_the_complete_transition_reports_it_at_finish(
     minimal_config: dict[str, Any],
 ) -> None:
-    problems = await problems_of_board(minimal_config, "workflows-test-without-complete")
+    problems = await problems_of_board(minimal_config, workflows_without("Complete"))
 
     assert problems == [
         Problem(
