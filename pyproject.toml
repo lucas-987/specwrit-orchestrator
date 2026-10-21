@@ -72,6 +72,7 @@ skip_covered = true
 [tool.coverage_floors]
 "src/orchestrator/core/" = 90
 "src/orchestrator/config/" = 90
+"src/orchestrator/adapters/" = 90
 
 # Share of mutants killed per path prefix, checked by scripts/check_mutation_floors.py after
 # `mutmut run`.

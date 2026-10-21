@@ -47,7 +47,7 @@ from orchestrator.core.ports.store import (
 )
 from orchestrator.redaction import Redactor
 
-KILL_SWITCH = "kill_switch"
+_KILL_SWITCH = "kill_switch"
 
 _TICKET_SITUATIONS: dict[str, TicketSituation] = {
     "start_ticket": Situation.START_TICKET,
@@ -341,14 +341,14 @@ class SqliteStore:
 
     def kill_switch(self) -> bool:
         row = self._conn.execute(
-            "SELECT value_json FROM flag WHERE name = ?", (KILL_SWITCH,)
+            "SELECT value_json FROM flag WHERE name = ?", (_KILL_SWITCH,)
         ).fetchone()
         return row is not None and bool(json.loads(row[0]))
 
     def set_kill_switch(self, on: bool) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO flag (name, value_json, updated_at) VALUES (?, ?, ?)",
-            (KILL_SWITCH, json.dumps(on), time_text(self._clock.now())),
+            (_KILL_SWITCH, json.dumps(on), time_text(self._clock.now())),
         )
 
     # Decision journal

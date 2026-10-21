@@ -91,10 +91,15 @@ class Store(Protocol):
     outcome and pending actions are stored together. A new record must be numbered one above
     the last attempt of its session (1 for the first), and a record in a non-terminal state must
     be the only one of its project's milestone: `save_attempt` raises `AttemptRefused` otherwise
-    and stores nothing. `remove_pending` drops the first pending
-    action equal to the one given, none when it is not pending; `remove_pending` and
-    `record_transition` raise `NoSuchAttempt` for an unknown attempt. `mark_sent` and
-    `mark_failed` raise `NoSuchNotification` for an unknown id.
+    and stores nothing. `remove_pending` drops the first pending action equal to the one given,
+    none when it is not pending; `remove_pending` and `record_transition` raise `NoSuchAttempt`
+    for an unknown attempt. `mark_sent` and `mark_failed` raise `NoSuchNotification` for an
+    unknown id.
+
+    A durable store also enforces the rules of its tables, which the in-memory fake does not:
+    `set_pause` refuses a manual pause that has an `until` and a usage-limit pause without one,
+    and `enqueue` refuses a second notification with the same event, subject and creation time
+    (the SQLite store raises `sqlite3.IntegrityError` for both).
     """
 
     def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]: ...

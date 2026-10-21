@@ -1,8 +1,10 @@
 """What the `Store` protocol promises, proven against the in-memory fake and the SQLite store."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -128,8 +130,10 @@ def test_a_publishing_attempt_is_stored_without_a_ticket(store: Store) -> None:
     [Situation.START_TICKET, Situation.RESUME_TICKET, Situation.ADDRESS_REVIEW],
     ids=lambda situation: situation.value,
 )
-def test_a_ticket_attempt_is_read_back_in_its_situation(store: Store, situation: Situation) -> None:
-    assert situation is not Situation.PUBLISH_MILESTONE
+def test_a_ticket_attempt_is_read_back_in_its_situation(
+    store: Store,
+    situation: Literal[Situation.START_TICKET, Situation.RESUME_TICKET, Situation.ADDRESS_REVIEW],
+) -> None:
     sent = record(situation=situation)
 
     store.save_attempt(ALPHA, sent)
@@ -143,10 +147,28 @@ def test_saving_an_attempt_again_replaces_it_in_place(store: Store) -> None:
 
     store.save_attempt(ALPHA, record(1, state=AttemptState.CANCELLED))
 
-    assert [(a.attempt, a.state) for a in store.attempts(ALPHA)] == [
-        (Attempt(1), AttemptState.CANCELLED),
-        (Attempt(2), AttemptState.RUNNING),
-    ]
+    assert store.attempts(ALPHA) == (
+        record(1, state=AttemptState.CANCELLED),
+        record(2),
+    )
+
+
+def test_saving_an_attempt_again_keeps_its_transitions(store: Store) -> None:
+    store.save_attempt(ALPHA, record(1))
+    store.record_transition(SESSION, Attempt(1), AttemptState.REQUESTED, NOW, "asked")
+
+    store.save_attempt(ALPHA, record(1, state=AttemptState.COLLECTING))
+
+    assert store.transitions(SESSION, Attempt(1)) == (
+        AttemptTransition(
+            attempt_id="ALPHA-10-a1",
+            seq=1,
+            from_state=None,
+            to_state=AttemptState.REQUESTED,
+            at=NOW,
+            reason="asked",
+        ),
+    )
 
 
 def test_the_attempts_of_a_project_are_not_those_of_another(store: Store) -> None:
@@ -164,7 +186,7 @@ def test_an_attempt_that_skips_a_number_is_refused_and_not_stored(store: Store) 
     assert str(caught.value) == (
         "attempt 3 of the session ALPHA-10 cannot be saved: the next attempt is 2"
     )
-    assert [a.attempt for a in store.attempts(ALPHA)] == [Attempt(1)]
+    assert store.attempts(ALPHA) == (record(1, state=AttemptState.FAILED),)
 
 
 def test_the_first_attempt_of_a_session_cannot_be_numbered_above_one(store: Store) -> None:
@@ -187,7 +209,7 @@ def test_a_second_attempt_of_a_milestone_cannot_start_while_one_is_active(store:
         "attempt 1 of the session ALPHA-11 cannot be saved: "
         "the attempt ALPHA-10-a1 of the milestone M1 is still active"
     )
-    assert [a.session for a in store.attempts(ALPHA)] == [SESSION]
+    assert store.attempts(ALPHA) == (record(1),)
 
 
 def test_an_attempt_of_a_milestone_can_start_once_the_active_one_ended(store: Store) -> None:
@@ -196,7 +218,7 @@ def test_an_attempt_of_a_milestone_can_start_once_the_active_one_ended(store: St
 
     store.save_attempt(ALPHA, other)
 
-    assert [a.session for a in store.attempts(ALPHA)] == [SESSION, SessionId("ALPHA-11")]
+    assert store.attempts(ALPHA) == (record(1, state=AttemptState.DELIVERED), other)
 
 
 def test_the_active_attempt_of_a_milestone_can_be_saved_again(store: Store) -> None:
@@ -204,24 +226,28 @@ def test_the_active_attempt_of_a_milestone_can_be_saved_again(store: Store) -> N
 
     store.save_attempt(ALPHA, record(1, state=AttemptState.COLLECTING))
 
-    assert [a.state for a in store.attempts(ALPHA)] == [AttemptState.COLLECTING]
+    assert store.attempts(ALPHA) == (record(1, state=AttemptState.COLLECTING),)
 
 
 def test_active_attempts_of_two_milestones_can_coexist(store: Store) -> None:
-    store.save_attempt(ALPHA, record(1))
+    first = record(1)
     other = record(1, session=SessionId("ALPHA-11"), ticket=ALPHA_11, milestone=Milestone("M2"))
+    store.save_attempt(ALPHA, first)
 
     store.save_attempt(ALPHA, other)
 
-    assert len(store.attempts(ALPHA)) == 2
+    assert store.attempts(ALPHA) == (first, other)
 
 
 def test_active_attempts_of_two_projects_can_coexist(store: Store) -> None:
     store.save_attempt(ALPHA, record(1))
 
-    store.save_attempt(BETA, record(1, session=SessionId("BETA-10")))
+    beta = record(1, session=SessionId("BETA-10"))
 
-    assert len(store.attempts(BETA)) == 1
+    store.save_attempt(BETA, beta)
+
+    assert store.attempts(BETA) == (beta,)
+    assert store.attempts(ALPHA) == (record(1),)
 
 
 def test_removing_one_applied_action_leaves_the_others_in_order(store: Store) -> None:
@@ -306,7 +332,16 @@ def test_the_transitions_of_two_attempts_are_kept_apart(store: Store) -> None:
     store.record_transition(SESSION, Attempt(1), AttemptState.FAILED, NOW, "x")
     store.record_transition(SESSION, Attempt(2), AttemptState.REQUESTED, NOW, None)
 
-    assert [t.attempt_id for t in store.transitions(SESSION, Attempt(2))] == ["ALPHA-10-a2"]
+    assert store.transitions(SESSION, Attempt(2)) == (
+        AttemptTransition(
+            attempt_id="ALPHA-10-a2",
+            seq=1,
+            from_state=None,
+            to_state=AttemptState.REQUESTED,
+            at=NOW,
+            reason=None,
+        ),
+    )
 
 
 def test_a_hold_is_kept_per_project_and_released_by_ticket(store: Store) -> None:
@@ -318,6 +353,17 @@ def test_a_hold_is_kept_per_project_and_released_by_ticket(store: Store) -> None
     assert store.holds(BETA) == ()
     store.release_hold(ALPHA_10)
     assert store.holds(ALPHA) == ()
+
+
+def test_the_holds_of_a_project_are_listed_in_the_order_they_were_put(store: Store) -> None:
+    first = Hold(ticket=ALPHA_10, reason=HoldReason.ORPHAN, held_at=NOW, held_state_entered_at=NOW)
+    second = Hold(ticket=ALPHA_11, reason=HoldReason.ORPHAN, held_at=NOW, held_state_entered_at=NOW)
+    store.put_hold(ALPHA, first)
+    store.put_hold(ALPHA, second)
+
+    store.put_hold(ALPHA, replace(first, reason=HoldReason.TIMED_OUT))
+
+    assert store.holds(ALPHA) == (replace(first, reason=HoldReason.TIMED_OUT), second)
 
 
 def test_putting_a_hold_on_a_held_ticket_replaces_it(store: Store) -> None:
@@ -546,7 +592,24 @@ def test_only_the_unsent_notifications_are_listed_in_order(store: Store) -> None
 
     store.mark_sent(2, NOW)
 
-    assert [e.event for e in store.unsent()] == ["a", "c"]
+    assert store.unsent() == (
+        OutboxEntry(
+            id=1,
+            event="a",
+            subject="s",
+            severity=Severity.INFO,
+            payload=NotificationPayload("1"),
+            created_at=NOW,
+        ),
+        OutboxEntry(
+            id=3,
+            event="c",
+            subject="s",
+            severity=Severity.INFO,
+            payload=NotificationPayload("3"),
+            created_at=NOW,
+        ),
+    )
 
 
 def test_a_failed_send_counts_an_attempt_and_keeps_the_error_and_the_entry_unsent(
@@ -558,19 +621,38 @@ def test_a_failed_send_counts_an_attempt_and_keeps_the_error_and_the_entry_unsen
     store.mark_failed(1, "timeout")
     store.mark_failed(1, "refused")
 
-    assert [(e.id, e.attempts, e.last_error) for e in store.unsent()] == [
-        (1, 2, "refused"),
-        (2, 0, None),
-    ]
+    assert store.unsent() == (
+        OutboxEntry(
+            id=1,
+            event="a",
+            subject="s",
+            severity=Severity.INFO,
+            payload=NotificationPayload("m"),
+            created_at=NOW,
+            attempts=2,
+            last_error="refused",
+        ),
+        OutboxEntry(
+            id=2,
+            event="b",
+            subject="s",
+            severity=Severity.INFO,
+            payload=NotificationPayload("m"),
+            created_at=NOW,
+        ),
+    )
 
 
-@pytest.mark.parametrize("call", ["sent", "failed"])
-def test_marking_an_unknown_notification_is_refused(store: Store, call: str) -> None:
+@pytest.mark.parametrize(
+    "mark",
+    [lambda s: s.mark_sent(7, NOW), lambda s: s.mark_failed(7, "x")],
+    ids=["sent", "failed"],
+)
+def test_marking_an_unknown_notification_is_refused(
+    store: Store, mark: Callable[[Store], None]
+) -> None:
     with pytest.raises(NoSuchNotification) as caught:
-        if call == "sent":
-            store.mark_sent(7, NOW)
-        else:
-            store.mark_failed(7, "x")
+        mark(store)
 
     assert caught.value.notification == 7
     assert str(caught.value) == "no notification 7 in the outbox"

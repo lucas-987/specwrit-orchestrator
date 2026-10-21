@@ -12,12 +12,19 @@ import pytest
 
 from orchestrator.adapters.store_sqlite import DATABASE_FILE, open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
-from orchestrator.core.model.attempts import AttemptState
-from orchestrator.core.model.decision import Action, Decision, EndPause, Severity
+from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.decision import (
+    Action,
+    Decision,
+    EndPause,
+    Notify,
+    Severity,
+    StartSession,
+)
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment
-from orchestrator.core.model.values import Attempt
+from orchestrator.core.model.values import Attempt, Milestone
 from orchestrator.core.ports.store import DecisionEntry, NotificationPayload
 from orchestrator.redaction import Redactor
 from support.fakes import FakeClock
@@ -203,6 +210,8 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
             outcome_reason=f"crashed with {SECRET}",
             pending=(PostComment(issue=ALPHA_10, text=f"see {SECRET}"),),
         ),
+        profile=f"p-{SECRET}",
+        image=f"img-{SECRET}",
         argv=("claude", f"--token={SECRET}"),
         output=ParsedOutput(final_message=f"STOPPED: {SECRET} expired"),
     )
@@ -210,9 +219,12 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
     secret_store.save_attempt(ALPHA, leaky)
 
     assert conn.execute(
-        "SELECT outcome_reason, argv_json, final_message, pending_tracker_actions_json FROM attempt"
+        "SELECT profile, image, outcome_reason, argv_json, final_message,"
+        " pending_tracker_actions_json FROM attempt"
     ).fetchall() == [
         (
+            "p-[redacted]",
+            "img-[redacted]",
             "crashed with [redacted]",
             '["claude","--token=[redacted]"]',
             "STOPPED: [redacted] expired",
@@ -271,6 +283,51 @@ def test_a_secret_in_the_reason_of_a_decision_is_stored_redacted(
     ]
 
 
+def test_a_secret_in_a_notification_message_or_a_start_command_of_a_decision_is_stored_redacted(
+    conn: sqlite3.Connection, secret_store: SqliteStore
+) -> None:
+    decision = Decision(
+        actions=(
+            Notify(
+                rule="n",
+                reason="r",
+                event="e",
+                severity=Severity.INFO,
+                subject="s",
+                one_time=False,
+                message=f"say {SECRET}",
+            ),
+            StartSession(
+                rule="ticket.start",
+                reason="r",
+                situation=Situation.START_TICKET,
+                ticket=ALPHA_10,
+                milestone=Milestone("M1"),
+                session=SESSION,
+                attempt=Attempt(1),
+                profile="work",
+                argv=("claude", f"--token={SECRET}"),
+                prepare=(),
+                timeout=timedelta(minutes=1),
+                tracker_actions=(),
+            ),
+        ),
+        phases={},
+    )
+
+    secret_store.record_decision(
+        DecisionEntry(
+            id="d1", project=ALPHA, at=NOW, dry_run=False, snapshot_digest="abc", decision=decision
+        )
+    )
+
+    stored = json.loads(column(conn, "decision", "actions_json"))
+    assert (stored[0]["message"], stored[1]["argv"]) == (
+        "say [redacted]",
+        ["claude", "--token=[redacted]"],
+    )
+
+
 def test_a_secret_in_a_notification_is_stored_redacted(
     conn: sqlite3.Connection, secret_store: SqliteStore
 ) -> None:
@@ -294,6 +351,59 @@ def test_a_secret_in_a_notification_is_stored_redacted(
         )
     ]
     assert queued.payload == NotificationPayload("say [redacted]")
+
+
+def test_a_sent_notification_is_stored_with_the_time_it_was_sent(conn: sqlite3.Connection) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.enqueue("e", "s", Severity.INFO, NotificationPayload("m"), NOW)
+
+    store.mark_sent(1, NOW + timedelta(seconds=2))
+
+    assert column(conn, "notification_outbox", "sent_at") == "2026-10-15T12:00:02Z"
+
+
+def test_a_write_against_a_file_locked_by_another_connection_fails_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    first = open_store(tmp_path)
+    other = sqlite3.connect(tmp_path / DATABASE_FILE, isolation_level=None, timeout=0)
+    other.execute("BEGIN IMMEDIATE")
+    store = SqliteStore(first, NO_REDACTION, FakeClock())
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        store.save_attempt(ALPHA, record())
+
+    other.execute("ROLLBACK")
+    other.close()
+    assert store.attempts(ALPHA) == ()
+    first.close()
+
+
+@pytest.mark.parametrize(
+    "pause",
+    [
+        Pause(cause=PauseCause.MANUAL, since=NOW, until=NOW + timedelta(hours=1)),
+        Pause(cause=PauseCause.USAGE_LIMIT, since=NOW),
+    ],
+    ids=["manual-with-end", "usage-limit-without-end"],
+)
+def test_a_pause_whose_end_does_not_match_its_cause_is_refused(
+    conn: sqlite3.Connection, pause: Pause
+) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="pause_until_matches_cause"):
+        SqliteStore(conn, NO_REDACTION, FakeClock()).set_pause(ALPHA, pause)
+
+
+def test_a_notification_repeated_for_the_same_event_subject_and_time_is_refused(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.enqueue("e", "s", Severity.INFO, NotificationPayload("m"), NOW)
+
+    with pytest.raises(
+        sqlite3.IntegrityError, match="UNIQUE constraint failed: notification_outbox"
+    ):
+        store.enqueue("e", "s", Severity.INFO, NotificationPayload("m"), NOW)
 
 
 def test_a_hold_is_stored_with_its_project_and_times(conn: sqlite3.Connection) -> None:
