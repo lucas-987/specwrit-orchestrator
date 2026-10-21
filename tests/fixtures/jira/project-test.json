@@ -1,0 +1,58 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "GET",
+    "query": {
+      "expand": "issueTypes"
+    },
+    "body": null,
+    "path": "/rest/api/3/project/TEST"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "expand": "description,lead,issueTypes,url,projectKeys,permissions,insight",
+      "self": "https://example.atlassian.net/rest/api/3/project/10100",
+      "id": "10100",
+      "key": "TEST",
+      "name": "Test project",
+      "issueTypes": [
+        {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
+          "id": "10001",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10001",
+          "name": "Epic",
+          "subtask": false,
+          "avatarId": 10300,
+          "hierarchyLevel": 1
+        },
+        {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
+          "id": "10002",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10002",
+          "name": "Task",
+          "subtask": false,
+          "avatarId": 10300,
+          "hierarchyLevel": 0
+        },
+        {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10003",
+          "id": "10003",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10003",
+          "name": "Subtask",
+          "subtask": true,
+          "avatarId": 10300,
+          "hierarchyLevel": -1
+        }
+      ],
+      "projectTypeKey": "software",
+      "simplified": false,
+      "style": "classic",
+      "isPrivate": false
+    }
+  }
+}

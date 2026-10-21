@@ -1,0 +1,88 @@
+"""A local server that replays recorded Jira exchanges: each request is answered by the first
+exchange with the same method, path, query and body."""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+FIXTURES = Path(__file__).parent.parent / "fixtures" / "jira"
+
+
+@dataclass
+class Exchange:
+    """`times` bounds how often the exchange answers; None means every time."""
+
+    path: str
+    status: int = 200
+    body: Any = None
+    method: str = "GET"
+    query: dict[str, str] = field(default_factory=dict)
+    request_body: Any = None
+    times: int | None = None
+
+    @staticmethod
+    def recorded(name: str) -> "Exchange":
+        document = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+        request = document["request"]
+        return Exchange(
+            path=request["path"],
+            method=request["method"],
+            query=request["query"],
+            request_body=request["body"],
+            status=document["response"]["status"],
+            body=document["response"]["body"],
+        )
+
+    def matches(self, method: str, path: str, query: dict[str, str], body: Any) -> bool:
+        return (self.method, self.path, self.query, self.request_body) == (
+            method,
+            path,
+            query,
+            body,
+        ) and self.times != 0
+
+
+@dataclass(frozen=True)
+class Seen:
+    method: str
+    path: str
+    query: dict[str, str]
+    body: Any
+    authorization: str | None
+
+
+class JiraReplay:
+    """Answers 501 to a request no exchange matches. `requests` lists what it received."""
+
+    def __init__(self, *exchanges: Exchange) -> None:
+        self._exchanges = list(exchanges)
+        self.requests: list[Seen] = []
+        self.url = ""
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self._handle)
+        self._server = TestServer(app)
+
+    async def start(self) -> None:
+        await self._server.start_server()
+        self.url = str(self._server.make_url("")).rstrip("/")
+
+    async def stop(self) -> None:
+        await self._server.close()
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        raw = await request.read()
+        query = dict(request.query)
+        body = json.loads(raw or "null")
+        self.requests.append(
+            Seen(request.method, request.path, query, body, request.headers.get("Authorization"))
+        )
+        for exchange in self._exchanges:
+            if exchange.matches(request.method, request.path, query, body):
+                if exchange.times is not None:
+                    exchange.times -= 1
+                return web.json_response(exchange.body, status=exchange.status)
+        return web.Response(status=501, text=f"no exchange for {request.method} {request.path}")

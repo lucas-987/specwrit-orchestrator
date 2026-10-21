@@ -1,0 +1,45 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "GET",
+    "query": {},
+    "body": null,
+    "path": "/rest/api/3/issueLinkType"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issueLinkTypes": [
+        {
+          "id": "10000",
+          "name": "Blocks",
+          "inward": "is blocked by",
+          "outward": "blocks",
+          "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10000"
+        },
+        {
+          "id": "10001",
+          "name": "Cloners",
+          "inward": "is cloned by",
+          "outward": "clones",
+          "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10001"
+        },
+        {
+          "id": "10002",
+          "name": "Duplicate",
+          "inward": "is duplicated by",
+          "outward": "duplicates",
+          "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10002"
+        },
+        {
+          "id": "10003",
+          "name": "Relates",
+          "inward": "relates to",
+          "outward": "relates to",
+          "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10003"
+        }
+      ]
+    }
+  }
+}
