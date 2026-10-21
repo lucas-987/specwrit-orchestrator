@@ -595,7 +595,7 @@ async def test_a_comment_without_text_is_an_empty_paragraph(connect_project: Con
     )
 
 
-@pytest.mark.parametrize("status", [200, 204, 299], ids=str)
+@pytest.mark.parametrize("status", [200, 201, 204, 299], ids=str)
 async def test_a_comment_the_tracker_accepts_is_posted(
     connect_project: Connect, status: int
 ) -> None:
@@ -606,7 +606,7 @@ async def test_a_comment_the_tracker_accepts_is_posted(
     assert (posted, c.replay.requests) == (Posted(), [send_comment([text("Picked up")])])
 
 
-@pytest.mark.parametrize("status", [300, 399, 400], ids=str)
+@pytest.mark.parametrize("status", [300, 399, 400, 403], ids=str)
 async def test_a_comment_the_tracker_does_not_accept_is_refused(
     connect_project: Connect, status: int
 ) -> None:
