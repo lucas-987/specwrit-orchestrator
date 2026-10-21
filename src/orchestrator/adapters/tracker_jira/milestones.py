@@ -163,7 +163,7 @@ def _task(issue: Any, rank_field: str, mapping: TrackerMapping) -> _Read:
     links = fields["issuelinks"]
     rank = fields[rank_field]
     if not isinstance(rank, str):
-        raise KeyError(rank_field)
+        raise Unusable(f'no rank in "{rank_field}"')
     return _Read(
         key=issue["key"],
         epic=fields["parent"]["key"],
@@ -180,12 +180,15 @@ def _task(issue: Any, rank_field: str, mapping: TrackerMapping) -> _Read:
 
 def _blockers_of(links: Iterable[Any], link_type: str) -> list[str]:
     """On an issue, the `Blocks` link whose other end is the inward issue says "is blocked by":
-    that end is the blocker. The outward end is blocked by this issue."""
-    return [
-        link["inwardIssue"]["key"]
-        for link in links
-        if normalise(link["type"]["name"]) == normalise(link_type) and "inwardIssue" in link
-    ]
+    that end is the blocker. The outward end is blocked by this issue. A blocker linked twice
+    counts once."""
+    return list(
+        dict.fromkeys(
+            link["inwardIssue"]["key"]
+            for link in links
+            if normalise(link["type"]["name"]) == normalise(link_type) and "inwardIssue" in link
+        )
+    )
 
 
 def _status_changes(histories: Iterable[Any]) -> list[datetime]:

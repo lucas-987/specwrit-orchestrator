@@ -37,6 +37,10 @@ from support.jira_issues import (
 from support.jira_replay import Exchange
 
 RANK_FIELD = get("/rest/api/3/field")
+CREATED = datetime(2026, 10, 1, 8, tzinfo=UTC)
+READY = (WorkflowState.READY_TO_PICK, "Ready", CREATED)
+BACKLOG = (WorkflowState.NOT_READY, "Backlog", CREATED)
+DONE = (WorkflowState.FINISHED, "Done", CREATED)
 
 
 def recorded(*names: str) -> list[Exchange]:
@@ -174,29 +178,43 @@ async def test_a_project_with_two_active_milestones_returns_both_with_their_tick
     )
 
 
-async def test_the_blocker_of_a_link_is_the_ticket_on_its_outward_side(
+async def test_the_blocker_of_a_link_is_the_inward_end_seen_from_the_blocked_ticket(
     connect_project: Connect,
 ) -> None:
     """A dependency link is read in the right direction."""
-    blocked_by_a = task(
+    blocked = task(
         "TEST-2",
         "Ready",
-        links=[
-            link("Blocks", inward="TEST-3"),
-            link("Blocks", outward="TEST-4"),
-        ],
+        links=[link("Blocks", inward="TEST-3"), link("Blocks", outward="TEST-4")],
     )
-    blocks_b = task(
+    blocking = task(
         "TEST-3", "In Progress", rank="0|i00001:", links=[link("Blocks", outward="TEST-2")]
     )
-    blocked_c = task("TEST-4", "Backlog", rank="0|i00002:", links=[link("Blocks", inward="TEST-2")])
+    waiting = task("TEST-4", "Backlog", rank="0|i00002:", links=[link("Blocks", inward="TEST-2")])
 
-    found, _ = await read_one(connect_project, *one_epic_board(blocked_by_a, blocks_b, blocked_c))
+    found, _ = await read_one(connect_project, *one_epic_board(blocked, blocking, waiting))
 
-    assert [(t.key.text, [d.key.text for d in t.dependencies]) for t in found[0].tickets] == [
-        ("TEST-2", ["TEST-3"]),
-        ("TEST-3", []),
-        ("TEST-4", ["TEST-2"]),
+    assert found == [
+        tracked(
+            "M1",
+            "TEST-1",
+            ticket(
+                "TEST-2",
+                WorkflowState.READY_TO_PICK,
+                "Ready",
+                at(1, 8),
+                dependencies=(dependency("TEST-3", "M1", WorkflowState.BEING_WORKED),),
+            ),
+            ticket("TEST-3", WorkflowState.BEING_WORKED, "In Progress", at(1, 8), rank="0|i00001:"),
+            ticket(
+                "TEST-4",
+                WorkflowState.NOT_READY,
+                "Backlog",
+                at(1, 8),
+                rank="0|i00002:",
+                dependencies=(dependency("TEST-2", "M1", WorkflowState.READY_TO_PICK),),
+            ),
+        )
     ]
 
 
@@ -212,9 +230,9 @@ async def test_the_link_type_is_compared_ignoring_case_to_the_one_configured(
     connect_project: Connect,
 ) -> None:
     blocked = task("TEST-2", "Ready", links=[link("blocks", inward="TEST-3")])
-    blocker_ = task("TEST-3", "Done", rank="0|i00001:")
+    done = task("TEST-3", "Done", rank="0|i00001:")
 
-    found, _ = await read_one(connect_project, *one_epic_board(blocked, blocker_))
+    found, _ = await read_one(connect_project, *one_epic_board(blocked, done))
 
     assert found[0].tickets[0].dependencies == (dependency("TEST-3", "M1", WorkflowState.FINISHED),)
 
@@ -411,7 +429,7 @@ async def test_the_changelog_of_a_ticket_of_a_milestone_that_is_not_active_is_no
     assert (found, len(requests)) == ([], 3)
 
 
-async def test_three_pages_of_tickets_come_back_as_one_list_without_a_ticket_twice(
+async def test_three_pages_of_tickets_come_back_as_one_list_in_the_order_of_the_pages(
     connect_project: Connect,
 ) -> None:
     def page(*numbers: int) -> list[dict[str, Any]]:
@@ -426,8 +444,14 @@ async def test_three_pages_of_tickets_come_back_as_one_list_without_a_ticket_twi
         tickets_exchange(["TEST-1"], page(6), token="t3"),
     )
 
-    assert ([t.key.text for t in found[0].tickets], requests[2:]) == (
-        ["TEST-2", "TEST-3", "TEST-4", "TEST-5", "TEST-6"],
+    assert (found, requests[2:]) == (
+        [
+            tracked(
+                "M1",
+                "TEST-1",
+                *(ticket(f"TEST-{n}", *READY, rank=f"0|i0000{n}:") for n in range(2, 7)),
+            )
+        ],
         [
             ticket_search("TEST-1"),
             ticket_search("TEST-1", token="t2"),
@@ -468,7 +492,7 @@ async def test_the_pages_of_the_epic_search_are_followed(connect_project: Connec
         tickets_exchange(["TEST-1", "TEST-10"], [ready]),
     )
 
-    assert [m.key.text for m in found] == ["M2"]
+    assert found == [tracked("M2", "TEST-10", ticket("TEST-12", *READY))]
 
 
 async def test_a_ticket_in_a_status_absent_from_the_mapping_comes_back_unknown_with_its_status(
@@ -489,7 +513,13 @@ async def test_a_status_is_translated_ignoring_case_and_surrounding_spaces(
 ) -> None:
     found, _ = await read_one(connect_project, *one_epic_board(task("TEST-2", " in progress ")))
 
-    assert found[0].tickets[0].state is WorkflowState.BEING_WORKED
+    assert found == [
+        tracked(
+            "M1",
+            "TEST-1",
+            ticket("TEST-2", WorkflowState.BEING_WORKED, " in progress ", at(1, 8)),
+        )
+    ]
 
 
 async def test_a_project_with_its_own_states_translates_through_them(
@@ -501,7 +531,9 @@ async def test_a_project_with_its_own_states_translates_through_them(
 
     found = await c.tracker.milestones("TEST")
 
-    assert found[0].tickets[0].state is WorkflowState.BEING_WORKED
+    assert found == [
+        tracked("M1", "TEST-1", ticket("TEST-2", WorkflowState.BEING_WORKED, "Doing", at(1, 8)))
+    ]
 
 
 async def test_only_the_listed_milestone_is_returned_and_only_its_tickets_are_searched(
@@ -515,8 +547,8 @@ async def test_only_the_listed_milestone_is_returned_and_only_its_tickets_are_se
         milestones=["M2"],
     )
 
-    assert ([m.key.text for m in found], requests[2]) == (
-        ["M2"],
+    assert (found, requests[2]) == (
+        [tracked("M2", "TEST-10", ticket("TEST-12", *BACKLOG))],
         ticket_search("TEST-10"),
     )
 
@@ -597,7 +629,11 @@ async def test_auto_returns_the_active_milestones_by_number(connect_project: Con
         ),
     )
 
-    assert [m.key.text for m in found] == ["M2", "M3", "M10"]
+    assert found == [
+        tracked("M2", "TEST-10", ticket("TEST-11", *READY, rank="0|i00003:")),
+        tracked("M3", "TEST-20", ticket("TEST-21", *READY, rank="0|i00002:")),
+        tracked("M10", "TEST-30", ticket("TEST-31", *READY, rank="0|i00001:")),
+    ]
 
 
 async def test_the_listed_milestones_are_returned_even_when_finished(
@@ -609,7 +645,7 @@ async def test_the_listed_milestones_are_returned_even_when_finished(
         milestones=["M1"],
     )
 
-    assert [m.key.text for m in found] == ["M1"]
+    assert found == [tracked("M1", "TEST-10", ticket("TEST-20", *DONE))]
 
 
 @pytest.mark.parametrize(
@@ -644,7 +680,7 @@ async def test_the_milestone_is_read_from_the_label_that_fits_among_others(
         tickets_exchange(["TEST-10"], [task("TEST-11", "Ready", parent="TEST-10")]),
     )
 
-    assert [(m.key.text, m.issue.text) for m in found] == [("M7", "TEST-10")]
+    assert found == [tracked("M7", "TEST-10", ticket("TEST-11", *READY))]
 
 
 async def test_the_milestone_label_of_the_project_tells_how_to_read_the_number(
@@ -659,7 +695,7 @@ async def test_the_milestone_label_of_the_project_tells_how_to_read_the_number(
 
     found = await c.tracker.milestones("TEST")
 
-    assert [m.key.text for m in found] == ["M4"]
+    assert found == [tracked("M4", "TEST-10", ticket("TEST-11", *READY))]
 
 
 async def test_a_project_without_active_milestones_returns_an_empty_list(
@@ -675,7 +711,9 @@ async def test_a_rank_is_the_text_of_the_rank_field(connect_project: Connect) ->
         connect_project, *one_epic_board(task("TEST-2", "Ready", rank="1|hzzzzz:"))
     )
 
-    assert found[0].tickets[0].rank == "1|hzzzzz:"
+    assert found == [
+        tracked("M1", "TEST-1", ticket("TEST-2", *READY, rank="1|hzzzzz:")),
+    ]
 
 
 async def test_the_tickets_keep_the_order_of_the_search_by_rank(connect_project: Connect) -> None:
@@ -684,7 +722,14 @@ async def test_the_tickets_keep_the_order_of_the_search_by_rank(connect_project:
         *one_epic_board(task("TEST-9", "Ready", rank="0|a:"), task("TEST-3", "Ready", rank="0|b:")),
     )
 
-    assert [t.key.text for t in found[0].tickets] == ["TEST-9", "TEST-3"]
+    assert found == [
+        tracked(
+            "M1",
+            "TEST-1",
+            ticket("TEST-9", *READY, rank="0|a:"),
+            ticket("TEST-3", *READY, rank="0|b:"),
+        )
+    ]
 
 
 async def test_the_search_answered_503_then_200_succeeds(connect_project: Connect) -> None:
@@ -697,7 +742,11 @@ async def test_the_search_answered_503_then_200_succeeds(connect_project: Connec
 
     found = await c.tracker.milestones("TEST")
 
-    assert ([m.key.text for m in found], len(c.replay.requests), c.sleeps) == (["M2"], 4, [0.5])
+    assert (found, len(c.replay.requests), c.sleeps) == (
+        [tracked("M2", "TEST-10", ticket("TEST-11", *READY))],
+        4,
+        [0.5],
+    )
 
 
 async def test_the_search_answered_503_beyond_the_retries_raises_the_peer_did_not_answer_error(
@@ -811,7 +860,9 @@ def broken(field: str) -> dict[str, Any]:
         pytest.param(broken("created"), 'no "created"', id="without-creation-time"),
         pytest.param(broken("issuelinks"), 'no "issuelinks"', id="without-links"),
         pytest.param(broken(RANK), f'no "{RANK}"', id="without-rank"),
-        pytest.param(task("TEST-2", "Ready", rank=None), f'no "{RANK}"', id="with-a-null-rank"),
+        pytest.param(
+            task("TEST-2", "Ready", rank=None), f'no rank in "{RANK}"', id="with-a-null-rank"
+        ),
         pytest.param(
             task("TEST-2", "Ready", created="yesterday"),
             "no valid time in 'yesterday'",
@@ -840,3 +891,188 @@ async def test_a_ticket_not_in_the_expected_shape_is_reported(
     assert str(raised.value) == (
         f'Jira\'s answer to milestones of "TEST" was not recognised: {detail}'
     )
+
+
+def search_exchange(jql: str, fields: list[str], issues: list[dict[str, Any]]) -> Exchange:
+    """A search whose JQL is written out, for the tests that vary the project's issue types."""
+    return Exchange(
+        SEARCH,
+        method="POST",
+        request_body={
+            "jql": jql,
+            "fields": fields,
+            "maxResults": PAGE,
+            **({"expand": "changelog"} if "parent in" in jql else {}),
+        },
+        body={"issues": issues},
+    )
+
+
+@pytest.mark.parametrize(
+    ("epic_type", "task_type", "epics_jql", "tasks_jql"),
+    [
+        pytest.param(
+            "Initiative",
+            "Story",
+            'project = "TEST" AND issuetype = "Initiative"',
+            'project = "TEST" AND issuetype = "Story" AND parent in (TEST-1) ORDER BY Rank ASC',
+            id="other-names",
+        ),
+        pytest.param(
+            'Ep"ic\\',
+            'Ta\\"sk',
+            'project = "TEST" AND issuetype = "Ep\\"ic\\\\"',
+            'project = "TEST" AND issuetype = "Ta\\\\\\"sk" AND parent in (TEST-1)'
+            " ORDER BY Rank ASC",
+            id="quote-and-backslash-escaped",
+        ),
+    ],
+)
+async def test_the_searches_use_the_issue_types_of_the_project_mapping(
+    connect_project: Connect, epic_type: str, task_type: str, epics_jql: str, tasks_jql: str
+) -> None:
+    c = await connect_project(
+        search_exchange(epics_jql, ["labels"], [epic("TEST-1", "M1")]),
+        rank_field_exchange(),
+        search_exchange(tasks_jql, TICKET_FIELDS, [task("TEST-2", "Ready")]),
+        model={"milestone_issue_type": epic_type, "ticket_issue_type": task_type},
+    )
+
+    found = await c.tracker.milestones("TEST")
+
+    assert (found, [r.body["jql"] for r in c.replay.requests if r.body]) == (
+        [tracked("M1", "TEST-1", ticket("TEST-2", *READY))],
+        [epics_jql, tasks_jql],
+    )
+
+
+async def test_auto_returns_only_the_active_milestones_among_active_finished_and_not_ready_ones(
+    connect_project: Connect,
+) -> None:
+    """Tickets of three milestones come on one search; only the active one is returned."""
+    finished = task(
+        "TEST-11",
+        "Done",
+        parent="TEST-10",
+        links=[link("Blocks", inward="TEST-99")],
+    )
+    started = task(
+        "TEST-21",
+        "Ready",
+        parent="TEST-20",
+        rank="0|i00002:",
+        links=[link("Blocks", inward="TEST-11")],
+    )
+    queued = task(
+        "TEST-22",
+        "Backlog",
+        parent="TEST-20",
+        rank="0|i00004:",
+        links=[link("Blocks", inward="TEST-21")],
+    )
+    first_not_ready = task("TEST-31", "Backlog", parent="TEST-30", rank="0|i00003:")
+    second_not_ready = task("TEST-32", "Backlog", parent="TEST-30", rank="0|i00005:")
+
+    found, requests = await read_one(
+        connect_project,
+        epics_exchange(epic("TEST-30", "M3"), epic("TEST-20", "M2"), epic("TEST-10", "M1")),
+        rank_field_exchange(),
+        tickets_exchange(
+            ["TEST-30", "TEST-20", "TEST-10"],
+            [finished, started, first_not_ready, queued, second_not_ready],
+        ),
+    )
+
+    assert (found, requests) == (
+        [
+            tracked(
+                "M2",
+                "TEST-20",
+                ticket(
+                    "TEST-21",
+                    *READY,
+                    rank="0|i00002:",
+                    dependencies=(dependency("TEST-11", "M1", WorkflowState.FINISHED),),
+                ),
+                ticket(
+                    "TEST-22",
+                    *BACKLOG,
+                    rank="0|i00004:",
+                    dependencies=(dependency("TEST-21", "M2", WorkflowState.READY_TO_PICK),),
+                ),
+            )
+        ],
+        [EPICS_SEARCH, RANK_FIELD, ticket_search("TEST-30", "TEST-20", "TEST-10")],
+    )
+
+
+async def test_a_blocker_outside_the_milestones_in_a_status_absent_from_the_mapping_is_unknown(
+    connect_project: Connect,
+) -> None:
+    blocked = task("TEST-12", "Ready", parent="TEST-10", links=[link("Blocks", inward="TEST-3")])
+
+    found, _ = await read_one(
+        connect_project,
+        epics_exchange(epic("TEST-1", "M1"), epic("TEST-10", "M2")),
+        rank_field_exchange(),
+        tickets_exchange(["TEST-10"], [blocked]),
+        blockers_exchange(["TEST-3"], [blocker("TEST-3", "Waiting for vendor", "TEST-1")]),
+        milestones=["M2"],
+    )
+
+    assert found == [
+        tracked(
+            "M2",
+            "TEST-10",
+            ticket(
+                "TEST-12",
+                *READY,
+                dependencies=(dependency("TEST-3", "M1", WorkflowState.UNKNOWN),),
+            ),
+        )
+    ]
+
+
+async def test_two_tickets_blocked_by_the_same_outside_ticket_both_get_the_dependency(
+    connect_project: Connect,
+) -> None:
+    first = task("TEST-12", "Ready", parent="TEST-10", links=[link("Blocks", inward="TEST-3")])
+    second = task(
+        "TEST-13",
+        "Ready",
+        parent="TEST-10",
+        rank="0|i00001:",
+        links=[link("Blocks", inward="TEST-3")],
+    )
+    shared = (dependency("TEST-3", "M1", WorkflowState.FINISHED),)
+
+    found, _ = await read_one(
+        connect_project,
+        epics_exchange(epic("TEST-1", "M1"), epic("TEST-10", "M2")),
+        rank_field_exchange(),
+        tickets_exchange(["TEST-10"], [first, second]),
+        blockers_exchange(["TEST-3"], [blocker("TEST-3", "Done", "TEST-1")]),
+        milestones=["M2"],
+    )
+
+    assert found == [
+        tracked(
+            "M2",
+            "TEST-10",
+            ticket("TEST-12", *READY, dependencies=shared),
+            ticket("TEST-13", *READY, rank="0|i00001:", dependencies=shared),
+        )
+    ]
+
+
+async def test_a_blocker_linked_twice_is_one_dependency(connect_project: Connect) -> None:
+    blocked = task(
+        "TEST-2",
+        "Ready",
+        links=[link("Blocks", inward="TEST-3"), link("Blocks", inward="TEST-3")],
+    )
+    done = task("TEST-3", "Done", rank="0|i00001:")
+
+    found, _ = await read_one(connect_project, *one_epic_board(blocked, done))
+
+    assert found[0].tickets[0].dependencies == (dependency("TEST-3", "M1", WorkflowState.FINISHED),)

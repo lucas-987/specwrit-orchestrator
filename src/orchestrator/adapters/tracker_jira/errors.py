@@ -56,4 +56,4 @@ class BlockerWithoutMilestone(JiraError):
 
 class Unusable(Exception):
     """An answer that cannot be used; the reading turns it into `UnrecognisedAnswer`, naming the
-    read."""
+    read. Internal to the adapter: it never reaches a caller."""
