@@ -283,11 +283,10 @@ def test_a_secret_in_the_reason_of_a_decision_is_stored_redacted(
     ]
 
 
-def test_a_secret_in_a_notification_message_or_a_start_command_of_a_decision_is_stored_redacted(
-    conn: sqlite3.Connection, secret_store: SqliteStore
-) -> None:
-    decision = Decision(
-        actions=(
+@pytest.mark.parametrize(
+    ("action", "stored"),
+    [
+        pytest.param(
             Notify(
                 rule="n",
                 reason="r",
@@ -297,6 +296,10 @@ def test_a_secret_in_a_notification_message_or_a_start_command_of_a_decision_is_
                 one_time=False,
                 message=f"say {SECRET}",
             ),
+            ("message", "say [redacted]"),
+            id="notify-message",
+        ),
+        pytest.param(
             StartSession(
                 rule="ticket.start",
                 reason="r",
@@ -311,21 +314,31 @@ def test_a_secret_in_a_notification_message_or_a_start_command_of_a_decision_is_
                 timeout=timedelta(minutes=1),
                 tracker_actions=(),
             ),
+            ("argv", ["claude", "--token=[redacted]"]),
+            id="start-session-argv",
         ),
-        phases={},
-    )
-
+    ],
+)
+def test_a_secret_in_a_notification_message_or_a_start_command_of_a_decision_is_stored_redacted(
+    conn: sqlite3.Connection,
+    secret_store: SqliteStore,
+    action: Notify | StartSession,
+    stored: tuple[str, object],
+) -> None:
     secret_store.record_decision(
         DecisionEntry(
-            id="d1", project=ALPHA, at=NOW, dry_run=False, snapshot_digest="abc", decision=decision
+            id="d1",
+            project=ALPHA,
+            at=NOW,
+            dry_run=False,
+            snapshot_digest="abc",
+            decision=Decision(actions=(action,), phases={}),
         )
     )
 
-    stored = json.loads(column(conn, "decision", "actions_json"))
-    assert (stored[0]["message"], stored[1]["argv"]) == (
-        "say [redacted]",
-        ["claude", "--token=[redacted]"],
-    )
+    [entry] = json.loads(column(conn, "decision", "actions_json"))
+    field, expected = stored
+    assert entry[field] == expected
 
 
 def test_a_secret_in_a_notification_is_stored_redacted(
@@ -363,20 +376,20 @@ def test_a_sent_notification_is_stored_with_the_time_it_was_sent(conn: sqlite3.C
 
 
 def test_a_write_against_a_file_locked_by_another_connection_fails_and_stores_nothing(
-    tmp_path: Path,
+    tmp_path: Path, conn: sqlite3.Connection
 ) -> None:
-    first = open_store(tmp_path)
     other = sqlite3.connect(tmp_path / DATABASE_FILE, isolation_level=None, timeout=0)
-    other.execute("BEGIN IMMEDIATE")
-    store = SqliteStore(first, NO_REDACTION, FakeClock())
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        store = SqliteStore(conn, NO_REDACTION, FakeClock())
 
-    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
-        store.save_attempt(ALPHA, record())
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            store.save_attempt(ALPHA, record())
 
-    other.execute("ROLLBACK")
-    other.close()
+        other.execute("ROLLBACK")
+    finally:
+        other.close()
     assert store.attempts(ALPHA) == ()
-    first.close()
 
 
 @pytest.mark.parametrize(
