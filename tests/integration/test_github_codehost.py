@@ -296,6 +296,9 @@ async def test_a_refusal_on_a_later_page_is_reported(connect_host: Connect) -> N
             [{**pull(3), "number": "3"}], '"number" has an unexpected type', id="number-text"
         ),
         pytest.param(
+            [{**pull(3), "number": True}], '"number" has an unexpected type', id="number-boolean"
+        ),
+        pytest.param(
             [{k: v for k, v in pull(3, state="closed").items() if k != "merged_at"}],
             'no "merged_at"',
             id="no-merged-at",

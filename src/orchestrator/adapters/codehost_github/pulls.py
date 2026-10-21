@@ -10,9 +10,6 @@ from orchestrator.core.model.snapshot import PullRequest, PullRequestState
 class UnreadablePull(Exception):
     """A listed pull request lacks a field the choice reads, or holds it in another type."""
 
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-
 
 def milestone_pull_request(
     repository: str, owner: str, branch: str, listed: Iterable[Any]
@@ -59,7 +56,10 @@ def _member(owner: dict[str, Any], name: str, *kinds: type | None) -> Any:
     if name not in owner:
         raise UnreadablePull(f'no "{name}"')
     value = owner[name]
-    if not isinstance(value, tuple(kind or type(None) for kind in kinds)):
+    # bool is a subclass of int, yet a JSON true is never a number; no member is read as a bool.
+    if isinstance(value, bool) or not isinstance(
+        value, tuple(kind or type(None) for kind in kinds)
+    ):
         raise UnreadablePull(f'"{name}" has an unexpected type')
     return value
 
