@@ -14,7 +14,7 @@ import aiohttp
 
 from orchestrator.adapters.http.breaker import CircuitBreaker
 from orchestrator.adapters.http.delays import backoff_delay, retry_after_delay
-from orchestrator.adapters.http.errors import PeerUnavailable
+from orchestrator.adapters.http.errors import NETWORK_ERROR, TIMEOUT, PeerUnavailable
 from orchestrator.core.ports.runtime import Clock
 
 logger = logging.getLogger(__name__)
@@ -120,9 +120,9 @@ class PeerClient:
                 status = response.status
                 retry_after = response.headers.get("Retry-After")
         except TimeoutError:
-            return _Failure("timeout")
+            return _Failure(TIMEOUT)
         except aiohttp.ClientError:
-            return _Failure("network error")
+            return _Failure(NETWORK_ERROR)
         if status == UNAUTHORIZED:
             return _Failure("credentials refused (HTTP 401)", status)
         if status == TOO_MANY_REQUESTS or status >= SERVER_ERROR:
