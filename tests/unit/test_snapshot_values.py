@@ -340,3 +340,10 @@ def test_the_holds_of_a_snapshot_are_read_only_even_when_given_as_a_dict() -> No
     assert isinstance(snapshot.holds, MappingProxyType)
     with pytest.raises(TypeError):
         snapshot.holds[TicketKey("ALPHA-11")] = held  # type: ignore[index]
+
+
+def test_a_pause_has_no_reason_unless_one_is_given() -> None:
+    assert pause().reason is None
+    assert Pause(cause=PauseCause.MANUAL, since=NOW, reason="deploy window").reason == (
+        "deploy window"
+    )

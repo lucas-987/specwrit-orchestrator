@@ -80,11 +80,13 @@ class PauseCause(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class Pause:
-    """`until` is the reset time of a usage limit, None for a manual pause."""
+    """`until` is the reset time of a usage limit, None for a manual pause. `reason` is the
+    operator's note, or the usage-limit message."""
 
     cause: PauseCause
     since: datetime
     until: datetime | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
