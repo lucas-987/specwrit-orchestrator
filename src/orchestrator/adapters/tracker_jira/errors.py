@@ -34,3 +34,26 @@ class UnexpectedAnswer(JiraError):
 class UnrecognisedAnswer(JiraError):
     def __init__(self, read: str, detail: str) -> None:
         super().__init__(f"Jira's answer to {read} was not recognised: {detail}")
+
+
+class UnconfiguredProject(JiraError):
+    def __init__(self, key: str) -> None:
+        super().__init__(f'project "{key}" is not in the configuration, or is disabled')
+        self.key = key
+
+
+class BlockerWithoutMilestone(JiraError):
+    """A ticket is blocked by an issue whose milestone cannot be told: starting it would risk
+    starting before its blocker."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(
+            f'blocker "{key}" is in no milestone the tracker lists, or is not visible to the '
+            "service account"
+        )
+        self.key = key
+
+
+class Unusable(Exception):
+    """An answer that cannot be used; the reading turns it into `UnrecognisedAnswer`, naming the
+    read."""

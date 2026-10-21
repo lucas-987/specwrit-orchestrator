@@ -1,0 +1,41 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: no recording of project TEST exists. Names, ids and shapes follow the Atlassian REST v3 documentation (the search/jql endpoint, the lexorank field); to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "POST",
+    "query": {},
+    "body": {
+      "jql": "key in (TEST-2)",
+      "fields": [
+        "status",
+        "parent"
+      ],
+      "maxResults": 100
+    },
+    "path": "/rest/api/3/search/jql"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "operations,changelog",
+          "id": "10002",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-2",
+          "key": "TEST-2",
+          "fields": {
+            "status": {
+              "name": "Done",
+              "statusCategory": {
+                "key": "indeterminate"
+              }
+            },
+            "parent": {
+              "key": "TEST-1"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

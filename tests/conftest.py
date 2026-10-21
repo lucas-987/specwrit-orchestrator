@@ -1,11 +1,18 @@
+import dataclasses
 import tomllib
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from orchestrator.adapters.tracker_jira.scopes import project_scopes
+from orchestrator.adapters.tracker_jira.tracker import open_tracker
 from orchestrator.config import ConfigError, Kind, Problem, from_mapping
+from support.fakes.misc import FakeClock
+from support.jira_connect import ENVIRON, Connect, Connected
+from support.jira_replay import Exchange, JiraReplay
 
 pytest_plugins = ["pytester"]
 
@@ -105,3 +112,46 @@ def write_config(tmp_path: Path) -> Callable[[str], Path]:
         return path
 
     return write
+
+
+@pytest.fixture
+async def connect_project(minimal_config: dict[str, Any]) -> AsyncIterator[Connect]:
+    """Connects the tracker to the project `TEST`, mapped like the minimal configuration."""
+    async with AsyncExitStack() as stack:
+
+        async def open_(
+            *exchanges: Exchange,
+            milestones: str | list[str] = "auto",
+            retries: int = 2,
+            states: dict[str, list[str]] | None = None,
+            model: dict[str, str] | None = None,
+        ) -> Connected:
+            replay = JiraReplay(*exchanges)
+            await replay.start()
+            stack.push_async_callback(replay.stop)
+            minimal_config["tracker"]["email_env"] = "SVC_EMAIL"
+            minimal_config["tracker"]["token_env"] = "SVC_TOKEN"
+            alpha = minimal_config["projects"]["alpha"]
+            alpha["tracker_key"] = "TEST"
+            alpha["milestones"] = milestones
+            alpha["tracker"] = {"states": states or {}, "model": model or {}}
+            config = from_mapping(minimal_config)
+            tracker_config = dataclasses.replace(config.tracker, site=replay.url, retries=retries)
+            sleeps: list[float] = []
+
+            async def sleep(seconds: float) -> None:
+                sleeps.append(seconds)
+
+            tracker = await stack.enter_async_context(
+                open_tracker(
+                    tracker_config,
+                    ENVIRON,
+                    scopes=project_scopes(config),
+                    clock=FakeClock(),
+                    sleep=sleep,
+                    jitter=lambda: 0.0,
+                )
+            )
+            return Connected(tracker, replay, sleeps)
+
+        yield open_

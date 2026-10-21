@@ -1,0 +1,306 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: no recording of project TEST exists. Names, ids and shapes follow the Atlassian REST v3 documentation (the search/jql endpoint, the lexorank field); to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "POST",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Task\" AND parent in (TEST-10, TEST-20) ORDER BY Rank ASC",
+      "fields": [
+        "status",
+        "issuelinks",
+        "created",
+        "parent",
+        "customfield_10019"
+      ],
+      "expand": "changelog",
+      "maxResults": 100
+    },
+    "path": "/rest/api/3/search/jql"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "operations,changelog",
+          "id": "10011",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-11",
+          "key": "TEST-11",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 1,
+            "histories": [
+              {
+                "id": "1",
+                "created": "2026-10-03T10:00:00.000+0000",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fromString": "Ready",
+                    "toString": "In Progress"
+                  }
+                ]
+              }
+            ]
+          },
+          "fields": {
+            "status": {
+              "name": "In Progress",
+              "statusCategory": {
+                "key": "indeterminate"
+              }
+            },
+            "parent": {
+              "key": "TEST-10"
+            },
+            "created": "2026-10-01T08:00:00.000+0000",
+            "issuelinks": [],
+            "customfield_10019": "0|i00010:"
+          }
+        },
+        {
+          "expand": "operations,changelog",
+          "id": "10012",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-12",
+          "key": "TEST-12",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 2,
+            "histories": [
+              {
+                "id": "1",
+                "created": "2026-10-04T11:00:00.000+0200",
+                "items": [
+                  {
+                    "field": "assignee",
+                    "fieldtype": "jira",
+                    "fromString": null,
+                    "toString": "Someone"
+                  }
+                ]
+              },
+              {
+                "id": "1",
+                "created": "2026-10-04T11:30:00.000+0200",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fromString": "Backlog",
+                    "toString": "Ready"
+                  }
+                ]
+              }
+            ]
+          },
+          "fields": {
+            "status": {
+              "name": "Ready",
+              "statusCategory": {
+                "key": "indeterminate"
+              }
+            },
+            "parent": {
+              "key": "TEST-10"
+            },
+            "created": "2026-10-01T08:05:00.000+0000",
+            "issuelinks": [
+              {
+                "id": "1",
+                "type": {
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks"
+                },
+                "inwardIssue": {
+                  "key": "TEST-11",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "In Progress",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "customfield_10019": "0|i00020:"
+          }
+        },
+        {
+          "expand": "operations,changelog",
+          "id": "10021",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-21",
+          "key": "TEST-21",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 0,
+            "histories": []
+          },
+          "fields": {
+            "status": {
+              "name": "Ready",
+              "statusCategory": {
+                "key": "indeterminate"
+              }
+            },
+            "parent": {
+              "key": "TEST-20"
+            },
+            "created": "2026-10-02T07:00:00.000+0000",
+            "issuelinks": [
+              {
+                "id": "1",
+                "type": {
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks"
+                },
+                "inwardIssue": {
+                  "key": "TEST-12",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "Ready",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "1",
+                "type": {
+                  "name": "Relates",
+                  "inward": "relates to",
+                  "outward": "relates to"
+                },
+                "outwardIssue": {
+                  "key": "TEST-22",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "Backlog",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "1",
+                "type": {
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks"
+                },
+                "inwardIssue": {
+                  "key": "TEST-2",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "Done",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "1",
+                "type": {
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks"
+                },
+                "outwardIssue": {
+                  "key": "TEST-22",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "Backlog",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "customfield_10019": "0|i00030:"
+          }
+        },
+        {
+          "expand": "operations,changelog",
+          "id": "10022",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-22",
+          "key": "TEST-22",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 1,
+            "histories": [
+              {
+                "id": "1",
+                "created": "2026-10-02T07:20:00.000+0000",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fromString": "Ready",
+                    "toString": "Backlog"
+                  }
+                ]
+              }
+            ]
+          },
+          "fields": {
+            "status": {
+              "name": "Backlog",
+              "statusCategory": {
+                "key": "indeterminate"
+              }
+            },
+            "parent": {
+              "key": "TEST-20"
+            },
+            "created": "2026-10-02T07:10:00.000+0000",
+            "issuelinks": [
+              {
+                "id": "1",
+                "type": {
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks"
+                },
+                "inwardIssue": {
+                  "key": "TEST-21",
+                  "fields": {
+                    "summary": "Linked",
+                    "status": {
+                      "name": "Ready",
+                      "statusCategory": {
+                        "key": "indeterminate"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "customfield_10019": "0|i00040:"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""The workflow reads of the `Tracker` protocol over the Jira Cloud REST API v3."""
+"""The reads of the `Tracker` protocol over the Jira Cloud REST API v3."""
 
 import asyncio
 import base64
@@ -23,13 +23,17 @@ from orchestrator.adapters.http.client import PeerClient
 from orchestrator.adapters.tracker_jira.credentials import Credentials, read_credentials
 from orchestrator.adapters.tracker_jira.errors import (
     NoWorkflowScheme,
+    UnconfiguredProject,
     UnexpectedAnswer,
     UnknownProject,
     UnrecognisedAnswer,
+    Unusable,
 )
+from orchestrator.adapters.tracker_jira.milestones import read_milestones
+from orchestrator.adapters.tracker_jira.scopes import ProjectScope
 from orchestrator.config.model import Tracker as TrackerConfig
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.tracker import Transition
+from orchestrator.core.ports.tracker import TrackedMilestone, Transition
 
 API = "/rest/api/3"
 OK = 200
@@ -38,11 +42,15 @@ NOT_FOUND = 404
 
 class JiraTracker:
     """The workflow of one Jira project. The statuses and issue types come from the project, the
-    transitions from the workflows its scheme assigns, the link types from the site.
+    transitions from the workflows its scheme assigns, the link types from the site. The
+    milestones are those of the projects in `scopes`, by tracker project key.
     """
 
-    def __init__(self, client: PeerClient) -> None:
+    def __init__(
+        self, client: PeerClient, scopes: Mapping[str, ProjectScope] | None = None
+    ) -> None:
         self._client = client
+        self._scopes = scopes or {}
 
     async def statuses(self, project_key: str) -> Sequence[str]:
         with _recognised("statuses", project_key):
@@ -97,6 +105,13 @@ class JiraTracker:
                 )
             )
 
+    async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
+        scope = self._scopes.get(project_key)
+        if scope is None:
+            raise UnconfiguredProject(project_key)
+        with _recognised("milestones", project_key):
+            return await read_milestones(self._read, project_key, scope)
+
     async def _project(self, key: str) -> Any:
         return await self._project_read(key, _project_path(key), params={"expand": "issueTypes"})
 
@@ -132,6 +147,7 @@ async def open_tracker(
     environ: Mapping[str, str],
     *,
     clock: Clock,
+    scopes: Mapping[str, ProjectScope] | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     jitter: Callable[[], float] = random.random,
 ) -> AsyncIterator[JiraTracker]:
@@ -159,7 +175,7 @@ async def open_tracker(
             sleep=sleep,
             jitter=jitter,
         )
-        yield JiraTracker(client)
+        yield JiraTracker(client, scopes)
 
 
 def _basic(credentials: Credentials) -> str:
@@ -167,7 +183,7 @@ def _basic(credentials: Credentials) -> str:
     return "Basic " + base64.b64encode(pair).decode()
 
 
-class _UnlistedStatus(Exception):
+class _UnlistedStatus(Unusable):
     def __init__(self, reference: str, workflow: str) -> None:
         super().__init__(f'no status "{reference}" for workflow "{workflow}"')
 
@@ -178,7 +194,7 @@ def _recognised(read: str, key: str) -> Iterator[None]:
     some answers are not confirmed against a real site."""
     try:
         yield
-    except _UnlistedStatus as bad:
+    except Unusable as bad:
         raise UnrecognisedAnswer(f'{read} of "{key}"', str(bad)) from bad
     except (KeyError, TypeError, AttributeError) as bad:
         detail = f'no "{bad.args[0]}"' if isinstance(bad, KeyError) else "unexpected structure"
