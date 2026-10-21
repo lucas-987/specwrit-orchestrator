@@ -32,14 +32,16 @@ def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+    # Test helper: the keys come from the tests, never from outside.
     columns = ", ".join(row)
     marks = ", ".join("?" for _ in row)
     conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", list(row.values()))
 
 
-def refused(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    with pytest.raises(sqlite3.IntegrityError):
+def refused(conn: sqlite3.Connection, table: str, row: dict[str, Any], message: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError) as raised:
         insert(conn, table, row)
+    assert str(raised.value) == message
 
 
 def attempt(**overrides: Any) -> dict[str, Any]:
@@ -137,28 +139,34 @@ def test_a_valid_row_of_each_table_is_accepted(conn: sqlite3.Connection) -> None
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "message"),
     [
-        {"state": "paused"},
-        {"situation": "review_ticket"},
-        {"attempt": 0},
-        {"ticket": None},
-        {"argv_json": "not json"},
-        {"argv_json": '{"a": "b"}'},
-        {"pending_tracker_actions_json": "{"},
-        {"pending_tracker_actions_json": '{"a": 1}'},
-        {"counts_against_budget": 2},
-        {"counts_against_budget": -1},
-        {"stop_cause": "crash"},
-        {"request_state_entered_at": None},
-        {"project": None},
-        {"state": "delivered", "ended_at": None},
+        ({"state": "paused"}, "CHECK constraint failed: attempt_state_known"),
+        ({"situation": "review_ticket"}, "CHECK constraint failed: attempt_situation_known"),
+        ({"attempt": 0}, "CHECK constraint failed: attempt_number_from_one"),
+        ({"argv_json": "not json"}, "CHECK constraint failed: attempt_argv_is_array"),
+        ({"argv_json": '{"a": "b"}'}, "CHECK constraint failed: attempt_argv_is_array"),
+        (
+            {"pending_tracker_actions_json": "{"},
+            "CHECK constraint failed: attempt_pending_actions_is_array",
+        ),
+        (
+            {"pending_tracker_actions_json": '{"a": 1}'},
+            "CHECK constraint failed: attempt_pending_actions_is_array",
+        ),
+        ({"counts_against_budget": 2}, "CHECK constraint failed: attempt_counts_is_boolean"),
+        ({"counts_against_budget": -1}, "CHECK constraint failed: attempt_counts_is_boolean"),
+        ({"stop_cause": "crash"}, "CHECK constraint failed: attempt_stop_cause_known"),
+        ({"project": None}, "NOT NULL constraint failed: attempt.project"),
+        (
+            {"state": "delivered", "ended_at": None},
+            "CHECK constraint failed: attempt_terminal_has_end",
+        ),
     ],
     ids=[
         "state",
         "situation",
         "attempt-below-1",
-        "ticket-null-for-ticket-situation",
         "argv-not-json",
         "argv-not-array",
         "pending-actions-not-json",
@@ -166,13 +174,30 @@ def test_a_valid_row_of_each_table_is_accepted(conn: sqlite3.Connection) -> None
         "counts-2",
         "counts-minus-1",
         "stop-cause",
-        "request-time-null-for-ticket-situation",
         "project-null",
         "terminal-without-end",
     ],
 )
-def test_attempt_refuses(conn: sqlite3.Connection, overrides: dict[str, Any]) -> None:
-    refused(conn, "attempt", attempt(**overrides))
+def test_attempt_refuses(conn: sqlite3.Connection, overrides: dict[str, Any], message: str) -> None:
+    refused(conn, "attempt", attempt(**overrides), message)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"ticket": None}, "CHECK constraint failed: attempt_ticket_set"),
+        (
+            {"request_state_entered_at": None},
+            "CHECK constraint failed: attempt_request_time_set",
+        ),
+    ],
+    ids=["ticket-null", "request-time-null"],
+)
+@pytest.mark.parametrize("situation", ["start_ticket", "resume_ticket", "address_review"])
+def test_a_ticket_session_needs_its_ticket_and_request_time(
+    conn: sqlite3.Connection, situation: str, overrides: dict[str, Any], message: str
+) -> None:
+    refused(conn, "attempt", attempt(situation=situation, **overrides), message)
 
 
 @pytest.mark.parametrize("state", ATTEMPT_STATES)
@@ -194,6 +219,13 @@ def test_attempt_accepts_counting_or_not_against_the_budget(
     insert(conn, "attempt", attempt(counts_against_budget=counts))
 
 
+@pytest.mark.parametrize(
+    "situation", ["start_ticket", "resume_ticket", "address_review", "publish_milestone"]
+)
+def test_attempt_accepts_every_situation(conn: sqlite3.Connection, situation: str) -> None:
+    insert(conn, "attempt", attempt(situation=situation))
+
+
 def test_a_publish_session_has_neither_ticket_nor_request_time(conn: sqlite3.Connection) -> None:
     insert(
         conn,
@@ -213,7 +245,12 @@ def test_a_second_attempt_with_the_same_number_in_a_session_is_refused(
 ) -> None:
     insert(conn, "attempt", attempt())
 
-    refused(conn, "attempt", attempt(id="other-id"))
+    refused(
+        conn,
+        "attempt",
+        attempt(id="other-id"),
+        "UNIQUE constraint failed: attempt.session, attempt.attempt",
+    )
 
 
 def test_the_same_number_in_another_session_is_accepted(conn: sqlite3.Connection) -> None:
@@ -244,27 +281,48 @@ def test_attempt_has_the_indexes_of_the_active_attempts_and_of_the_retry_budget(
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "message"),
     [
-        {"attempt_id": "missing-a1"},
-        {"seq": 0},
-        {"to_state": "paused"},
-        {"to_state": None},
-        {"from_state": None, "seq": 2},
+        ({"attempt_id": "missing-a1"}, "FOREIGN KEY constraint failed"),
+        ({"seq": 0}, "CHECK constraint failed: transition_seq_from_one"),
+        ({"to_state": "paused"}, "CHECK constraint failed: transition_to_state_known"),
+        ({"to_state": None}, "NOT NULL constraint failed: attempt_transition.to_state"),
+        (
+            {"from_state": None, "seq": 2},
+            "CHECK constraint failed: transition_only_first_has_no_from",
+        ),
+        (
+            {"from_state": "bogus", "seq": 2},
+            "CHECK constraint failed: transition_from_state_known",
+        ),
     ],
-    ids=["missing-attempt", "seq-below-1", "unknown-state", "no-state", "only-first-has-no-from"],
+    ids=[
+        "missing-attempt",
+        "seq-below-1",
+        "unknown-state",
+        "no-state",
+        "only-first-has-no-from",
+        "unknown-from-state",
+    ],
 )
-def test_attempt_transition_refuses(conn: sqlite3.Connection, overrides: dict[str, Any]) -> None:
+def test_attempt_transition_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
     insert(conn, "attempt", attempt())
 
-    refused(conn, "attempt_transition", transition(**overrides))
+    refused(conn, "attempt_transition", transition(**overrides), message)
 
 
 def test_a_transition_number_is_unique_within_its_attempt(conn: sqlite3.Connection) -> None:
     insert(conn, "attempt", attempt())
     insert(conn, "attempt_transition", transition())
 
-    refused(conn, "attempt_transition", transition(from_state="requested", to_state="preparing"))
+    refused(
+        conn,
+        "attempt_transition",
+        transition(from_state="requested", to_state="preparing"),
+        "UNIQUE constraint failed: attempt_transition.attempt_id, attempt_transition.seq",
+    )
 
 
 def test_a_later_transition_with_a_from_state_is_accepted(conn: sqlite3.Connection) -> None:
@@ -277,8 +335,10 @@ def test_an_attempt_with_transitions_cannot_be_deleted(conn: sqlite3.Connection)
     insert(conn, "attempt", attempt())
     insert(conn, "attempt_transition", transition())
 
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError) as raised:
         conn.execute("DELETE FROM attempt")
+
+    assert str(raised.value) == "FOREIGN KEY constraint failed"
 
 
 @pytest.mark.parametrize(
@@ -289,26 +349,39 @@ def test_ticket_hold_accepts_each_reason(conn: sqlite3.Connection, reason: str) 
 
 
 def test_ticket_hold_refuses_an_unknown_reason(conn: sqlite3.Connection) -> None:
-    refused(conn, "ticket_hold", hold(reason="bored"))
+    refused(conn, "ticket_hold", hold(reason="bored"), "CHECK constraint failed: hold_reason_known")
 
 
 def test_ticket_hold_refuses_a_second_hold_on_a_ticket(conn: sqlite3.Connection) -> None:
     insert(conn, "ticket_hold", hold())
 
-    refused(conn, "ticket_hold", hold(reason="orphan"))
+    refused(
+        conn,
+        "ticket_hold",
+        hold(reason="orphan"),
+        "UNIQUE constraint failed: ticket_hold.ticket",
+    )
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "message"),
     [
-        {"cause": "usage_limit", "until": None},
-        {"cause": "manual", "until": "2026-01-02T00:00:00Z"},
-        {"cause": "other"},
+        (
+            {"cause": "usage_limit", "until": None},
+            "CHECK constraint failed: pause_until_matches_cause",
+        ),
+        (
+            {"cause": "manual", "until": "2026-01-02T00:00:00Z"},
+            "CHECK constraint failed: pause_until_matches_cause",
+        ),
+        ({"cause": "other"}, "CHECK constraint failed: pause_cause_known"),
     ],
     ids=["usage-limit-without-until", "manual-with-until", "unknown-cause"],
 )
-def test_project_pause_refuses(conn: sqlite3.Connection, overrides: dict[str, Any]) -> None:
-    refused(conn, "project_pause", pause(**overrides))
+def test_project_pause_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
+    refused(conn, "project_pause", pause(**overrides), message)
 
 
 def test_project_pause_accepts_a_usage_limit_with_its_reset_time(
@@ -318,17 +391,22 @@ def test_project_pause_accepts_a_usage_limit_with_its_reset_time(
 
 
 def test_flag_refuses_a_value_that_is_not_json(conn: sqlite3.Connection) -> None:
-    refused(conn, "flag", {"name": "kill_switch", "value_json": "tru", "updated_at": "t"})
+    refused(
+        conn,
+        "flag",
+        {"name": "kill_switch", "value_json": "tru", "updated_at": "t"},
+        "CHECK constraint failed: flag_value_is_json",
+    )
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "message"),
     [
-        {"dry_run": 2},
-        {"phases_json": "["},
-        {"phases_json": "[]"},
-        {"actions_json": "{}"},
-        {"actions_json": "["},
+        ({"dry_run": 2}, "CHECK constraint failed: decision_dry_run_is_boolean"),
+        ({"phases_json": "["}, "CHECK constraint failed: decision_phases_is_object"),
+        ({"phases_json": "[]"}, "CHECK constraint failed: decision_phases_is_object"),
+        ({"actions_json": "{}"}, "CHECK constraint failed: decision_actions_is_array"),
+        ({"actions_json": "["}, "CHECK constraint failed: decision_actions_is_array"),
     ],
     ids=[
         "dry-run-2",
@@ -338,8 +416,10 @@ def test_flag_refuses_a_value_that_is_not_json(conn: sqlite3.Connection) -> None
         "actions-not-json",
     ],
 )
-def test_decision_refuses(conn: sqlite3.Connection, overrides: dict[str, Any]) -> None:
-    refused(conn, "decision", decision(**overrides))
+def test_decision_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
+    refused(conn, "decision", decision(**overrides), message)
 
 
 @pytest.mark.parametrize("dry_run", [0, 1])
@@ -348,17 +428,19 @@ def test_decision_accepts_a_dry_run_flag_of_0_or_1(conn: sqlite3.Connection, dry
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "message"),
     [
-        {"severity": "fatal"},
-        {"payload_json": "["},
-        {"payload_json": "[]"},
-        {"attempts": -1},
+        ({"severity": "fatal"}, "CHECK constraint failed: outbox_severity_known"),
+        ({"payload_json": "["}, "CHECK constraint failed: outbox_payload_is_object"),
+        ({"payload_json": "[]"}, "CHECK constraint failed: outbox_payload_is_object"),
+        ({"attempts": -1}, "CHECK constraint failed: outbox_attempts_not_negative"),
     ],
     ids=["severity", "payload-not-json", "payload-not-object", "attempts-below-0"],
 )
-def test_notification_outbox_refuses(conn: sqlite3.Connection, overrides: dict[str, Any]) -> None:
-    refused(conn, "notification_outbox", outbox(**overrides))
+def test_notification_outbox_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
+    refused(conn, "notification_outbox", outbox(**overrides), message)
 
 
 @pytest.mark.parametrize("severity", ["info", "warning", "critical"])
@@ -371,7 +453,13 @@ def test_notification_outbox_refuses_a_second_event_for_the_same_subject_and_tim
 ) -> None:
     insert(conn, "notification_outbox", outbox())
 
-    refused(conn, "notification_outbox", outbox(severity="critical"))
+    refused(
+        conn,
+        "notification_outbox",
+        outbox(severity="critical"),
+        "UNIQUE constraint failed: "
+        "notification_outbox.event, notification_outbox.subject, notification_outbox.created_at",
+    )
 
 
 def test_notification_outbox_accepts_the_same_event_and_subject_at_another_time(
@@ -383,7 +471,12 @@ def test_notification_outbox_accepts_the_same_event_and_subject_at_another_time(
 
 
 def test_audit_refuses_a_body_that_is_not_json(conn: sqlite3.Connection) -> None:
-    refused(conn, "audit", {"at": "t", "method": "POST", "body_json": "{"})
+    refused(
+        conn,
+        "audit",
+        {"at": "t", "method": "POST", "body_json": "{"},
+        "CHECK constraint failed: audit_body_is_json",
+    )
 
 
 def test_audit_accepts_a_reload_without_peer_path_body_or_status(
@@ -393,5 +486,7 @@ def test_audit_accepts_a_reload_without_peer_path_body_or_status(
 
 
 def test_schema_version_refuses_a_negative_version(conn: sqlite3.Connection) -> None:
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError) as raised:
         conn.execute("UPDATE schema_version SET version = -1")
+
+    assert str(raised.value) == "CHECK constraint failed: schema_version_not_negative"

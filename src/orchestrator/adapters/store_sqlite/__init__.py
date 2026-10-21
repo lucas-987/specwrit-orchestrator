@@ -1,6 +1,8 @@
+import contextlib
 import sqlite3
 from dataclasses import dataclass
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
 DATABASE_FILE = "orchestrator.db"
@@ -21,11 +23,12 @@ class Migration:
         return f"{self.number:04d}_{self.name}"
 
 
-def load_migrations() -> tuple[Migration, ...]:
-    entries = resources.files(__package__).joinpath("migrations").iterdir()
+def load_migrations(directory: Traversable | None = None) -> tuple[Migration, ...]:
+    folder = resources.files(__package__).joinpath("migrations") if directory is None else directory
     found = [
         Migration(int(entry.name[:4]), entry.name[5:-4], entry.read_text(encoding="utf-8"))
-        for entry in entries
+        for entry in folder.iterdir()
+        if entry.name.endswith(".sql")
     ]
     return tuple(sorted(found, key=lambda migration: migration.number))
 
@@ -35,8 +38,8 @@ def open_store(
 ) -> sqlite3.Connection:
     known = load_migrations() if migrations is None else migrations
     path = state_dir / DATABASE_FILE
-    state_dir.mkdir(parents=True, exist_ok=True)
     try:
+        state_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, isolation_level=None)
         try:
             conn.execute("PRAGMA foreign_keys = ON")
@@ -45,7 +48,7 @@ def open_store(
         except BaseException:
             conn.close()
             raise
-    except sqlite3.Error as error:
+    except (sqlite3.Error, OSError) as error:
         raise StoreError(f"cannot open the store {path}: {error}") from error
     return conn
 
@@ -63,7 +66,9 @@ def _migrate(conn: sqlite3.Connection, known: tuple[Migration, ...]) -> None:
             if migration.number > current:
                 _apply(conn, migration)
     except BaseException:
-        conn.execute("ROLLBACK")
+        # The failure may already have ended the transaction; keep the original error.
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
 
@@ -75,6 +80,8 @@ def _current_version(conn: sqlite3.Connection) -> int:
     if has_table is None:
         return 0
     row = conn.execute("SELECT version FROM schema_version").fetchone()
+    if row is None:
+        raise StoreError("schema_version has no row")
     return int(row[0])
 
 
