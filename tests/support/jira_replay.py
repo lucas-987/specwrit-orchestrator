@@ -30,8 +30,8 @@ class Exchange:
     drop: bool = False
 
     @staticmethod
-    def recorded(name: str) -> "Exchange":
-        document = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+    def recorded(name: str, folder: Path = FIXTURES) -> "Exchange":
+        document = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
         request = document["request"]
         return Exchange(
             path=request["path"],
