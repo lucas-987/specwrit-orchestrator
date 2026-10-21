@@ -7,11 +7,19 @@ of the active milestones; the blockers that are not among the tasks read.
 """
 
 import re
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any, Protocol
+from datetime import datetime
+from typing import Any
 
+from orchestrator.adapters.tracker_jira.changelog import (
+    API,
+    PAGE,
+    Reader,
+    complete_changelog,
+    instant,
+    status_changes,
+)
 from orchestrator.adapters.tracker_jira.errors import BlockerWithoutMilestone, Unusable
 from orchestrator.adapters.tracker_jira.scopes import AUTO, ProjectScope
 from orchestrator.core.model.snapshot import Dependency, Ticket
@@ -19,22 +27,9 @@ from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, WorkflowState, normalise
 from orchestrator.core.ports.tracker import TrackedMilestone
 
-API = "/rest/api/3"
-PAGE = 100
 LEXORANK = "com.pyxis.greenhopper.jira:gh-lexo-rank"
 TICKET_FIELDS = ["status", "issuelinks", "created", "parent"]
 BLOCKER_FIELDS = ["status", "parent"]
-
-
-class Reader(Protocol):
-    def __call__(
-        self,
-        path: str,
-        *,
-        params: Mapping[str, str] | None = None,
-        method: str = "GET",
-        body: Any = None,
-    ) -> Awaitable[Any]: ...
 
 
 @dataclass
@@ -87,7 +82,7 @@ async def read_milestones(
     }
     for found in active.values():
         for task in found:
-            await _complete_changelog(read, task)
+            await complete_changelog(read, task)
     known = {task.key: (chosen[task.epic], task.state) for task in tasks}
     outside = await _blockers(read, active, known, epics, mapping)
     known.update(outside)
@@ -169,10 +164,10 @@ def _task(issue: Any, rank_field: str, mapping: TrackerMapping) -> _Read:
         epic=fields["parent"]["key"],
         status=status,
         state=mapping.translate(status),
-        created=_instant(fields["created"]),
+        created=instant(fields["created"]),
         rank=rank,
         blockers=_blockers_of(links, mapping.dependency_link),
-        changes=_status_changes(histories),
+        changes=status_changes(histories),
         recorded=len(histories),
         total=changelog["total"],
     )
@@ -189,38 +184,6 @@ def _blockers_of(links: Iterable[Any], link_type: str) -> list[str]:
             if normalise(link["type"]["name"]) == normalise(link_type) and "inwardIssue" in link
         )
     )
-
-
-def _status_changes(histories: Iterable[Any]) -> list[datetime]:
-    return [
-        _instant(history["created"])
-        for history in histories
-        for item in history["items"]
-        if item["field"] == "status"
-    ]
-
-
-def _instant(text: Any) -> datetime:
-    try:
-        moment: datetime | None = datetime.fromisoformat(text)
-    except (TypeError, ValueError):
-        moment = None
-    if moment is None or moment.tzinfo is None:
-        raise Unusable(f"no valid time in {text!r}")
-    return moment.astimezone(UTC)
-
-
-async def _complete_changelog(read: Reader, task: _Read) -> None:
-    while task.recorded < task.total:
-        page = await read(
-            f"{API}/issue/{task.key}/changelog",
-            params={"startAt": str(task.recorded), "maxResults": str(PAGE)},
-        )
-        values = page["values"]
-        if not values:
-            raise Unusable(f'the changelog of "{task.key}" ends before its {task.total} changes')
-        task.changes += _status_changes(values)
-        task.recorded += len(values)
 
 
 def _is_active(states: Sequence[WorkflowState]) -> bool:
