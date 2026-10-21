@@ -4,9 +4,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.values import TicketKey
-from orchestrator.core.model.workflow import TransitionKey, normalise
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState, normalise
 from orchestrator.core.ports.tracker import TrackedMilestone, Transition, Workflow
 
 TRANSITION_NAMES = {
@@ -26,6 +26,16 @@ STATUSES = (
     "Changes Requested",
     "Done",
 )
+
+STATE_OF_STATUS = {
+    "Backlog": WorkflowState.NOT_READY,
+    "Ready": WorkflowState.READY_TO_PICK,
+    "In Progress": WorkflowState.BEING_WORKED,
+    "Blocked": WorkflowState.NEEDS_HUMAN,
+    "In Review": WorkflowState.AWAITING_REVIEW,
+    "Changes Requested": WorkflowState.CHANGES_TO_ADDRESS,
+    "Done": WorkflowState.FINISHED,
+}
 
 BOARD = (
     Transition("Start", "Ready", "In Progress"),
@@ -112,6 +122,12 @@ class FakeTracker:
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
         return self.milestones_of.get(project_key, [])
+
+    async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
+        issue = self._issues.get(ticket)
+        if issue is None:
+            return Refused()
+        return IssueState(state=STATE_OF_STATUS[issue.status], entered_at=issue.entered_at)
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         issue = self._issues.get(ticket)

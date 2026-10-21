@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from orchestrator.core.model.snapshot import Ticket
-from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -44,6 +44,10 @@ class Tracker(Protocol):
     and sends nothing when the issue is already in a status of the target state; either way it
     answers `Moved` with the entry time of the issue's current state. `Refused` is an issue
     that does not offer the transition or that the tracker does not know.
+
+    `state_of` reads one issue again, for the caller whose write got no answer: the issue's
+    mapped state and the entry time of its current status, or `Refused` when the tracker does
+    not know it.
     """
 
     async def statuses(self, project_key: str) -> Sequence[str]: ...
@@ -55,6 +59,8 @@ class Tracker(Protocol):
     async def link_types(self, project_key: str) -> Sequence[str]: ...
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]: ...
+
+    async def state_of(self, ticket: TicketKey) -> IssueState | Refused: ...
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused: ...
 

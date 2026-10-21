@@ -43,6 +43,15 @@ class Refused:
 
 
 @dataclass(frozen=True, kw_only=True)
+class IssueState:
+    """What the tracker holds of one issue: its mapped state and the entry time of its current
+    status."""
+
+    state: WorkflowState
+    entered_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResultLost:
     """The call gave no answer; the ticket was read again: its state and its current entry."""
 
