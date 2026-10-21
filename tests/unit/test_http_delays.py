@@ -59,8 +59,17 @@ def test_retry_after_gives_the_seconds_to_wait(header: str, expected: float) -> 
 
 @pytest.mark.parametrize(
     "header",
-    [None, "", "soon", "-5", "1.5", "Thu, 99 Oct 2026 12:00:02 GMT", "2026-10-15T12:00:02"],
-    ids=["absent", "empty", "word", "negative", "decimal", "impossible-date", "iso-date"],
+    [None, "", "soon", "-5", "1.5", "Thu, 99 Oct 2026 12:00:02 GMT", "2026-10-15T12:00:02", "٢"],
+    ids=[
+        "absent",
+        "empty",
+        "word",
+        "negative",
+        "decimal",
+        "impossible-date",
+        "iso-date",
+        "non-ascii-digit",
+    ],
 )
 def test_retry_after_that_is_not_seconds_nor_an_http_date_gives_nothing(header: str | None) -> None:
     assert retry_after_delay(header, NOW) is None
