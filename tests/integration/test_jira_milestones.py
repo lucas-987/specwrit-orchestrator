@@ -592,26 +592,73 @@ def milestone_board(label: str, *statuses: str) -> list[Exchange]:
 
 
 @pytest.mark.parametrize(
-    ("statuses", "active"),
+    ("board", "active"),
     [
-        pytest.param(["Ready", "Backlog"], True, id="a-ticket-ready"),
-        pytest.param(["In Review", "Backlog"], True, id="a-ticket-in-review-and-one-not-ready"),
-        pytest.param(["Done", "Backlog"], True, id="one-finished-and-one-not-ready"),
-        pytest.param(["Done", "Done"], False, id="every-ticket-finished"),
-        pytest.param(["Done"], False, id="the-only-ticket-finished"),
-        pytest.param(["Backlog", "Backlog"], False, id="every-ticket-not-ready"),
+        pytest.param(
+            [("Ready", WorkflowState.READY_TO_PICK), ("Backlog", WorkflowState.NOT_READY)],
+            True,
+            id="a-ticket-ready",
+        ),
+        pytest.param(
+            [("In Review", WorkflowState.AWAITING_REVIEW), ("Backlog", WorkflowState.NOT_READY)],
+            True,
+            id="a-ticket-in-review-and-one-not-ready",
+        ),
+        pytest.param(
+            [("Done", WorkflowState.FINISHED), ("Backlog", WorkflowState.NOT_READY)],
+            True,
+            id="one-finished-and-one-not-ready",
+        ),
+        pytest.param(
+            [("Done", WorkflowState.FINISHED), ("Done", WorkflowState.FINISHED)],
+            False,
+            id="every-ticket-finished",
+        ),
+        pytest.param([("Done", WorkflowState.FINISHED)], False, id="the-only-ticket-finished"),
+        pytest.param(
+            [("Backlog", WorkflowState.NOT_READY), ("Backlog", WorkflowState.NOT_READY)],
+            False,
+            id="every-ticket-not-ready",
+        ),
         pytest.param([], False, id="no-ticket"),
-        pytest.param(["Waiting", "Backlog"], False, id="an-unknown-ticket-and-one-not-ready"),
-        pytest.param(["Waiting", "Done"], False, id="an-unknown-ticket-and-one-finished"),
-        pytest.param(["Waiting", "Ready"], True, id="an-unknown-ticket-and-one-ready"),
+        pytest.param(
+            [("Waiting", WorkflowState.UNKNOWN), ("Backlog", WorkflowState.NOT_READY)],
+            False,
+            id="an-unknown-ticket-and-one-not-ready",
+        ),
+        pytest.param(
+            [("Waiting", WorkflowState.UNKNOWN), ("Done", WorkflowState.FINISHED)],
+            False,
+            id="an-unknown-ticket-and-one-finished",
+        ),
+        pytest.param(
+            [("Waiting", WorkflowState.UNKNOWN), ("Ready", WorkflowState.READY_TO_PICK)],
+            True,
+            id="an-unknown-ticket-and-one-ready",
+        ),
     ],
 )
 async def test_auto_keeps_a_milestone_not_finished_with_a_ticket_out_of_not_ready(
-    connect_project: Connect, statuses: list[str], active: bool
+    connect_project: Connect, board: list[tuple[str, WorkflowState]], active: bool
 ) -> None:
-    found, _ = await read_one(connect_project, *milestone_board("M1", *statuses))
+    found, _ = await read_one(
+        connect_project, *milestone_board("M1", *(status for status, _ in board))
+    )
 
-    assert [m.key.text for m in found] == (["M1"] if active else [])
+    assert found == (
+        [
+            tracked(
+                "M1",
+                "TEST-10",
+                *(
+                    ticket(f"TEST-{20 + n}", state, status, CREATED, rank=f"0|i0000{n}:")
+                    for n, (status, state) in enumerate(board)
+                ),
+            )
+        ]
+        if active
+        else []
+    )
 
 
 async def test_auto_returns_the_active_milestones_by_number(connect_project: Connect) -> None:
