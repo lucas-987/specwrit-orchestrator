@@ -8,19 +8,19 @@ of the active milestones; the blockers that are not among the tasks read.
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from orchestrator.adapters.tracker_jira.changelog import (
-    API,
     PAGE,
-    Reader,
+    Changelog,
     complete_changelog,
     instant,
     status_changes,
 )
 from orchestrator.adapters.tracker_jira.errors import BlockerWithoutMilestone, Unusable
+from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.adapters.tracker_jira.scopes import AUTO, ProjectScope
 from orchestrator.core.model.snapshot import Dependency, Ticket
 from orchestrator.core.model.values import Milestone, TicketKey
@@ -43,13 +43,11 @@ class _Read:
     created: datetime
     rank: str
     blockers: list[str]
-    changes: list[datetime] = field(default_factory=list)
-    recorded: int = 0
-    total: int = 0
+    log: Changelog
 
     @property
     def entered_at(self) -> datetime:
-        return max(self.changes, default=self.created)
+        return max(self.log.changes, default=self.created)
 
 
 async def read_milestones(
@@ -82,7 +80,7 @@ async def read_milestones(
     }
     for found in active.values():
         for task in found:
-            await complete_changelog(read, task)
+            await complete_changelog(read, task.log)
     known = {task.key: (chosen[task.epic], task.state) for task in tasks}
     outside = await _blockers(read, active, known, epics, mapping)
     known.update(outside)
@@ -167,9 +165,12 @@ def _task(issue: Any, rank_field: str, mapping: TrackerMapping) -> _Read:
         created=instant(fields["created"]),
         rank=rank,
         blockers=_blockers_of(links, mapping.dependency_link),
-        changes=status_changes(histories),
-        recorded=len(histories),
-        total=changelog["total"],
+        log=Changelog(
+            issue["key"],
+            status_changes(histories),
+            recorded=len(histories),
+            total=changelog["total"],
+        ),
     )
 
 

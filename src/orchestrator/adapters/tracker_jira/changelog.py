@@ -1,33 +1,25 @@
 """The status changes of an issue: the entry time of its current status comes from them."""
 
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any
 
 from orchestrator.adapters.tracker_jira.errors import Unusable
+from orchestrator.adapters.tracker_jira.reads import API, Reader
 
-API = "/rest/api/3"
 PAGE = 100
 
 
-class Reader(Protocol):
-    def __call__(
-        self,
-        path: str,
-        *,
-        params: Mapping[str, str] | None = None,
-        method: str = "GET",
-        body: Any = None,
-    ) -> Awaitable[Any]: ...
-
-
-class Changelog(Protocol):
-    """An issue whose changelog is read page by page: `recorded` entries are known of `total`."""
+@dataclass
+class Changelog:
+    """The status changes of an issue, read page by page: `recorded` entries are known of
+    `total`."""
 
     key: str
-    changes: list[datetime]
-    recorded: int
-    total: int
+    changes: list[datetime] = field(default_factory=list)
+    recorded: int = 0
+    total: int = 0
 
 
 def status_changes(histories: Iterable[Any]) -> list[datetime]:
@@ -49,14 +41,14 @@ def instant(text: Any) -> datetime:
     return moment.astimezone(UTC)
 
 
-async def complete_changelog(read: Reader, task: Changelog) -> None:
-    while task.recorded < task.total:
+async def complete_changelog(read: Reader, log: Changelog) -> None:
+    while log.recorded < log.total:
         page = await read(
-            f"{API}/issue/{task.key}/changelog",
-            params={"startAt": str(task.recorded), "maxResults": str(PAGE)},
+            f"{API}/issue/{log.key}/changelog",
+            params={"startAt": str(log.recorded), "maxResults": str(PAGE)},
         )
         values = page["values"]
         if not values:
-            raise Unusable(f'the changelog of "{task.key}" ends before its {task.total} changes')
-        task.changes += status_changes(values)
-        task.recorded += len(values)
+            raise Unusable(f'the changelog of "{log.key}" ends before its {log.total} changes')
+        log.changes += status_changes(values)
+        log.recorded += len(values)

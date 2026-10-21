@@ -134,7 +134,7 @@ class FakeTracker:
         if issue is None:
             return Refused()
         name = normalise(TRANSITION_NAMES[transition])
-        board = self.projects[ticket.text.rsplit("-", 1)[0]].transitions
+        board = self.projects[ticket.project].transitions
         named = [t for t in board if normalise(t.name) == name]
         status = normalise(issue.status)
         if any(normalise(t.target) == status for t in named):

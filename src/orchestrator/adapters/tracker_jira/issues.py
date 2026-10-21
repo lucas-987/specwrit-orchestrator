@@ -2,18 +2,16 @@
 a comment."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from orchestrator.adapters.tracker_jira.changelog import (
-    API,
-    Reader,
+    Changelog,
     complete_changelog,
     instant,
     status_changes,
 )
 from orchestrator.adapters.tracker_jira.errors import UnexpectedAnswer
+from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
@@ -28,16 +26,6 @@ Writer = Callable[[str, Any, str], Awaitable[int]]
 
 class _IssueNotFound(Exception):
     """Jira does not know the issue, or the service account cannot see it."""
-
-
-@dataclass
-class _Changes:
-    """The changelog of the issue, read page by page."""
-
-    key: str
-    changes: list[datetime] = field(default_factory=list)
-    recorded: int = 0
-    total: int = 0
 
 
 async def issue_state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState | Refused:
@@ -91,13 +79,11 @@ async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
     created = instant(fields["created"])
     changelog = issue["changelog"]
     histories = changelog["histories"]
-    changes = _Changes(
+    log = Changelog(
         key, status_changes(histories), recorded=len(histories), total=changelog["total"]
     )
-    await complete_changelog(read, changes)
-    return IssueState(
-        state=mapping.translate(status), entered_at=max(changes.changes, default=created)
-    )
+    await complete_changelog(read, log)
+    return IssueState(state=mapping.translate(status), entered_at=max(log.changes, default=created))
 
 
 async def _get(read: Reader, path: str, params: Mapping[str, str] | None = None) -> Any:

@@ -133,7 +133,7 @@ class JiraTracker:
         return await post_comment(self._write, issue.text, text)
 
     def _mapping_of(self, ticket: TicketKey) -> TrackerMapping:
-        project_key = ticket.text.rsplit("-", 1)[0]
+        project_key = ticket.project
         scope = self._scopes.get(project_key)
         if scope is None:
             raise UnconfiguredProject(project_key)

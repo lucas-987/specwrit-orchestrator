@@ -53,6 +53,13 @@ def test_ticket_key_has_the_number_after_its_dash(text: str, number: int) -> Non
     assert TicketKey(text).number == number
 
 
+@pytest.mark.parametrize(
+    ("text", "project"), [("ALPHA-12", "ALPHA"), ("A1-1", "A1"), ("X9Y-100", "X9Y")]
+)
+def test_ticket_key_has_the_project_before_its_dash(text: str, project: str) -> None:
+    assert TicketKey(text).project == project
+
+
 @pytest.mark.parametrize(("text", "number"), [("M3", 3), ("M0", 0), ("M12", 12)])
 def test_milestone_has_its_number(text: str, number: int) -> None:
     assert Milestone(text).number == number

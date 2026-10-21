@@ -46,6 +46,11 @@ class TicketKey:
         """The number after the dash: 12 for ALPHA-12."""
         return int(_check(self.text, self._PATTERN, TicketKey)[1])
 
+    @property
+    def project(self) -> str:
+        """The tracker project before the last dash: ALPHA for ALPHA-12."""
+        return self.text.rsplit("-", 1)[0]
+
     def __str__(self) -> str:
         return self.text
 
