@@ -1,6 +1,6 @@
 {
   "origin": "handwritten",
-  "note": "Pull requests the head filter should already exclude; kept to prove the adapter does not trust it alone. Written by hand in the recorded format, not recorded: no read-only token was available. Names, ids and shapes follow the GitHub REST documentation (list pull requests); to be replaced by a sanitised recording.",
+  "note": "A pull request of another branch of the repository, which the head filter should already exclude; kept to prove the adapter does not trust the filter alone. Written by hand in the recorded format, not recorded: no read-only token was available. Names, ids and shapes follow the GitHub REST documentation (list pull requests); to be replaced by a sanitised recording.",
   "request": {
     "method": "GET",
     "path": "/repos/example-org/alpha/pulls",
@@ -31,32 +31,6 @@
           "repo": {
             "full_name": "example-org/alpha",
             "fork": false
-          }
-        },
-        "base": {
-          "label": "example-org:main",
-          "ref": "main",
-          "repo": {
-            "full_name": "example-org/alpha"
-          }
-        }
-      },
-      {
-        "url": "https://api.github.com/repos/example-org/alpha/pulls/13",
-        "html_url": "https://github.com/example-org/alpha/pull/13",
-        "number": 13,
-        "state": "open",
-        "title": "Milestone work 13",
-        "created_at": "2026-10-02T08:00:00Z",
-        "updated_at": "2026-10-02T08:00:00Z",
-        "closed_at": null,
-        "merged_at": null,
-        "head": {
-          "label": "forker:milestone-m2",
-          "ref": "milestone-m2",
-          "repo": {
-            "full_name": "forker/alpha",
-            "fork": true
           }
         },
         "base": {

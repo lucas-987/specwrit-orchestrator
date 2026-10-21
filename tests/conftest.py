@@ -171,13 +171,19 @@ async def connect_host(minimal_config: dict[str, Any]) -> AsyncIterator[github_c
         async def open_(
             *exchanges: Exchange,
             retries: int = 2,
+            timeout: timedelta = timedelta(seconds=15),
+            trailing_slash: bool = False,
         ) -> github_connect.Connected:
-            replay = JiraReplay(*exchanges)
+            replay = JiraReplay(*exchanges, watch=github_connect.WATCHED)
             await replay.start()
             stack.push_async_callback(replay.stop)
             minimal_config["codehost"]["token_env"] = "GH_TOKEN"
             config = from_mapping(minimal_config)
-            codehost = dataclasses.replace(config.codehost, api_url=replay.url)
+            codehost = dataclasses.replace(
+                config.codehost,
+                api_url=replay.url + ("/" if trailing_slash else ""),
+                timeout=timeout,
+            )
             tracker = dataclasses.replace(config.tracker, retries=retries)
             sleeps: list[float] = []
 

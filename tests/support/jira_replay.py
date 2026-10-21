@@ -58,14 +58,17 @@ class Seen:
     query: dict[str, str]
     body: Any
     authorization: str | None
+    headers: dict[str, str | None] = field(default_factory=dict)
 
 
 class JiraReplay:
     """Answers 501 to a request no exchange matches. `requests` lists what it received, with the
-    path as sent (percent-encoding kept)."""
+    path as sent (percent-encoding kept). `watch` names the other headers recorded in
+    `Seen.headers` (None when a request lacks one)."""
 
-    def __init__(self, *exchanges: Exchange) -> None:
+    def __init__(self, *exchanges: Exchange, watch: tuple[str, ...] = ()) -> None:
         self._exchanges = list(exchanges)
+        self._watch = watch
         self.requests: list[Seen] = []
         self.url = ""
         self._release = asyncio.Event()
@@ -87,7 +90,14 @@ class JiraReplay:
         query = dict(request.query)
         body = json.loads(raw or "null")
         self.requests.append(
-            Seen(request.method, path, query, body, request.headers.get("Authorization"))
+            Seen(
+                request.method,
+                path,
+                query,
+                body,
+                request.headers.get("Authorization"),
+                {name: request.headers.get(name) for name in self._watch},
+            )
         )
         for exchange in self._exchanges:
             if exchange.matches(request.method, path, query, body):

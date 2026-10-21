@@ -1,7 +1,9 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from orchestrator.adapters.codehost_github import codehost
 from orchestrator.adapters.codehost_github.codehost import open_codehost
 from orchestrator.adapters.codehost_github.errors import (
     GithubError,
@@ -61,9 +63,14 @@ def url(number: int) -> str:
             id="one-merged-and-one-open",
         ),
         pytest.param(
-            "pulls-other-branch-and-fork",
+            "pulls-other-branch",
             PullRequest(repository="alpha", state=PullRequestState.NONE),
-            id="other-branch-and-fork-of-the-same-name",
+            id="other-branch",
+        ),
+        pytest.param(
+            "pulls-fork-same-branch",
+            PullRequest(repository="alpha", state=PullRequestState.NONE),
+            id="fork-branch-of-the-same-name",
         ),
     ],
 )
@@ -198,13 +205,101 @@ async def test_a_refusal_without_a_message_is_reported_with_its_status_only(
     assert str(raised.value) == "the code host answered 422"
 
 
+async def test_the_trailing_slash_of_the_api_url_is_dropped(connect_host: Connect) -> None:
+    connected = await connect_host(recorded("pulls-open"), trailing_slash=True)
+
+    answer = await connected.host.pull_request("alpha", "milestone-m2")
+
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(7))
+    assert connected.replay.requests == [pulls_of("alpha")]
+
+
+async def test_a_repository_name_is_percent_encoded_in_the_path(connect_host: Connect) -> None:
+    path = "/repos/example-org/a%2Fb%3Fc%20d/pulls"
+    connected = await connect_host(Exchange(path, body=[], query=pulls_of("x").query))
+
+    answer = await connected.host.pull_request("a/b?c d", "milestone-m2")
+
+    assert answer == PullRequest(repository="a/b?c d", state=PullRequestState.NONE)
+    assert connected.replay.requests == [pulls_of("x", path=path)]
+
+
+async def test_a_call_that_exceeds_the_configured_timeout_is_a_failure_of_the_code_host(
+    connect_host: Connect,
+) -> None:
+    hanging = Exchange("/repos/example-org/alpha/pulls", query=pulls_of("alpha").query, hang=True)
+    connected = await connect_host(hanging, retries=0, timeout=timedelta(milliseconds=50))
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await connected.host.pull_request("alpha", "milestone-m2")
+
+    assert str(raised.value) == "code host did not answer: timeout"
+    assert connected.replay.requests == [pulls_of("alpha")]
+
+
+async def test_a_pull_request_listing_that_never_ends_is_refused_after_the_page_cap(
+    connect_host: Connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codehost, "MAX_PAGES", 2)
+    full_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
+    connected = await connect_host(
+        Exchange(
+            "/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha", 1).query
+        ),
+        Exchange(
+            "/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha", 2).query
+        ),
+    )
+
+    with pytest.raises(UnrecognisedAnswer) as raised:
+        await connected.host.pull_request("alpha", "milestone-m2")
+
+    assert str(raised.value) == (
+        'the answer of the code host to the pull requests of "alpha" was not recognised: '
+        "more than 2 pages"
+    )
+    assert connected.replay.requests == [pulls_of("alpha", 1), pulls_of("alpha", 2)]
+
+
+async def test_a_refusal_on_a_later_page_is_reported(connect_host: Connect) -> None:
+    full_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
+    connected = await connect_host(
+        Exchange("/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha").query),
+        Exchange(
+            "/repos/example-org/alpha/pulls",
+            status=403,
+            body={"message": "API rate limit exceeded"},
+            query=pulls_of("alpha", 2).query,
+        ),
+    )
+
+    with pytest.raises(UnexpectedAnswer) as raised:
+        await connected.host.pull_request("alpha", "milestone-m2")
+
+    assert str(raised.value) == "the code host answered 403: API rate limit exceeded"
+    assert connected.replay.requests == [pulls_of("alpha", 1), pulls_of("alpha", 2)]
+
+
 @pytest.mark.parametrize(
     ("body", "detail"),
     [
         pytest.param({"pulls": []}, "a list of pull requests was expected", id="not-a-list"),
         pytest.param(None, "a list of pull requests was expected", id="no-body"),
-        pytest.param(["pull"], "unexpected structure", id="entry-not-an-object"),
+        pytest.param(["pull"], "a pull request is not an object", id="entry-not-an-object"),
         pytest.param([{"state": "open"}], 'no "head"', id="no-head"),
+        pytest.param([{"head": "milestone-m2"}], '"head" has an unexpected type', id="head-text"),
+        pytest.param([{"head": {"ref": "milestone-m2"}}], 'no "repo"', id="no-head-repo"),
+        pytest.param(
+            [{"head": {"ref": "milestone-m2", "repo": {}}}], 'no "full_name"', id="no-full-name"
+        ),
+        pytest.param(
+            [{**pull(3), "number": "3"}], '"number" has an unexpected type', id="number-text"
+        ),
+        pytest.param(
+            [{k: v for k, v in pull(3, state="closed").items() if k != "merged_at"}],
+            'no "merged_at"',
+            id="no-merged-at",
+        ),
         pytest.param(
             [{**pull(3), "created_at": "yesterday"}], "no valid time in 'yesterday'", id="bad-time"
         ),

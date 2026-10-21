@@ -5,6 +5,7 @@ import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -13,7 +14,7 @@ from orchestrator.adapters.codehost_github.errors import (
     UnexpectedAnswer,
     UnrecognisedAnswer,
 )
-from orchestrator.adapters.codehost_github.pulls import InvalidTime, milestone_pull_request
+from orchestrator.adapters.codehost_github.pulls import UnreadablePull, milestone_pull_request
 from orchestrator.adapters.codehost_github.token import read_token
 from orchestrator.adapters.http.breaker import CircuitBreaker
 from orchestrator.adapters.http.client import PeerClient
@@ -25,6 +26,7 @@ from orchestrator.core.ports.runtime import Clock
 OK = 200
 NOT_FOUND = 404
 PAGE_SIZE = 100
+MAX_PAGES = 50
 
 
 class GithubCodeHost:
@@ -47,15 +49,13 @@ class GithubCodeHost:
             listed.extend(found)
             if len(found) < PAGE_SIZE:
                 break
+            if page == MAX_PAGES:
+                raise UnrecognisedAnswer(call, f"more than {MAX_PAGES} pages")
             page += 1
         try:
             return milestone_pull_request(repository, self._owner, branch, listed)
-        except InvalidTime as bad:
+        except UnreadablePull as bad:
             raise UnrecognisedAnswer(call, str(bad)) from bad
-        except KeyError as bad:
-            raise UnrecognisedAnswer(call, f'no "{bad.args[0]}"') from bad
-        except (TypeError, AttributeError) as bad:
-            raise UnrecognisedAnswer(call, "unexpected structure") from bad
 
     async def _page(self, repository: str, branch: str, page: int) -> Any:
         params = {
@@ -64,7 +64,8 @@ class GithubCodeHost:
             "per_page": str(PAGE_SIZE),
             "page": str(page),
         }
-        answer = await self._client.read(f"/repos/{self._owner}/{repository}/pulls", params=params)
+        path = f"/repos/{quote(self._owner, safe='')}/{quote(repository, safe='')}/pulls"
+        answer = await self._client.read(path, params=params)
         if answer.status == NOT_FOUND:
             raise RepositoryNotFound(f"{self._owner}/{repository}")
         if answer.status != OK:
