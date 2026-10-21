@@ -1,0 +1,172 @@
+"""The workflow reads of the `Tracker` protocol over the Jira Cloud REST API v3."""
+
+import asyncio
+import base64
+import random
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+from orchestrator.adapters.http.breaker import CircuitBreaker
+from orchestrator.adapters.http.client import PeerClient
+from orchestrator.adapters.tracker_jira.credentials import Credentials, read_credentials
+from orchestrator.adapters.tracker_jira.errors import (
+    NoWorkflowScheme,
+    UnexpectedAnswer,
+    UnknownProject,
+)
+from orchestrator.config.model import Tracker as TrackerConfig
+from orchestrator.core.ports.runtime import Clock
+from orchestrator.core.ports.tracker import Transition
+
+API = "/rest/api/3"
+OK = 200
+NOT_FOUND = 404
+
+
+class JiraTracker:
+    """The workflow of one Jira project. The statuses and issue types come from the project, the
+    transitions from the workflows its scheme assigns, the link types from the site.
+    """
+
+    def __init__(self, client: PeerClient) -> None:
+        self._client = client
+
+    async def statuses(self, project_key: str) -> Sequence[str]:
+        issue_types = await self._project_read(
+            project_key, f"{_project_path(project_key)}/statuses"
+        )
+        return _unique(status["name"] for kind in issue_types for status in kind["statuses"])
+
+    async def issue_types(self, project_key: str) -> Sequence[str]:
+        project = await self._project(project_key)
+        return _unique(kind["name"] for kind in project["issueTypes"])
+
+    async def link_types(self, project_key: str) -> Sequence[str]:
+        # Link types belong to the site, not to a project.
+        links = await self._read(f"{API}/issueLinkType")
+        return _unique(kind["name"] for kind in links["issueLinkTypes"])
+
+    async def transitions(self, project_key: str) -> Sequence[Transition]:
+        project = await self._project(project_key)
+        schemes = await self._read(
+            f"{API}/workflowscheme/project", params={"projectId": project["id"]}
+        )
+        if not schemes["values"]:
+            raise NoWorkflowScheme(project_key)
+        scheme = schemes["values"][0]["workflowScheme"]
+        names = _unique([scheme["defaultWorkflow"], *scheme["issueTypeMappings"].values()])
+        found = await self._read(f"{API}/workflows", method="POST", body={"workflowNames": names})
+        status_names = {status["statusReference"]: status["name"] for status in found["statuses"]}
+        return list(
+            dict.fromkeys(
+                transition
+                for workflow in found["workflows"]
+                for transition in _workflow_transitions(workflow, status_names)
+            )
+        )
+
+    async def _project(self, key: str) -> Any:
+        return await self._project_read(key, _project_path(key), params={"expand": "issueTypes"})
+
+    async def _project_read(
+        self, key: str, path: str, params: Mapping[str, str] | None = None
+    ) -> Any:
+        try:
+            return await self._read(path, params=params)
+        except UnexpectedAnswer as refused:
+            if refused.status == NOT_FOUND:
+                raise UnknownProject(key, refused.messages) from refused
+            raise
+
+    async def _read(
+        self,
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        method: str = "GET",
+        body: Any = None,
+    ) -> Any:
+        answer = await self._client.read(path, params=params, method=method, body=body)
+        if answer.status != OK:
+            raise UnexpectedAnswer(answer.status, _messages(answer.body))
+        return answer.body
+
+
+@asynccontextmanager
+async def open_tracker(
+    config: TrackerConfig,
+    environ: Mapping[str, str],
+    *,
+    clock: Clock,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    jitter: Callable[[], float] = random.random,
+) -> AsyncIterator[JiraTracker]:
+    """The tracker of `config`, authenticated as the service account whose e-mail and token the
+    environment holds."""
+    credentials = read_credentials(config.email_env, config.token_env, environ)
+    headers = {
+        "Accept": "application/json",
+        "Authorization": _basic(credentials),
+    }
+    async with aiohttp.ClientSession(headers=headers) as session:
+        client = PeerClient(
+            "tracker",
+            session=session,
+            base_url=config.site.rstrip("/"),
+            timeout=config.timeout.total_seconds(),
+            retries=config.retries,
+            breaker=CircuitBreaker(
+                "tracker",
+                failures=config.breaker.failures,
+                cooldown=config.breaker.cooldown,
+                clock=clock,
+            ),
+            clock=clock,
+            sleep=sleep,
+            jitter=jitter,
+        )
+        yield JiraTracker(client)
+
+
+def _basic(credentials: Credentials) -> str:
+    pair = f"{credentials.email}:{credentials.token}".encode()
+    return "Basic " + base64.b64encode(pair).decode()
+
+
+def _project_path(key: str) -> str:
+    return f"{API}/project/{quote(key, safe='')}"
+
+
+def _unique(names: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(names))
+
+
+def _messages(body: Any) -> list[str]:
+    if not isinstance(body, dict):
+        return []
+    return [*body.get("errorMessages", []), *body.get("errors", {}).values()]
+
+
+def _workflow_transitions(
+    workflow: Mapping[str, Any], status_names: Mapping[str, str]
+) -> Iterable[Transition]:
+    """The initial transition, which creates an issue, has no source status and is left out; a
+    global one is available from every status of the workflow but its target."""
+    for transition in workflow["transitions"]:
+        target = status_names[transition["toStatusReference"]]
+        match transition["type"]:
+            case "DIRECTED":
+                sources = [
+                    status_names[link["fromStatusReference"]] for link in transition["links"]
+                ]
+            case "GLOBAL":
+                every = (status_names[status["statusReference"]] for status in workflow["statuses"])
+                sources = [name for name in every if name != target]
+            case _:
+                continue
+        for source in sources:
+            yield Transition(transition["name"], source, target)
