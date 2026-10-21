@@ -122,5 +122,13 @@ async def test_the_state_of_an_issue_follows_its_moves() -> None:
     assert result == IssueState(state=WorkflowState.BEING_WORKED, entered_at=NOW)
 
 
+async def test_the_state_of_an_issue_in_an_unmapped_status_is_the_unknown_state() -> None:
+    tracker = tracker_with(ALPHA_10="Parked")
+
+    result = await tracker.state_of(ALPHA_10)
+
+    assert result == IssueState(state=WorkflowState.UNKNOWN, entered_at=ENTERED)
+
+
 async def test_the_state_of_an_unknown_issue_is_refused() -> None:
     assert await tracker_with().state_of(ALPHA_10) == Refused()

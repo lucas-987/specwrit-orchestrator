@@ -127,7 +127,10 @@ class FakeTracker:
         issue = self._issues.get(ticket)
         if issue is None:
             return Refused()
-        return IssueState(state=STATE_OF_STATUS[issue.status], entered_at=issue.entered_at)
+        return IssueState(
+            state=STATE_OF_STATUS.get(issue.status, WorkflowState.UNKNOWN),
+            entered_at=issue.entered_at,
+        )
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         issue = self._issues.get(ticket)
