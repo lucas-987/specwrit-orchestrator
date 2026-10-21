@@ -6,6 +6,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import fields, is_dataclass
 from typing import Any
 
+from orchestrator.config import Config
+
 REDACTED = "[redacted]"
 
 type Span = tuple[int, int]
@@ -21,6 +23,9 @@ def _env_names(node: object) -> Iterator[str]:
                 yield from _env_names(value)
     elif isinstance(node, Mapping):
         for value in node.values():
+            yield from _env_names(value)
+    elif isinstance(node, list | tuple):
+        for value in node:
             yield from _env_names(value)
 
 
@@ -42,7 +47,7 @@ class Redactor:
         self._patterns = patterns
 
     @classmethod
-    def from_config(cls, config: Any, environ: Mapping[str, str]) -> "Redactor":
+    def from_config(cls, config: Config, environ: Mapping[str, str]) -> "Redactor":
         values = {environ.get(name, "") for name in _env_names(config)}
         patterns = tuple(re.compile(pattern) for pattern in config.logs.redact_patterns)
         return cls(frozenset(value for value in values if value), patterns)
@@ -73,7 +78,13 @@ class Redactor:
 
 
 class RedactionFilter(logging.Filter):
-    """Redacts the message, the arguments and the traceback of every record it sees."""
+    """Redacts the message, the arguments and the traceback of every record it sees.
+
+    After a successful format the message holds the whole text and `args` is set to `None`.
+    When the format itself is malformed, `msg` and the strings of `args` (also nested in
+    lists and mappings) are redacted one by one; an argument that is not a string, list,
+    tuple or mapping (an exception object) is left as is in that fallback.
+    """
 
     def __init__(self, redactor: Redactor) -> None:
         super().__init__()

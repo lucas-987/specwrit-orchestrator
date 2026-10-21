@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -5,7 +6,7 @@ from typing import Any
 import pytest
 
 from orchestrator.config import Config, from_mapping
-from orchestrator.redaction import REDACTED, RedactionFilter, Redactor
+from orchestrator.redaction import RedactionFilter, Redactor, _env_names
 
 type BuildConfig = Callable[..., Config]
 
@@ -154,10 +155,6 @@ def test_no_pattern_and_no_secret_leaves_the_text_unchanged(build: BuildConfig) 
     assert redactor(config, {}).redact("plain text") == "plain text"
 
 
-def test_the_redaction_marker() -> None:
-    assert REDACTED == "[redacted]"
-
-
 @pytest.fixture
 def orchestrator_logger() -> Iterator[logging.Logger]:
     logger = logging.getLogger("orchestrator")
@@ -177,6 +174,7 @@ def test_a_record_whose_arguments_hold_a_secret_is_emitted_redacted(
     orchestrator_logger.info("call with %s and %s", "s3cr3t", "sk-abc12")
 
     assert [r.getMessage() for r in caplog.records] == ["call with [redacted] and [redacted]"]
+    assert "s3cr3t" not in caplog.text
 
 
 def test_a_secret_in_the_message_of_a_record_is_redacted(
@@ -188,6 +186,7 @@ def test_a_secret_in_the_message_of_a_record_is_redacted(
     orchestrator_logger.info("token s3cr3t rejected")
 
     assert [r.getMessage() for r in caplog.records] == ["token [redacted] rejected"]
+    assert "s3cr3t" not in caplog.text
 
 
 def test_a_secret_held_by_an_argument_object_is_redacted(
@@ -199,6 +198,7 @@ def test_a_secret_held_by_an_argument_object_is_redacted(
     orchestrator_logger.info("failed: %s", ValueError("bad s3cr3t"))
 
     assert [r.getMessage() for r in caplog.records] == ["failed: bad [redacted]"]
+    assert "s3cr3t" not in caplog.text
 
 
 def test_a_secret_in_a_traceback_is_redacted(
@@ -213,7 +213,8 @@ def test_a_secret_in_a_traceback_is_redacted(
         orchestrator_logger.exception("failed")
 
     assert "s3cr3t" not in caplog.text
-    assert "ValueError: bad [redacted]" in caplog.text
+    assert caplog.records[0].exc_text is not None
+    assert caplog.records[0].exc_text.splitlines()[-1] == "ValueError: bad [redacted]"
 
 
 def test_a_record_with_a_malformed_format_is_redacted_and_does_not_raise(
@@ -239,6 +240,7 @@ def test_a_filter_on_a_handler_redacts_the_records_of_child_loggers(
     logging.getLogger("orchestrator.store").info("opened with %s", "s3cr3t")
 
     assert [r.getMessage() for r in caplog.records] == ["opened with [redacted]"]
+    assert "s3cr3t" not in caplog.text
 
 
 def test_a_malformed_record_with_mapping_arguments_is_redacted_and_does_not_raise(
@@ -272,3 +274,15 @@ def test_adjacent_matches_are_each_replaced(build: BuildConfig) -> None:
     config = build()
 
     assert redactor(config, {"JIRA_TOKEN": "ab"}).redact("abab") == "[redacted][redacted]"
+
+
+@dataclasses.dataclass
+class _Node:
+    token_env: str
+    children: Any
+
+
+def test_env_names_are_found_in_lists_and_tuples() -> None:
+    node = {"a": [_Node("ONE", ()), (_Node("TWO", [_Node("THREE", None)]),)], "b": 3}
+
+    assert sorted(_env_names(node)) == ["ONE", "THREE", "TWO"]
