@@ -1,7 +1,8 @@
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import aiohttp
@@ -99,14 +100,26 @@ async def test_a_read_answered_429_with_retry_after_in_seconds_is_retried_after_
 async def test_a_read_answered_429_with_retry_after_as_an_http_date_waits_until_that_date(
     serve: Serve, harness: Build
 ) -> None:
-    peer = await serve(
-        Reply(429, headers={"Retry-After": "Thu, 15 Oct 2026 12:00:03 GMT"}), Reply(200, body={})
-    )
+    now = datetime(2026, 11, 2, 8, 30, tzinfo=UTC)
+    date = format_datetime(now + timedelta(seconds=3), usegmt=True)
+    peer = await serve(Reply(429, headers={"Retry-After": date}), Reply(200, body={}))
     h = harness(peer)
+    h.clock.set(now)
 
     await h.client.read("/issues")
 
     assert h.sleeps == [3.0]
+
+
+async def test_a_read_answered_503_with_retry_after_waits_that_long(
+    serve: Serve, harness: Build
+) -> None:
+    peer = await serve(Reply(503, headers={"Retry-After": "4"}), Reply(200, body={}))
+    h = harness(peer)
+
+    await h.client.read("/issues")
+
+    assert h.sleeps == [4.0]
 
 
 async def test_a_read_answered_429_without_retry_after_waits_the_backoff(
@@ -215,7 +228,7 @@ async def test_a_409_on_a_write_reaches_the_caller_as_an_answer(
     peer = await serve(Reply(409, body={"conflict": True}))
     h = harness(peer)
 
-    answer = await h.client.write("/issues/X-1/transitions", json={"id": "31"})
+    answer = await h.client.write("/issues/X-1/transitions", body={"id": "31"})
 
     assert (answer, len(peer.requests)) == (Answer(409, {"conflict": True}), 1)
 
@@ -264,6 +277,19 @@ async def test_a_read_whose_connection_is_refused_is_retried_then_reported(
     assert (peer_unavailable(raised), h.sleeps) == (("tracker", "network error", None), [0.5, 1.0])
 
 
+async def test_a_write_whose_connection_is_refused_is_sent_once_then_reported(
+    serve: Serve, harness: Build
+) -> None:
+    peer = await serve(Reply(200))
+    await peer.stop()
+    h = harness(peer)
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await h.client.write("/issues/X-1/transitions", body={"id": "31"})
+
+    assert (peer_unavailable(raised), h.sleeps) == (("tracker", "network error", None), [])
+
+
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
@@ -280,7 +306,7 @@ async def test_a_write_that_fails_is_sent_exactly_once(
     h = harness(peer, timeout=0.05)
 
     with pytest.raises(PeerUnavailable) as raised:
-        await h.client.write("/issues/X-1/transitions", json={"id": "31"})
+        await h.client.write("/issues/X-1/transitions", body={"id": "31"})
 
     assert (peer_unavailable(raised), h.sleeps, len(peer.requests)) == (
         ("tracker", *expected),
@@ -295,7 +321,7 @@ async def test_a_read_sends_its_method_path_query_and_json_body(
     peer = await serve(Reply(200, body={}))
     h = harness(peer)
 
-    await h.client.read("/search", params={"jql": "project = X"}, json={"max": 50}, method="POST")
+    await h.client.read("/search", params={"jql": "project = X"}, body={"max": 50}, method="POST")
 
     assert peer.requests == [Received("POST", "/search", {"jql": "project = X"}, {"max": 50})]
 
@@ -304,7 +330,7 @@ async def test_a_write_sends_its_method_path_and_json_body(serve: Serve, harness
     peer = await serve(Reply(204))
     h = harness(peer)
 
-    await h.client.write("/issues/X-1/comment", json={"body": "done"})
+    await h.client.write("/issues/X-1/comment", body={"body": "done"})
 
     assert peer.requests == [Received("POST", "/issues/X-1/comment", {}, {"body": "done"})]
 
@@ -313,7 +339,7 @@ async def test_a_write_can_use_another_method(serve: Serve, harness: Build) -> N
     peer = await serve(Reply(204))
     h = harness(peer)
 
-    await h.client.write("/issues/X-1", json={"fields": {}}, method="PUT")
+    await h.client.write("/issues/X-1", body={"fields": {}}, method="PUT")
 
     assert [r.method for r in peer.requests] == ["PUT"]
 
@@ -402,7 +428,7 @@ async def test_a_401_is_logged_as_a_failed_call(
     h = harness(peer)
 
     with pytest.raises(PeerUnavailable):
-        await h.client.write("/issues", json={})
+        await h.client.write("/issues", body={})
 
     assert _failed_calls(caplog) == [("tracker", 1, 401, "credentials refused (HTTP 401)")]
 
@@ -516,7 +542,7 @@ async def test_a_write_that_fails_counts_as_a_failed_reconcile_for_the_breaker(
     peer = await serve(Reply(503))
     h = harness(peer, failures=1)
     with pytest.raises(PeerUnavailable), h.client.reconcile():
-        await h.client.write("/issues/X-1/transitions", json={})
+        await h.client.write("/issues/X-1/transitions", body={})
 
     with pytest.raises(PeerUnavailable) as raised, h.client.reconcile():
         await h.client.read("/issues")
@@ -536,6 +562,6 @@ async def test_a_call_refused_by_the_open_breaker_is_not_logged_as_a_failed_call
     caplog.clear()
 
     with pytest.raises(PeerUnavailable), h.client.reconcile():
-        await h.client.write("/issues", json={})
+        await h.client.write("/issues", body={})
 
     assert _failed_calls(caplog) == []

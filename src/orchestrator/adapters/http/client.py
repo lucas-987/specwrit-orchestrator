@@ -83,13 +83,13 @@ class PeerClient:
         path: str,
         *,
         params: Mapping[str, str] | None = None,
-        json: Any = None,
+        body: Any = None,
         method: str = "GET",
     ) -> Answer:
-        return await self._call(method, path, params, json, self._retries)
+        return await self._call(method, path, params, body, self._retries)
 
-    async def write(self, path: str, *, json: Any = None, method: str = "POST") -> Answer:
-        return await self._call(method, path, None, json, 0)
+    async def write(self, path: str, *, body: Any = None, method: str = "POST") -> Answer:
+        return await self._call(method, path, None, body, 0)
 
     async def _call(
         self, method: str, path: str, params: Mapping[str, str] | None, body: Any, retries: int
@@ -98,10 +98,11 @@ class PeerClient:
         attempt = 0
         while True:
             attempt += 1
-            failure = await self._attempt(method, path, params, body)
-            if isinstance(failure, Answer):
+            outcome = await self._attempt(method, path, params, body)
+            if isinstance(outcome, Answer):
                 self._breaker.call_answered()
-                return failure
+                return outcome
+            failure = outcome
             self._log_failed(attempt, failure)
             if failure.status == UNAUTHORIZED or attempt > retries:
                 self._breaker.call_failed()
