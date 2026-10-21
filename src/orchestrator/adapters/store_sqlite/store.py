@@ -1,0 +1,497 @@
+"""The `Store` protocol over the SQLite tables of the migrations.
+
+Every text and JSON value is redacted before it is inserted. Identifiers, enumeration values
+and times are not: they are built from validated values and never carry free text.
+"""
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from datetime import datetime
+from typing import Any
+
+from orchestrator.adapters.store_sqlite.codec import (
+    action_from_json,
+    action_json,
+    optional_time,
+    optional_time_text,
+    read_time,
+    time_text,
+    tracker_action_from_json,
+    tracker_action_json,
+)
+from orchestrator.core.model.attempts import (
+    AttemptRecord,
+    AttemptState,
+    PublishingAttempt,
+    Situation,
+    StopCause,
+    TicketAttempt,
+    TicketSituation,
+)
+from orchestrator.core.model.decision import Decision, MilestonePhase, Severity
+from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
+from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.ports.runtime import Clock
+from orchestrator.core.ports.store import (
+    AttemptRefused,
+    AttemptTransition,
+    DecisionEntry,
+    NoSuchAttempt,
+    NoSuchNotification,
+    NotificationPayload,
+    OutboxEntry,
+)
+from orchestrator.redaction import Redactor
+
+KILL_SWITCH = "kill_switch"
+
+_TICKET_SITUATIONS: dict[str, TicketSituation] = {
+    "start_ticket": Situation.START_TICKET,
+    "resume_ticket": Situation.RESUME_TICKET,
+    "address_review": Situation.ADDRESS_REVIEW,
+}
+
+_UPSERT_ATTEMPT = """
+INSERT INTO attempt (
+    id, session, attempt, project, milestone, ticket, situation, profile, image, argv_json,
+    state, outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
+    pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
+    exit_code, container_id, sidecar_id, final_message
+) VALUES (
+    :id, :session, :attempt, :project, :milestone, :ticket, :situation, :profile, :image,
+    :argv_json, :state, :outcome_reason, :request_state_entered_at, :moved_state_entered_at,
+    :stop_cause, :pending_tracker_actions_json, :counts_against_budget, :requested_at,
+    :started_at, :ended_at, :exit_code, :container_id, :sidecar_id, :final_message
+)
+ON CONFLICT (id) DO UPDATE SET
+    project = excluded.project, milestone = excluded.milestone, ticket = excluded.ticket,
+    situation = excluded.situation, profile = excluded.profile, image = excluded.image,
+    argv_json = excluded.argv_json, state = excluded.state,
+    outcome_reason = excluded.outcome_reason,
+    request_state_entered_at = excluded.request_state_entered_at,
+    moved_state_entered_at = excluded.moved_state_entered_at,
+    stop_cause = excluded.stop_cause,
+    pending_tracker_actions_json = excluded.pending_tracker_actions_json,
+    counts_against_budget = excluded.counts_against_budget,
+    requested_at = excluded.requested_at, started_at = excluded.started_at,
+    ended_at = excluded.ended_at, exit_code = excluded.exit_code,
+    container_id = excluded.container_id, sidecar_id = excluded.sidecar_id,
+    final_message = excluded.final_message
+"""
+
+_ATTEMPT_COLUMNS = """
+    session, attempt, milestone, ticket, situation, profile, image, argv_json, state,
+    outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
+    pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
+    exit_code, container_id, sidecar_id, final_message
+"""
+
+_OUTBOX_COLUMNS = (
+    "id, event, subject, severity, payload_json, created_at, sent_at, attempts, last_error"
+)
+
+
+class SqliteStore:
+    """Writes are small, local and from one writer: the connection is the daemon's own.
+
+    The connection is in autocommit mode (as `open_store` returns it); a write that takes
+    several statements runs in one explicit transaction.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, redactor: Redactor, clock: Clock) -> None:
+        self._conn = conn
+        self._redactor = redactor
+        self._clock = clock
+
+    @contextmanager
+    def _write(self) -> Iterator[None]:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self._conn.execute("COMMIT")
+        except BaseException:
+            # The failure may already have ended the transaction; keep the original error.
+            with suppress(sqlite3.Error):
+                self._conn.execute("ROLLBACK")
+            raise
+
+    def _text(self, value: str) -> str:
+        return str(self._redactor.redact(value))
+
+    def _optional_text(self, value: str | None) -> str | None:
+        return None if value is None else self._text(value)
+
+    def _json(self, value: Any) -> str:
+        return json.dumps(self._redactor.redact_value(value), separators=(",", ":"))
+
+    # Attempts
+
+    def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]:
+        rows = self._conn.execute(
+            f"SELECT {_ATTEMPT_COLUMNS} FROM attempt WHERE project = ? ORDER BY rowid",
+            (str(project),),
+        ).fetchall()
+        return tuple(_attempt_record(row) for row in rows)
+
+    def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
+        values = self._attempt_values(project, record)
+        with self._write():
+            self._check_number(record)
+            if not record.state.is_terminal:
+                self._check_milestone_free(project, record)
+            self._conn.execute(_UPSERT_ATTEMPT, values)
+
+    def _check_number(self, record: AttemptRecord) -> None:
+        if self._conn.execute("SELECT 1 FROM attempt WHERE id = ?", (record.id,)).fetchone():
+            return
+        (last,) = self._conn.execute(
+            "SELECT COALESCE(MAX(attempt), 0) FROM attempt WHERE session = ?",
+            (str(record.session),),
+        ).fetchone()
+        if record.attempt.number != last + 1:
+            raise AttemptRefused(record.session, record.attempt, f"the next attempt is {last + 1}")
+
+    def _check_milestone_free(self, project: ProjectId, record: AttemptRecord) -> None:
+        terminal = ", ".join(f"'{state.value}'" for state in AttemptState if state.is_terminal)
+        row = self._conn.execute(
+            "SELECT id FROM attempt"
+            f" WHERE project = ? AND milestone = ? AND id <> ? AND state NOT IN ({terminal})",
+            (str(project), str(record.milestone), record.id),
+        ).fetchone()
+        if row is not None:
+            raise AttemptRefused(
+                record.session,
+                record.attempt,
+                f"the attempt {row[0]} of the milestone {record.milestone} is still active",
+            )
+
+    def _attempt_values(self, project: ProjectId, record: AttemptRecord) -> dict[str, Any]:
+        ticket = record.ticket if isinstance(record, TicketAttempt) else None
+        final_message = None if record.output is None else record.output.final_message
+        return {
+            "id": record.id,
+            "session": str(record.session),
+            "attempt": record.attempt.number,
+            "project": str(project),
+            "milestone": str(record.milestone),
+            "ticket": None if ticket is None else str(ticket),
+            "situation": record.situation.value,
+            "profile": self._text(record.profile),
+            "image": self._text(record.image),
+            "argv_json": self._json(list(record.argv)),
+            "state": record.state.value,
+            "outcome_reason": self._optional_text(record.outcome_reason),
+            "request_state_entered_at": optional_time_text(record.request_state_entered_at),
+            "moved_state_entered_at": optional_time_text(record.moved_state_entered_at),
+            "stop_cause": None if record.stop_cause is None else record.stop_cause.value,
+            "pending_tracker_actions_json": self._json(
+                [tracker_action_json(a) for a in record.pending_tracker_actions]
+            ),
+            "counts_against_budget": int(record.counts_against_budget),
+            "requested_at": time_text(record.requested_at),
+            "started_at": optional_time_text(record.started_at),
+            "ended_at": optional_time_text(record.ended_at),
+            "exit_code": record.exit_code,
+            "container_id": record.container_id,
+            "sidecar_id": record.sidecar_id,
+            "final_message": self._optional_text(final_message),
+        }
+
+    def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
+        wanted = self._redactor.redact_value(tracker_action_json(action))
+        with self._write():
+            row = self._conn.execute(
+                "SELECT pending_tracker_actions_json FROM attempt"
+                " WHERE session = ? AND attempt = ?",
+                (str(session), attempt.number),
+            ).fetchone()
+            if row is None:
+                raise NoSuchAttempt(session, attempt)
+            pending: list[Any] = json.loads(row[0])
+            if wanted not in pending:
+                return
+            pending.remove(wanted)
+            self._conn.execute(
+                "UPDATE attempt SET pending_tracker_actions_json = ?"
+                " WHERE session = ? AND attempt = ?",
+                (json.dumps(pending, separators=(",", ":")), str(session), attempt.number),
+            )
+
+    def record_transition(
+        self,
+        session: SessionId,
+        attempt: Attempt,
+        to_state: AttemptState,
+        at: datetime,
+        reason: str | None,
+    ) -> None:
+        attempt_id = f"{session}-a{attempt}"
+        with self._write():
+            if not self._conn.execute(
+                "SELECT 1 FROM attempt WHERE id = ?", (attempt_id,)
+            ).fetchone():
+                raise NoSuchAttempt(session, attempt)
+            last = self._conn.execute(
+                "SELECT seq, to_state FROM attempt_transition WHERE attempt_id = ?"
+                " ORDER BY seq DESC LIMIT 1",
+                (attempt_id,),
+            ).fetchone()
+            self._conn.execute(
+                "INSERT INTO attempt_transition (attempt_id, seq, from_state, to_state, at, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    attempt_id,
+                    1 if last is None else last[0] + 1,
+                    None if last is None else last[1],
+                    to_state.value,
+                    time_text(at),
+                    self._optional_text(reason),
+                ),
+            )
+
+    def transitions(self, session: SessionId, attempt: Attempt) -> tuple[AttemptTransition, ...]:
+        rows = self._conn.execute(
+            "SELECT attempt_id, seq, from_state, to_state, at, reason FROM attempt_transition"
+            " WHERE attempt_id = ? ORDER BY seq",
+            (f"{session}-a{attempt}",),
+        ).fetchall()
+        return tuple(
+            AttemptTransition(
+                attempt_id=attempt_id,
+                seq=seq,
+                from_state=None if from_state is None else AttemptState(from_state),
+                to_state=AttemptState(to_state),
+                at=read_time(at),
+                reason=reason,
+            )
+            for attempt_id, seq, from_state, to_state, at, reason in rows
+        )
+
+    # Holds, pauses, kill switch
+
+    def holds(self, project: ProjectId) -> tuple[Hold, ...]:
+        rows = self._conn.execute(
+            "SELECT ticket, reason, held_at, held_state_entered_at FROM ticket_hold"
+            " WHERE project = ? ORDER BY rowid",
+            (str(project),),
+        ).fetchall()
+        return tuple(
+            Hold(
+                ticket=TicketKey(ticket),
+                reason=HoldReason(reason),
+                held_at=read_time(held_at),
+                held_state_entered_at=read_time(entered),
+            )
+            for ticket, reason, held_at, entered in rows
+        )
+
+    def put_hold(self, project: ProjectId, hold: Hold) -> None:
+        self._conn.execute(
+            "INSERT INTO ticket_hold (ticket, project, reason, held_at, held_state_entered_at)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (ticket) DO UPDATE SET project = excluded.project,"
+            " reason = excluded.reason, held_at = excluded.held_at,"
+            " held_state_entered_at = excluded.held_state_entered_at",
+            (
+                str(hold.ticket),
+                str(project),
+                hold.reason.value,
+                time_text(hold.held_at),
+                time_text(hold.held_state_entered_at),
+            ),
+        )
+
+    def release_hold(self, ticket: TicketKey) -> None:
+        self._conn.execute("DELETE FROM ticket_hold WHERE ticket = ?", (str(ticket),))
+
+    def pause(self, project: ProjectId) -> Pause | None:
+        row = self._conn.execute(
+            "SELECT cause, since, until, reason FROM project_pause WHERE project = ?",
+            (str(project),),
+        ).fetchone()
+        if row is None:
+            return None
+        cause, since, until, reason = row
+        return Pause(
+            cause=PauseCause(cause),
+            since=read_time(since),
+            until=optional_time(until),
+            reason=reason,
+        )
+
+    def set_pause(self, project: ProjectId, pause: Pause) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO project_pause (project, cause, since, until, reason)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                str(project),
+                pause.cause.value,
+                time_text(pause.since),
+                optional_time_text(pause.until),
+                self._optional_text(pause.reason),
+            ),
+        )
+
+    def clear_pause(self, project: ProjectId) -> None:
+        self._conn.execute("DELETE FROM project_pause WHERE project = ?", (str(project),))
+
+    def kill_switch(self) -> bool:
+        row = self._conn.execute(
+            "SELECT value_json FROM flag WHERE name = ?", (KILL_SWITCH,)
+        ).fetchone()
+        return row is not None and bool(json.loads(row[0]))
+
+    def set_kill_switch(self, on: bool) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO flag (name, value_json, updated_at) VALUES (?, ?, ?)",
+            (KILL_SWITCH, json.dumps(on), time_text(self._clock.now())),
+        )
+
+    # Decision journal
+
+    def record_decision(self, entry: DecisionEntry) -> None:
+        phases = {str(milestone): phase.value for milestone, phase in entry.decision.phases.items()}
+        actions = [action_json(action) for action in entry.decision.actions]
+        self._conn.execute(
+            "INSERT INTO decision (id, project, at, dry_run, snapshot_digest, phases_json,"
+            " actions_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                entry.id,
+                str(entry.project),
+                time_text(entry.at),
+                int(entry.dry_run),
+                entry.snapshot_digest,
+                self._json(phases),
+                self._json(actions),
+            ),
+        )
+
+    def decisions(self, project: ProjectId) -> tuple[DecisionEntry, ...]:
+        rows = self._conn.execute(
+            "SELECT id, at, dry_run, snapshot_digest, phases_json, actions_json FROM decision"
+            " WHERE project = ? ORDER BY rowid",
+            (str(project),),
+        ).fetchall()
+        return tuple(
+            DecisionEntry(
+                id=entry_id,
+                project=project,
+                at=read_time(at),
+                dry_run=bool(dry_run),
+                snapshot_digest=digest,
+                decision=Decision(
+                    actions=tuple(action_from_json(a) for a in json.loads(actions)),
+                    phases={
+                        Milestone(milestone): MilestonePhase(phase)
+                        for milestone, phase in json.loads(phases).items()
+                    },
+                ),
+            )
+            for entry_id, at, dry_run, digest, phases, actions in rows
+        )
+
+    # Notification outbox
+
+    def enqueue(
+        self,
+        event: str,
+        subject: str,
+        severity: Severity,
+        payload: NotificationPayload,
+        created_at: datetime,
+    ) -> OutboxEntry:
+        event = self._text(event)
+        subject = self._text(subject)
+        cursor = self._conn.execute(
+            "INSERT INTO notification_outbox (event, subject, severity, payload_json, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                event,
+                subject,
+                severity.value,
+                self._json({"message": payload.message}),
+                time_text(created_at),
+            ),
+        )
+        row = self._conn.execute(
+            f"SELECT {_OUTBOX_COLUMNS} FROM notification_outbox WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone()
+        return _outbox_entry(row)
+
+    def unsent(self) -> tuple[OutboxEntry, ...]:
+        rows = self._conn.execute(
+            f"SELECT {_OUTBOX_COLUMNS} FROM notification_outbox WHERE sent_at IS NULL ORDER BY id"
+        ).fetchall()
+        return tuple(_outbox_entry(row) for row in rows)
+
+    def mark_sent(self, notification: int, at: datetime) -> None:
+        cursor = self._conn.execute(
+            "UPDATE notification_outbox SET sent_at = ? WHERE id = ?",
+            (time_text(at), notification),
+        )
+        if cursor.rowcount == 0:
+            raise NoSuchNotification(notification)
+
+    def mark_failed(self, notification: int, error: str) -> None:
+        cursor = self._conn.execute(
+            "UPDATE notification_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+            (self._text(error), notification),
+        )
+        if cursor.rowcount == 0:
+            raise NoSuchNotification(notification)
+
+
+def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
+    (
+        session, number, milestone, ticket, situation, profile, image, argv_json, state,
+        outcome_reason, request_entered, moved_entered, stop_cause, pending_json, counts,
+        requested_at, started_at, ended_at, exit_code, container_id, sidecar_id, final_message,
+    ) = row  # fmt: skip
+    common: dict[str, Any] = {
+        "session": SessionId(session),
+        "attempt": Attempt(number),
+        "milestone": Milestone(milestone),
+        "state": AttemptState(state),
+        "requested_at": read_time(requested_at),
+        "profile": profile,
+        "image": image,
+        "argv": tuple(json.loads(argv_json)),
+        "outcome_reason": outcome_reason,
+        "request_state_entered_at": optional_time(request_entered),
+        "moved_state_entered_at": optional_time(moved_entered),
+        "pending_tracker_actions": tuple(
+            tracker_action_from_json(a) for a in json.loads(pending_json)
+        ),
+        "counts_against_budget": bool(counts),
+        "started_at": optional_time(started_at),
+        "ended_at": optional_time(ended_at),
+        "exit_code": exit_code,
+        "container_id": container_id,
+        "sidecar_id": sidecar_id,
+        "output": None if final_message is None else ParsedOutput(final_message=final_message),
+        "stop_cause": None if stop_cause is None else StopCause(stop_cause),
+    }
+    if situation == Situation.PUBLISH_MILESTONE.value:
+        return PublishingAttempt(**common)
+    return TicketAttempt(
+        **common, ticket=TicketKey(ticket), situation=_TICKET_SITUATIONS[situation]
+    )
+
+
+def _outbox_entry(row: tuple[Any, ...]) -> OutboxEntry:
+    entry_id, event, subject, severity, payload_json, created_at, sent_at, attempts, error = row
+    return OutboxEntry(
+        id=entry_id,
+        event=event,
+        subject=subject,
+        severity=Severity(severity),
+        payload=NotificationPayload(json.loads(payload_json)["message"]),
+        created_at=read_time(created_at),
+        sent_at=optional_time(sent_at),
+        attempts=attempts,
+        last_error=error,
+    )
