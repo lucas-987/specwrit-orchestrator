@@ -2,6 +2,7 @@ import dataclasses
 import tomllib
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +124,7 @@ async def connect_project(minimal_config: dict[str, Any]) -> AsyncIterator[Conne
             *exchanges: Exchange,
             milestones: str | list[str] = "auto",
             retries: int = 2,
+            timeout: timedelta = timedelta(seconds=15),
             states: dict[str, list[str]] | None = None,
             model: dict[str, str] | None = None,
         ) -> Connected:
@@ -136,7 +138,9 @@ async def connect_project(minimal_config: dict[str, Any]) -> AsyncIterator[Conne
             alpha["milestones"] = milestones
             alpha["tracker"] = {"states": states or {}, "model": model or {}}
             config = from_mapping(minimal_config)
-            tracker_config = dataclasses.replace(config.tracker, site=replay.url, retries=retries)
+            tracker_config = dataclasses.replace(
+                config.tracker, site=replay.url, retries=retries, timeout=timeout
+            )
             sleeps: list[float] = []
 
             async def sleep(seconds: float) -> None:

@@ -54,6 +54,19 @@ class BlockerWithoutMilestone(JiraError):
         self.key = key
 
 
+class AnswerLost(JiraError):
+    """A write got no answer (a timeout or a dropped connection): Jira may or may not have applied
+    it. The caller reads the issue again before it decides anything; the write is never sent a
+    second time here."""
+
+    def __init__(self, call: str, reason: str) -> None:
+        super().__init__(
+            f"the answer of Jira to {call} was lost ({reason}): it may have been applied"
+        )
+        self.call = call
+        self.reason = reason
+
+
 class Unusable(Exception):
     """An answer that cannot be used; the reading turns it into `UnrecognisedAnswer`, naming the
     read. Internal to the adapter: it never reaches a caller."""

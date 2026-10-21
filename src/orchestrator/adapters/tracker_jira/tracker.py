@@ -1,4 +1,4 @@
-"""The reads of the `Tracker` protocol over the Jira Cloud REST API v3."""
+"""The `Tracker` protocol over the Jira Cloud REST API v3."""
 
 import asyncio
 import base64
@@ -20,8 +20,10 @@ import aiohttp
 
 from orchestrator.adapters.http.breaker import CircuitBreaker
 from orchestrator.adapters.http.client import PeerClient
+from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.credentials import Credentials, read_credentials
 from orchestrator.adapters.tracker_jira.errors import (
+    AnswerLost,
     NoWorkflowScheme,
     UnconfiguredProject,
     UnexpectedAnswer,
@@ -29,9 +31,13 @@ from orchestrator.adapters.tracker_jira.errors import (
     UnrecognisedAnswer,
     Unusable,
 )
+from orchestrator.adapters.tracker_jira.issues import issue_state, move_issue, post_comment
 from orchestrator.adapters.tracker_jira.milestones import read_milestones
 from orchestrator.adapters.tracker_jira.scopes import ProjectScope
 from orchestrator.config.model import Tracker as TrackerConfig
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.workflow import TrackerMapping, TransitionKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.tracker import TrackedMilestone, Transition
 
@@ -111,6 +117,36 @@ class JiraTracker:
             raise UnconfiguredProject(project_key)
         with _recognised("milestones", project_key):
             return await read_milestones(self._read, project_key, scope)
+
+    async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
+        with _recognised("state_of", ticket.text):
+            return await issue_state(self._read, ticket.text, self._mapping_of(ticket))
+
+    async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
+        """Sent once: a lost answer raises `AnswerLost` and the caller reads the issue again."""
+        with _recognised("move", ticket.text):
+            return await move_issue(
+                self._read, self._write, ticket.text, transition, self._mapping_of(ticket)
+            )
+
+    async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
+        return await post_comment(self._write, issue.text, text)
+
+    def _mapping_of(self, ticket: TicketKey) -> TrackerMapping:
+        project_key = ticket.text.rsplit("-", 1)[0]
+        scope = self._scopes.get(project_key)
+        if scope is None:
+            raise UnconfiguredProject(project_key)
+        return scope.mapping
+
+    async def _write(self, path: str, body: Any, call: str) -> int:
+        try:
+            answer = await self._client.write(path, body=body)
+        except PeerUnavailable as unavailable:
+            if unavailable.answer_lost:
+                raise AnswerLost(call, unavailable.reason) from unavailable
+            raise
+        return answer.status
 
     async def _project(self, key: str) -> Any:
         return await self._project_read(key, _project_path(key), params={"expand": "issueTypes"})
