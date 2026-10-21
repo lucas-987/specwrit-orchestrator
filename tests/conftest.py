@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 
+from orchestrator.adapters.codehost_github.codehost import open_codehost
 from orchestrator.adapters.tracker_jira.scopes import project_scopes
 from orchestrator.adapters.tracker_jira.tracker import open_tracker
 from orchestrator.config import ConfigError, Kind, Problem, from_mapping
+from support import github_connect
 from support.fakes.misc import FakeClock
 from support.jira_connect import ENVIRON, Connect, Connected
 from support.jira_replay import Exchange, JiraReplay
@@ -157,5 +159,43 @@ async def connect_project(minimal_config: dict[str, Any]) -> AsyncIterator[Conne
                 )
             )
             return Connected(tracker, replay, sleeps)
+
+        yield open_
+
+
+@pytest.fixture
+async def connect_host(minimal_config: dict[str, Any]) -> AsyncIterator[github_connect.Connect]:
+    """Connects the code host of owner `example-org` to a replay of GitHub."""
+    async with AsyncExitStack() as stack:
+
+        async def open_(
+            *exchanges: Exchange,
+            retries: int = 2,
+        ) -> github_connect.Connected:
+            replay = JiraReplay(*exchanges)
+            await replay.start()
+            stack.push_async_callback(replay.stop)
+            minimal_config["codehost"]["token_env"] = "GH_TOKEN"
+            config = from_mapping(minimal_config)
+            codehost = dataclasses.replace(config.codehost, api_url=replay.url)
+            tracker = dataclasses.replace(config.tracker, retries=retries)
+            sleeps: list[float] = []
+
+            async def sleep(seconds: float) -> None:
+                sleeps.append(seconds)
+
+            host = await stack.enter_async_context(
+                open_codehost(
+                    codehost,
+                    github_connect.ENVIRON,
+                    owner=codehost.owner,
+                    retries=tracker.retries,
+                    breaker=tracker.breaker,
+                    clock=FakeClock(),
+                    sleep=sleep,
+                    jitter=lambda: 0.0,
+                )
+            )
+            return github_connect.Connected(host, replay, sleeps)
 
         yield open_
