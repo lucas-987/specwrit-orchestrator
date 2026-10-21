@@ -3,8 +3,16 @@
 import asyncio
 import base64
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 from urllib.parse import quote
 
@@ -17,6 +25,7 @@ from orchestrator.adapters.tracker_jira.errors import (
     NoWorkflowScheme,
     UnexpectedAnswer,
     UnknownProject,
+    UnrecognisedAnswer,
 )
 from orchestrator.config.model import Tracker as TrackerConfig
 from orchestrator.core.ports.runtime import Clock
@@ -36,38 +45,54 @@ class JiraTracker:
         self._client = client
 
     async def statuses(self, project_key: str) -> Sequence[str]:
-        issue_types = await self._project_read(
-            project_key, f"{_project_path(project_key)}/statuses"
-        )
-        return _unique(status["name"] for kind in issue_types for status in kind["statuses"])
+        with _recognised("statuses", project_key):
+            issue_types = await self._project_read(
+                project_key, f"{_project_path(project_key)}/statuses"
+            )
+            return _unique(status["name"] for kind in issue_types for status in kind["statuses"])
 
     async def issue_types(self, project_key: str) -> Sequence[str]:
-        project = await self._project(project_key)
-        return _unique(kind["name"] for kind in project["issueTypes"])
+        with _recognised("issue_types", project_key):
+            project = await self._project(project_key)
+            return _unique(kind["name"] for kind in project["issueTypes"])
 
     async def link_types(self, project_key: str) -> Sequence[str]:
-        # Link types belong to the site, not to a project.
-        links = await self._read(f"{API}/issueLinkType")
-        return _unique(kind["name"] for kind in links["issueLinkTypes"])
+        with _recognised("link_types", project_key):
+            # Link types belong to the site, not to a project.
+            links = await self._read(f"{API}/issueLinkType")
+            return _unique(kind["name"] for kind in links["issueLinkTypes"])
 
     async def transitions(self, project_key: str) -> Sequence[Transition]:
-        project = await self._project(project_key)
-        schemes = await self._read(
-            f"{API}/workflowscheme/project", params={"projectId": project["id"]}
-        )
-        if not schemes["values"]:
-            raise NoWorkflowScheme(project_key)
-        scheme = schemes["values"][0]["workflowScheme"]
-        names = _unique([scheme["defaultWorkflow"], *scheme["issueTypeMappings"].values()])
-        found = await self._read(f"{API}/workflows", method="POST", body={"workflowNames": names})
-        status_names = {status["statusReference"]: status["name"] for status in found["statuses"]}
-        return list(
-            dict.fromkeys(
-                transition
-                for workflow in found["workflows"]
-                for transition in _workflow_transitions(workflow, status_names)
+        with _recognised("transitions", project_key):
+            project = await self._project(project_key)
+            schemes = await self._read(
+                f"{API}/workflowscheme/project", params={"projectId": project["id"]}
             )
-        )
+            if not schemes["values"]:
+                raise NoWorkflowScheme(project_key)
+            scheme = schemes["values"][0]["workflowScheme"]
+            # Both fields are optional in a scheme: a scheme may map only some issue types.
+            names = _unique(
+                [
+                    *([scheme["defaultWorkflow"]] if "defaultWorkflow" in scheme else []),
+                    *scheme.get("issueTypeMappings", {}).values(),
+                ]
+            )
+            if not names:
+                raise NoWorkflowScheme(project_key)
+            found = await self._read(
+                f"{API}/workflows", method="POST", body={"workflowNames": names}
+            )
+            status_names = {
+                status["statusReference"]: status["name"] for status in found["statuses"]
+            }
+            return list(
+                dict.fromkeys(
+                    transition
+                    for workflow in found["workflows"]
+                    for transition in _workflow_transitions(workflow, status_names)
+                )
+            )
 
     async def _project(self, key: str) -> Any:
         return await self._project_read(key, _project_path(key), params={"expand": "issueTypes"})
@@ -78,6 +103,8 @@ class JiraTracker:
         try:
             return await self._read(path, params=params)
         except UnexpectedAnswer as refused:
+            # Only the read of the project itself says the key is unknown: a 404 on the scheme or
+            # the workflows is reported as it is.
             if refused.status == NOT_FOUND:
                 raise UnknownProject(key, refused.messages) from refused
             raise
@@ -135,6 +162,17 @@ async def open_tracker(
 def _basic(credentials: Credentials) -> str:
     pair = f"{credentials.email}:{credentials.token}".encode()
     return "Basic " + base64.b64encode(pair).decode()
+
+
+@contextmanager
+def _recognised(read: str, key: str) -> Iterator[None]:
+    """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`; the shapes of
+    some answers are not confirmed against a real site."""
+    try:
+        yield
+    except (KeyError, TypeError, AttributeError) as bad:
+        detail = f'no "{bad.args[0]}"' if isinstance(bad, KeyError) else "unexpected structure"
+        raise UnrecognisedAnswer(f'{read} of "{key}"', detail) from bad
 
 
 def _project_path(key: str) -> str:

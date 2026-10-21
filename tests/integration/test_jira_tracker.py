@@ -2,6 +2,7 @@ import dataclasses
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -9,9 +10,11 @@ import pytest
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.credentials import MissingCredential
 from orchestrator.adapters.tracker_jira.errors import (
+    JiraError,
     NoWorkflowScheme,
     UnexpectedAnswer,
     UnknownProject,
+    UnrecognisedAnswer,
 )
 from orchestrator.adapters.tracker_jira.tracker import JiraTracker, open_tracker
 from orchestrator.config import from_mapping
@@ -40,7 +43,11 @@ async def connect(minimal_config: dict[str, Any]) -> AsyncIterator[Connect]:
     async with AsyncExitStack() as stack:
 
         async def open_(
-            *exchanges: Exchange, retries: int = 2, environ: dict[str, str] = ENVIRON
+            *exchanges: Exchange,
+            retries: int = 2,
+            timeout: timedelta = timedelta(seconds=15),
+            site_suffix: str = "",
+            environ: dict[str, str] = ENVIRON,
         ) -> Connected:
             replay = JiraReplay(*exchanges)
             await replay.start()
@@ -48,7 +55,10 @@ async def connect(minimal_config: dict[str, Any]) -> AsyncIterator[Connect]:
             minimal_config["tracker"]["email_env"] = "SVC_EMAIL"
             minimal_config["tracker"]["token_env"] = "SVC_TOKEN"
             config = dataclasses.replace(
-                from_mapping(minimal_config).tracker, site=replay.url, retries=retries
+                from_mapping(minimal_config).tracker,
+                site=replay.url + site_suffix,
+                retries=retries,
+                timeout=timeout,
             )
             sleeps: list[float] = []
 
@@ -146,44 +156,75 @@ async def test_transitions_come_from_the_workflow_with_a_global_one_from_every_o
     )
 
 
-def two_workflows() -> list[Exchange]:
-    def status(number: int, name: str) -> dict[str, str]:
-        return {"statusReference": f"r{number}", "name": name}
+def status(number: int, name: str) -> dict[str, str]:
+    return {"statusReference": f"r{number}", "name": name}
 
-    def directed(name: str, source: int, target: int) -> dict[str, Any]:
-        return {
-            "name": name,
-            "type": "DIRECTED",
-            "toStatusReference": f"r{target}",
-            "links": [{"fromStatusReference": f"r{source}"}],
-        }
 
-    close = directed("Close", 1, 2)
+def directed(name: str, sources: list[int], target: int) -> dict[str, Any]:
+    return {
+        "name": name,
+        "type": "DIRECTED",
+        "toStatusReference": f"r{target}",
+        "links": [{"fromStatusReference": f"r{source}"} for source in sources],
+    }
+
+
+def global_(name: str, target: int) -> dict[str, Any]:
+    return {"name": name, "type": "GLOBAL", "toStatusReference": f"r{target}"}
+
+
+def initial(target: int) -> dict[str, Any]:
+    return {"name": "Create", "type": "INITIAL", "toStatusReference": f"r{target}"}
+
+
+def project_exchange() -> Exchange:
+    return Exchange(PROJECT, body={"id": "7"}, query={"expand": "issueTypes"})
+
+
+def scheme_exchange(scheme: dict[str, Any]) -> Exchange:
+    return Exchange(
+        "/rest/api/3/workflowscheme/project",
+        query={"projectId": "7"},
+        body={"values": [{"workflowScheme": scheme}]},
+    )
+
+
+def workflows_exchange(
+    names: list[str], statuses: list[dict[str, str]], workflows: list[dict[str, Any]]
+) -> Exchange:
+    return Exchange(
+        WORKFLOWS,
+        method="POST",
+        request_body={"workflowNames": names},
+        body={"statuses": statuses, "workflows": workflows},
+    )
+
+
+def one_workflow(
+    statuses: list[dict[str, str]], transitions: list[dict[str, Any]]
+) -> list[Exchange]:
     return [
-        Exchange(PROJECT, body={"id": "7"}, query={"expand": "issueTypes"}),
-        Exchange(
-            "/rest/api/3/workflowscheme/project",
-            query={"projectId": "7"},
-            body={
-                "values": [
-                    {"workflowScheme": {"defaultWorkflow": "A", "issueTypeMappings": {"1": "B"}}}
-                ]
-            },
-        ),
-        Exchange(
-            WORKFLOWS,
-            method="POST",
-            request_body={"workflowNames": ["A", "B"]},
-            body={
-                "statuses": [status(1, "Open"), status(2, "Closed"), status(3, "Review")],
-                "workflows": [
-                    {"statuses": [status(1, "Open"), status(2, "Closed")], "transitions": [close]},
-                    {
-                        "statuses": [status(1, "Open"), status(2, "Closed"), status(3, "Review")],
-                        "transitions": [close, directed("Review", 2, 3)],
-                    },
-                ],
-            },
+        project_exchange(),
+        scheme_exchange({"defaultWorkflow": "A", "issueTypeMappings": {}}),
+        workflows_exchange(["A"], statuses, [{"statuses": statuses, "transitions": transitions}]),
+    ]
+
+
+def two_workflows() -> list[Exchange]:
+    close = directed("Close", [1], 2)
+    return [
+        project_exchange(),
+        scheme_exchange({"defaultWorkflow": "A", "issueTypeMappings": {"1": "B"}}),
+        workflows_exchange(
+            ["A", "B"],
+            [status(1, "Open"), status(2, "Closed"), status(3, "Review")],
+            [
+                {"statuses": [status(1, "Open"), status(2, "Closed")], "transitions": [close]},
+                {
+                    "statuses": [status(1, "Open"), status(2, "Closed"), status(3, "Review")],
+                    "transitions": [close, directed("Review", [2], 3)],
+                },
+            ],
         ),
     ]
 
@@ -199,6 +240,102 @@ async def test_transitions_of_several_workflows_are_joined_and_one_seen_twice_is
         [Transition("Close", "Open", "Closed"), Transition("Review", "Closed", "Review")],
         {"workflowNames": ["A", "B"]},
     )
+
+
+OPEN_CLOSED_REVIEW = [status(1, "Open"), status(2, "Closed"), status(3, "Review")]
+
+
+async def test_a_global_transition_is_available_from_every_other_status(connect: Connect) -> None:
+    c = await connect(*one_workflow(OPEN_CLOSED_REVIEW, [global_("Park", 3)]))
+
+    transitions = await c.tracker.transitions("TEST")
+
+    assert transitions == [
+        Transition("Park", "Open", "Review"),
+        Transition("Park", "Closed", "Review"),
+    ]
+
+
+async def test_a_directed_transition_with_two_sources_is_listed_once_per_source(
+    connect: Connect,
+) -> None:
+    c = await connect(*one_workflow(OPEN_CLOSED_REVIEW, [directed("Finish", [1, 3], 2)]))
+
+    transitions = await c.tracker.transitions("TEST")
+
+    assert transitions == [
+        Transition("Finish", "Open", "Closed"),
+        Transition("Finish", "Review", "Closed"),
+    ]
+
+
+async def test_the_initial_transition_that_creates_an_issue_is_left_out(connect: Connect) -> None:
+    c = await connect(*one_workflow(OPEN_CLOSED_REVIEW, [initial(1), directed("Close", [1], 2)]))
+
+    transitions = await c.tracker.transitions("TEST")
+
+    assert transitions == [Transition("Close", "Open", "Closed")]
+
+
+async def test_a_workflow_with_only_the_initial_transition_has_no_transition(
+    connect: Connect,
+) -> None:
+    c = await connect(*one_workflow([status(1, "Open")], [initial(1)]))
+
+    assert await c.tracker.transitions("TEST") == []
+
+
+async def test_a_global_transition_in_a_workflow_of_one_status_has_no_source(
+    connect: Connect,
+) -> None:
+    c = await connect(*one_workflow([status(1, "Open")], [global_("Park", 1)]))
+
+    assert await c.tracker.transitions("TEST") == []
+
+
+async def test_a_project_without_issue_types_has_no_status_and_no_issue_type(
+    connect: Connect,
+) -> None:
+    c = await connect(
+        Exchange(f"{PROJECT}/statuses", body=[]),
+        Exchange(PROJECT, query={"expand": "issueTypes"}, body={"id": "7", "issueTypes": []}),
+    )
+
+    assert (await c.tracker.statuses("TEST"), await c.tracker.issue_types("TEST")) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("scheme", "names"),
+    [
+        pytest.param({"defaultWorkflow": "A"}, ["A"], id="only-the-default-workflow"),
+        pytest.param(
+            {"issueTypeMappings": {"1": "B", "2": "C", "3": "B"}},
+            ["B", "C"],
+            id="only-the-mapped-workflows-listed-once",
+        ),
+    ],
+)
+async def test_a_scheme_names_the_workflows_it_has(
+    connect: Connect, scheme: dict[str, Any], names: list[str]
+) -> None:
+    c = await connect(
+        project_exchange(),
+        scheme_exchange(scheme),
+        workflows_exchange(names, [status(1, "Open")], []),
+    )
+
+    await c.tracker.transitions("TEST")
+
+    assert c.replay.requests[-1].body == {"workflowNames": names}
+
+
+async def test_a_scheme_without_any_workflow_is_reported_as_no_scheme(connect: Connect) -> None:
+    c = await connect(project_exchange(), scheme_exchange({"issueTypeMappings": {}}))
+
+    with pytest.raises(NoWorkflowScheme) as raised:
+        await c.tracker.transitions("TEST")
+
+    assert str(raised.value) == 'project "TEST" has no workflow scheme'
 
 
 async def test_a_project_without_a_workflow_scheme_is_reported_naming_the_key(
@@ -316,7 +453,7 @@ async def test_a_credential_variable_unset_stops_the_connection_naming_it(
     with pytest.raises(MissingCredential) as raised:
         await connect(environ={"SVC_EMAIL": "service@example.org"})
 
-    assert raised.value.variables == ("SVC_TOKEN",)
+    assert (raised.value.variables, "s3cret-token" in str(raised.value)) == (("SVC_TOKEN",), False)
 
 
 async def test_a_refusal_other_than_404_on_the_project_is_not_reported_as_an_unknown_project(
@@ -330,3 +467,126 @@ async def test_a_refusal_other_than_404_on_the_project_is_not_reported_as_an_unk
         await c.tracker.statuses("TEST")
 
     assert str(raised.value) == "Jira answered 403: No permission."
+
+
+async def test_a_read_that_exceeds_the_timeout_of_the_configuration_is_retried_then_reported(
+    connect: Connect,
+) -> None:
+    c = await connect(
+        Exchange("/rest/api/3/issueLinkType", hang=True),
+        retries=1,
+        timeout=timedelta(milliseconds=50),
+    )
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await c.tracker.link_types("TEST")
+
+    assert (raised.value.reason, len(c.replay.requests), c.sleeps) == ("timeout", 2, [0.5])
+
+
+async def test_a_site_configured_with_a_trailing_slash_is_called_without_a_double_slash(
+    connect: Connect,
+) -> None:
+    c = await connect(*recorded("issuelinktype"), site_suffix="/")
+
+    await c.tracker.link_types("TEST")
+
+    assert [request.path for request in c.replay.requests] == ["/rest/api/3/issueLinkType"]
+
+
+async def test_a_project_key_with_a_reserved_character_is_percent_encoded_in_the_path(
+    connect: Connect,
+) -> None:
+    c = await connect(Exchange("/rest/api/3/project/A%2FB/statuses", body=[]))
+
+    await c.tracker.statuses("A/B")
+
+    assert [request.path for request in c.replay.requests] == ["/rest/api/3/project/A%2FB/statuses"]
+
+
+@pytest.mark.parametrize("status_code", [403, 404])
+@pytest.mark.parametrize("stage", ["scheme", "workflows"])
+async def test_a_refusal_of_a_later_read_of_the_workflow_is_not_an_unknown_project(
+    connect: Connect, stage: str, status_code: int
+) -> None:
+    exchanges = two_workflows()
+    refused = {"scheme": 1, "workflows": 2}[stage]
+    exchanges[refused].status = status_code
+    exchanges[refused].body = {"errorMessages": ["Refused."]}
+    c = await connect(*exchanges)
+
+    with pytest.raises(UnexpectedAnswer) as raised:
+        await c.tracker.transitions("TEST")
+
+    assert str(raised.value) == f"Jira answered {status_code}: Refused."
+
+
+@pytest.mark.parametrize(
+    ("exchanges", "read", "detail"),
+    [
+        pytest.param(
+            [Exchange("/rest/api/3/issueLinkType", body=None)],
+            "link_types",
+            "unexpected structure",
+            id="body-not-an-object",
+        ),
+        pytest.param(
+            [Exchange("/rest/api/3/issueLinkType", body={})],
+            "link_types",
+            'no "issueLinkTypes"',
+            id="link-types-field-missing",
+        ),
+        pytest.param(
+            [Exchange(f"{PROJECT}/statuses", body=[{"name": "Task"}])],
+            "statuses",
+            'no "statuses"',
+            id="statuses-field-missing",
+        ),
+        pytest.param(
+            [Exchange(PROJECT, query={"expand": "issueTypes"}, body={"id": "7"})],
+            "issue_types",
+            'no "issueTypes"',
+            id="issue-types-field-missing",
+        ),
+        pytest.param(
+            [
+                project_exchange(),
+                Exchange("/rest/api/3/workflowscheme/project", query={"projectId": "7"}, body={}),
+            ],
+            "transitions",
+            'no "values"',
+            id="scheme-values-missing",
+        ),
+        pytest.param(
+            [
+                project_exchange(),
+                scheme_exchange({"defaultWorkflow": "A", "issueTypeMappings": ["B"]}),
+            ],
+            "transitions",
+            "unexpected structure",
+            id="mappings-not-an-object",
+        ),
+        pytest.param(
+            one_workflow([status(1, "Open")], [directed("Close", [1], 9)]),
+            "transitions",
+            'no "r9"',
+            id="transition-to-a-status-the-answer-does-not-list",
+        ),
+    ],
+)
+async def test_an_answer_not_in_the_expected_shape_is_reported_naming_the_read(
+    connect: Connect, exchanges: list[Exchange], read: str, detail: str
+) -> None:
+    c = await connect(*exchanges)
+
+    with pytest.raises(UnrecognisedAnswer) as raised:
+        await getattr(c.tracker, read)("TEST")
+
+    assert str(raised.value) == f'Jira\'s answer to {read} of "TEST" was not recognised: {detail}'
+
+
+def test_every_error_of_the_adapter_is_a_jira_error() -> None:
+    assert all(
+        issubclass(error, JiraError)
+        for error in (UnknownProject, NoWorkflowScheme, UnexpectedAnswer, UnrecognisedAnswer)
+    )

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 
 class JiraError(Exception):
-    pass
+    """The common base of what the adapter reports, for a caller that handles them all."""
 
 
 class UnknownProject(JiraError):
@@ -29,3 +29,8 @@ class UnexpectedAnswer(JiraError):
         super().__init__(f"Jira answered {status}{detail}")
         self.status = status
         self.messages = tuple(messages)
+
+
+class UnrecognisedAnswer(JiraError):
+    def __init__(self, read: str, detail: str) -> None:
+        super().__init__(f"Jira's answer to {read} was not recognised: {detail}")
