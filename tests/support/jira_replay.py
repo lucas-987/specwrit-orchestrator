@@ -16,7 +16,8 @@ FIXTURES = Path(__file__).parent.parent / "fixtures" / "jira"
 @dataclass
 class Exchange:
     """`times` bounds how often the exchange answers; None means every time. With `hang`, the
-    request is held until the replay stops and never answered."""
+    request is held until the replay stops and never answered; with `drop`, the connection is
+    closed without an answer."""
 
     path: str
     status: int = 200
@@ -26,6 +27,7 @@ class Exchange:
     request_body: Any = None
     times: int | None = None
     hang: bool = False
+    drop: bool = False
 
     @staticmethod
     def recorded(name: str) -> "Exchange":
@@ -91,6 +93,10 @@ class JiraReplay:
             if exchange.matches(request.method, path, query, body):
                 if exchange.times is not None:
                     exchange.times -= 1
+                if exchange.drop:
+                    assert request.transport is not None
+                    request.transport.close()
+                    return web.Response(status=500)
                 if exchange.hang:
                     await self._release.wait()
                     return web.Response(status=500)

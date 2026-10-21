@@ -1,6 +1,7 @@
 """The reads and writes of one Jira issue: its state, a transition made by its configured name,
 a comment."""
 
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -16,6 +17,7 @@ from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, R
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
 NOT_FOUND = 404
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
 ISSUE_FIELDS = {"fields": "status,created", "expand": "changelog"}
 TARGETS = {move.name: move.target for move in MOVES}
 
@@ -105,9 +107,13 @@ def _accepted(status: int) -> bool:
 
 def _document(text: str) -> dict[str, Any]:
     """The text as an Atlassian document of one paragraph: every character is text, and a line
-    break is a hard break."""
+    break (CRLF, CR or LF, no other separator) is a hard break; a break ending the text
+    adds nothing."""
+    lines = LINE_BREAK.split(text)
+    if lines[-1] == "":
+        lines.pop()
     content: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines()):
+    for number, line in enumerate(lines):
         if number:
             content.append({"type": "hardBreak"})
         if line:

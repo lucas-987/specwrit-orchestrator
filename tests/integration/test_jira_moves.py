@@ -155,6 +155,28 @@ async def test_the_offered_transition_is_found_ignoring_case_and_surrounding_spa
     assert moved == Moved(entered_at=ENTERED_IN_PROGRESS)
 
 
+async def test_the_first_of_two_transitions_with_the_configured_name_is_sent(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", times=1),
+        issue_exchange(
+            "TEST-10",
+            "In Progress",
+            histories=[entry("2026-10-21T10:15:00.000+0000", "In Progress")],
+        ),
+        offered_exchange("TEST-10", ("3", "Start"), ("7", " START ")),
+        transition_exchange("TEST-10", "3"),
+    )
+
+    moved = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (moved, c.replay.requests) == (
+        Moved(entered_at=ENTERED_IN_PROGRESS),
+        [read_issue(), read_transitions(), send_transition("3"), read_issue()],
+    )
+
+
 async def test_a_name_only_part_of_the_configured_one_is_not_the_transition(
     connect_project: Connect,
 ) -> None:
@@ -186,7 +208,9 @@ async def test_an_issue_that_offers_no_transition_at_all_is_refused(
 ) -> None:
     c = await connect_project(issue_exchange("TEST-10", "Done"), offered_exchange("TEST-10"))
 
-    assert await c.tracker.move(TICKET, TransitionKey.START) == Refused()
+    refused = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (refused, c.replay.requests) == (Refused(), [read_issue(), read_transitions()])
 
 
 async def test_a_move_on_an_issue_the_tracker_does_not_know_is_refused(
@@ -212,9 +236,9 @@ async def test_a_move_on_an_issue_that_vanishes_before_its_transitions_are_read_
     assert (refused, c.replay.requests) == (Refused(), [read_issue(), read_transitions()])
 
 
-@pytest.mark.parametrize(("transition", "name", "before", "after"), BOARD, ids=BOARD_IDS)
+@pytest.mark.parametrize(("transition", "after"), [(b[0], b[3]) for b in BOARD], ids=BOARD_IDS)
 async def test_an_issue_already_in_the_target_state_is_not_moved_and_answers_its_entry_time(
-    connect_project: Connect, transition: TransitionKey, name: str, before: str, after: str
+    connect_project: Connect, transition: TransitionKey, after: str
 ) -> None:
     c = await connect_project(
         issue_exchange("TEST-10", after, histories=[entry("2026-10-02T09:30:00.000+0000", after)])
@@ -245,7 +269,9 @@ async def test_the_status_of_the_target_state_is_compared_ignoring_case_and_spac
 ) -> None:
     c = await connect_project(
         issue_exchange(
-            "TEST-10", " in progress ", histories=[entry("2026-10-02T09:30:00.000+0000", "x")]
+            "TEST-10",
+            " in progress ",
+            histories=[entry("2026-10-02T09:30:00.000+0000", " in progress ")],
         )
     )
 
@@ -304,19 +330,132 @@ async def test_a_transition_whose_answer_times_out_raises_the_answer_lost_error(
     assert c.sleeps == []
 
 
-async def test_a_transition_the_tracker_rejects_is_refused(connect_project: Connect) -> None:
+@pytest.mark.parametrize("status", [300, 399, 400, 403, 404], ids=str)
+async def test_a_transition_the_tracker_does_not_accept_is_refused(
+    connect_project: Connect, status: int
+) -> None:
     c = await connect_project(
         issue_exchange("TEST-10", "Ready"),
         offered_exchange("TEST-10", ("11", "Start")),
-        transition_exchange(
-            "TEST-10",
-            "11",
-            status=400,
-            body={"errorMessages": [], "errors": {"resolution": "Resolution is required."}},
-        ),
+        transition_exchange("TEST-10", "11", status=status, body={"errorMessages": ["No."]}),
     )
 
-    assert await c.tracker.move(TICKET, TransitionKey.START) == Refused()
+    refused = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (refused, c.replay.requests) == (
+        Refused(),
+        [read_issue(), read_transitions(), send_transition("11")],
+    )
+
+
+@pytest.mark.parametrize("status", [200, 201, 204, 299], ids=str)
+async def test_a_transition_the_tracker_accepts_is_a_move(
+    connect_project: Connect, status: int
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", times=1),
+        issue_exchange(
+            "TEST-10",
+            "In Progress",
+            histories=[entry("2026-10-21T10:15:00.000+0000", "In Progress")],
+        ),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11", status=status),
+    )
+
+    moved = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (moved, c.replay.requests) == (
+        Moved(entered_at=ENTERED_IN_PROGRESS),
+        [read_issue(), read_transitions(), send_transition("11"), read_issue()],
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(429, "HTTP 429"), (401, "credentials refused (HTTP 401)")],
+    ids=["429", "401"],
+)
+async def test_a_transition_answered_429_or_401_raises_the_peer_did_not_answer_error(
+    connect_project: Connect, status: int, reason: str
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready"),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11", status=status),
+    )
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (str(raised.value), raised.value.answer_lost, c.sleeps) == (
+        f"tracker did not answer: {reason}",
+        False,
+        [],
+    )
+    assert c.replay.requests == [read_issue(), read_transitions(), send_transition("11")]
+
+
+async def test_a_transition_whose_connection_drops_raises_the_answer_lost_error(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready"),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11", drop=True),
+    )
+
+    with pytest.raises(AnswerLost) as raised:
+        await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert str(raised.value) == (
+        'the answer of Jira to the move "start" of "TEST-10" was lost (network error): '
+        "it may have been applied"
+    )
+    assert c.replay.requests == [read_issue(), read_transitions(), send_transition("11")]
+    assert c.sleeps == []
+
+
+async def test_an_issue_unreadable_after_the_transition_raises_the_peer_did_not_answer_error(
+    connect_project: Connect,
+) -> None:
+    # The move was made: the caller re-applies it, which is a no-op in the target state.
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", times=1),
+        issue_exchange("TEST-10", "In Progress", status=503),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11"),
+        retries=0,
+    )
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert str(raised.value) == "tracker did not answer: HTTP 503"
+    assert c.replay.requests == [
+        read_issue(),
+        read_transitions(),
+        send_transition("11"),
+        read_issue(),
+    ]
+
+
+async def test_an_issue_that_vanishes_after_the_transition_is_refused(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", times=1),
+        issue_exchange("TEST-10", "Ready", status=404, body={"errorMessages": ["No."]}),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11"),
+    )
+
+    refused = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (refused, c.replay.requests) == (
+        Refused(),
+        [read_issue(), read_transitions(), send_transition("11"), read_issue()],
+    )
 
 
 async def test_a_read_of_the_issue_refused_with_another_status_is_reported(
@@ -405,9 +544,21 @@ HARD_BREAK = {"type": "hardBreak"}
             "first\n\nthird",
             [text("first"), HARD_BREAK, HARD_BREAK, text("third")],
         ),
+        ("first\rsecond", [text("first"), HARD_BREAK, text("second")]),
+        ("\nsecond", [HARD_BREAK, text("second")]),
         ("trailing\n", [text("trailing")]),
+        ("a\x0bb\x85c\u2028d", [text("a\x0bb\x85c\u2028d")]),
     ],
-    ids=["markup characters", "line break", "windows line break", "blank line", "trailing break"],
+    ids=[
+        "markup characters",
+        "line break",
+        "windows line break",
+        "blank line",
+        "old Mac line break",
+        "leading break",
+        "trailing break",
+        "other separators stay text",
+    ],
 )
 async def test_a_comment_keeps_its_special_characters_and_line_breaks_as_text(
     connect_project: Connect, value: str, content: list[dict[str, Any]]
@@ -441,6 +592,63 @@ async def test_a_comment_without_text_is_an_empty_paragraph(connect_project: Con
                 {"body": {"type": "doc", "version": 1, "content": [{"type": "paragraph"}]}},
             )
         ],
+    )
+
+
+@pytest.mark.parametrize("status", [200, 204, 299], ids=str)
+async def test_a_comment_the_tracker_accepts_is_posted(
+    connect_project: Connect, status: int
+) -> None:
+    c = await connect_project(comment_exchange("TEST-10", adf("Picked up"), status=status))
+
+    posted = await c.tracker.comment(TICKET, "Picked up")
+
+    assert (posted, c.replay.requests) == (Posted(), [send_comment([text("Picked up")])])
+
+
+@pytest.mark.parametrize("status", [300, 399, 400], ids=str)
+async def test_a_comment_the_tracker_does_not_accept_is_refused(
+    connect_project: Connect, status: int
+) -> None:
+    c = await connect_project(comment_exchange("TEST-10", adf("Picked up"), status=status))
+
+    refused = await c.tracker.comment(TICKET, "Picked up")
+
+    assert (refused, c.replay.requests) == (Refused(), [send_comment([text("Picked up")])])
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(429, "HTTP 429"), (401, "credentials refused (HTTP 401)")],
+    ids=["429", "401"],
+)
+async def test_a_comment_answered_429_or_401_raises_the_peer_did_not_answer_error(
+    connect_project: Connect, status: int, reason: str
+) -> None:
+    c = await connect_project(comment_exchange("TEST-10", adf("Picked up"), status=status))
+
+    with pytest.raises(PeerUnavailable) as raised:
+        await c.tracker.comment(TICKET, "Picked up")
+
+    assert (str(raised.value), raised.value.answer_lost, len(c.replay.requests)) == (
+        f"tracker did not answer: {reason}",
+        False,
+        1,
+    )
+
+
+async def test_a_comment_whose_connection_drops_raises_the_answer_lost_error(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(comment_exchange("TEST-10", adf("Picked up"), drop=True))
+
+    with pytest.raises(AnswerLost) as raised:
+        await c.tracker.comment(TICKET, "Picked up")
+
+    assert (str(raised.value), len(c.replay.requests)) == (
+        'the answer of Jira to the comment on "TEST-10" was lost (network error): '
+        "it may have been applied",
+        1,
     )
 
 
@@ -505,7 +713,11 @@ async def test_a_comment_whose_answer_times_out_raises_the_answer_lost_error(
 async def test_the_state_of_an_issue_is_its_mapped_status_with_the_entry_time_of_that_status(
     connect_project: Connect,
 ) -> None:
-    c = await connect_project(*recorded("issue-test-10-ready"))
+    c = await connect_project(
+        issue_exchange(
+            "TEST-10", "Ready", histories=[entry("2026-10-02T09:30:00.000+0000", "Ready")]
+        )
+    )
 
     state = await c.tracker.state_of(TICKET)
 
