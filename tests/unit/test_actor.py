@@ -355,7 +355,19 @@ async def test_a_move_that_fails_stays_pending_with_the_comment_after_it(
     ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", error))]
 
 
-@pytest.mark.parametrize(("failure", "error"), FAILURES[:2])
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        pytest.param(
+            PeerUnavailable("jira", "HTTP 5xx"), "jira did not answer: HTTP 5xx", id="down"
+        ),
+        pytest.param(
+            AnswerLost("comment", "timeout"),
+            "the answer of Jira to comment was lost (timeout): it may have been applied",
+            id="answer lost",
+        ),
+    ],
+)
 async def test_a_comment_that_fails_by_exception_stays_pending_after_its_move_was_made(
     failure: Failure, error: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -372,7 +384,9 @@ async def test_a_comment_that_fails_by_exception_stays_pending_after_its_move_wa
     ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", error))]
 
 
-async def test_a_failure_of_the_first_attempt_of_a_session_does_not_block_its_second() -> None:
+async def test_a_failure_of_the_first_attempt_of_a_session_does_not_block_its_second(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     tracker = tracker_with(
         (ALPHA_10, "In Progress"), move_fails={ALPHA_10: PeerUnavailable("jira", "timeout")}
     )
@@ -382,6 +396,10 @@ async def test_a_failure_of_the_first_attempt_of_a_session_does_not_block_its_se
 
     assert tracker.written == [CommentMade(ALPHA_10, "Changes addressed")]
     assert store.attempts(ALPHA) == (delivered((SUBMIT,)), delivered((), number=2))
+    assert [
+        (r.levelno, fields(r, "project", "session", "attempt", "ticket", "error"))
+        for r in logged(caplog, "tracker.action_pending")
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", "jira did not answer: timeout"))]
 
 
 async def test_a_comment_posted_on_the_milestone_issue_is_removed_once_made() -> None:
