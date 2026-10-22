@@ -13,6 +13,7 @@ from orchestrator.core.ports.engine import (
     ContainerSpec,
     EngineUnavailable,
 )
+from orchestrator.core.session.profiles import MissingValue
 from orchestrator.sessions.specs import IncompleteSidecar, StartRequest
 from orchestrator.sessions.starter import SessionStarter, StartResult
 from support.fakes import FakeEngine, ManualTime, Stopped
@@ -73,6 +74,20 @@ class FailingStartAndStop(FailingStart):
     async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
         await super().stop(session, role, grace)
         raise EngineUnavailable("the removal failed")
+
+
+@dataclass
+class FailingStop(FakeEngine):
+    """The removal of a container fails the way an unreachable engine does."""
+
+    async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        await super().stop(session, role, grace)
+        raise EngineUnavailable("the removal failed")
+
+
+@dataclass
+class HangingProbeAndFailingStop(HangingProbe, FailingStop):
+    """A probe that never answers, and a removal that fails."""
 
 
 @dataclass
@@ -235,6 +250,44 @@ async def test_a_cancelled_start_removes_the_sidecar_and_stays_cancelled() -> No
     assert await engine.containers() == []
 
 
+async def test_a_removal_that_fails_does_not_hide_the_cancellation() -> None:
+    engine = HangingProbeAndFailingStop()
+    task = asyncio.create_task(starter(engine, ManualTime()).start(sidecar_request()))
+    while not engine.maintenance:
+        await asyncio.sleep(0)
+
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine.calls == ["start sidecar", "run maintenance", "stop sidecar"]
+
+
+async def test_a_removal_that_fails_after_a_failed_attempt_replaces_the_result() -> None:
+    engine = FailingStop(maintenance_exit_codes=[1] * 50)
+
+    with pytest.raises(EngineUnavailable, match="the removal failed"):
+        await starter(engine, ManualTime()).start(sidecar_request(timedelta(seconds=2)))
+
+    assert engine.calls == ["start sidecar", "run maintenance", "run maintenance", "stop sidecar"]
+
+
+async def test_a_start_whose_runner_spec_is_refused_removes_the_sidecar_and_is_reported() -> None:
+    request = sidecar_request()
+    request = replace(
+        request,
+        start=replace(request.start, ticket=None),
+        profile=replace(request.profile, env={"TICKET": "{ticket}"}),
+    )
+    engine = FakeEngine()
+
+    with pytest.raises(MissingValue, match=r"no value for the placeholder \{ticket\}"):
+        await starter(engine, ManualTime()).start(request)
+
+    assert engine.calls == ["start sidecar", "run maintenance", "stop sidecar"]
+    assert await engine.containers() == []
+
+
 async def test_an_engine_failing_during_the_probe_removes_the_sidecar_and_is_reported() -> None:
     engine = FailingProbe()
 
@@ -260,7 +313,7 @@ async def test_a_sidecar_gone_by_itself_is_not_an_error_when_the_attempt_fails()
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
     assert result == NOT_READY
-    assert engine.calls[-1] == "stop sidecar"
+    assert engine.calls == ["start sidecar"] + ["run maintenance"] * 5 + ["stop sidecar"]
 
 
 async def test_a_profile_without_a_sidecar_starts_the_runner_directly() -> None:

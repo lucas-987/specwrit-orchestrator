@@ -35,7 +35,9 @@ class SessionStarter:
     probe succeeds or the readiness timeout passes; the runner starts only then. A start the
     engine refuses, or a sidecar never ready, fails the attempt and removes the sidecar (waiting
     `stop_grace` for it); any other error, and a cancellation, removes the sidecar and is raised
-    again, whatever the removal does (a removal that fails is dropped, the first error stays)."""
+    again, whatever the removal does (a removal that fails is dropped, the first error stays).
+    The removal after a failed result is not dropped: if it fails, its error replaces the
+    result and is raised."""
 
     def __init__(
         self,
@@ -67,8 +69,6 @@ class SessionStarter:
                 else StartResult(AttemptState.FAILED, "sidecar not ready")
             )
         except BaseException:
-            # A cancelled start (CancelledError) removes the sidecar too. A cleanup that fails
-            # never hides the error that led here.
             with contextlib.suppress(Exception):
                 await self._discard_sidecar(session)
             raise
