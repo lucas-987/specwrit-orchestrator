@@ -1,0 +1,813 @@
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+
+import pytest
+
+from orchestrator.adapters.http.errors import PeerUnavailable
+from orchestrator.adapters.tracker_jira.errors import AnswerLost
+from orchestrator.core.model.attempts import (
+    AttemptRecord,
+    AttemptState,
+    Situation,
+    StopCause,
+    TicketSituation,
+)
+from orchestrator.core.model.decision import (
+    Action,
+    Decision,
+    DropPending,
+    EndPause,
+    HoldTicket,
+    Notify,
+    PauseProject,
+    ReapplyStep,
+    RecordOutcome,
+    ReleaseHold,
+    Severity,
+    StopSession,
+)
+from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.snapshot import (
+    Hold,
+    HoldReason,
+    Pause,
+    PauseCause,
+    Ticket,
+)
+from orchestrator.core.model.tracker_actions import (
+    Moved,
+    MoveTicket,
+    PostComment,
+    Posted,
+    Refused,
+    TrackerAction,
+)
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.ports.store import NoSuchAttempt, NotificationPayload, OutboxEntry
+from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.core.rules.decide import decide
+from orchestrator.execution.actor import Actor
+from orchestrator.observation.observer import ObservedProject, Observer
+from support.configs import a_project_config
+from support.fakes import (
+    CommentMade,
+    FakeClock,
+    FakeCodeHost,
+    FakeEngine,
+    FakeStore,
+    FakeTracker,
+    MoveMade,
+)
+from support.records import (
+    ALPHA,
+    ALPHA_10,
+    ALPHA_11,
+    BLOCK,
+    COMMENT,
+    NOW,
+    SESSION,
+    SUBMIT,
+    record,
+)
+
+LATER = NOW + timedelta(hours=2)
+LATEST = NOW + timedelta(hours=5)
+ENTERED = NOW - timedelta(days=1)
+ELEVEN = SessionId("ALPHA-11")
+M1 = Milestone("M1")
+M2 = Milestone("M2")
+SUBMIT_ELEVEN = MoveTicket(ticket=ALPHA_11, transition=TransitionKey.SUBMIT)
+
+type Failure = Exception | Refused
+
+
+@dataclass
+class ScriptedTracker(FakeTracker):
+    """`move_fails` and `comment_fails` make a move or a comment fail the way they say;
+    `before_call` runs when a call arrives, before it is answered."""
+
+    move_fails: dict[TicketKey, Failure] = field(default_factory=dict)
+    comment_fails: dict[TicketKey, Failure] = field(default_factory=dict)
+    before_call: Callable[[], None] = lambda: None
+
+    async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
+        self.before_call()
+        failure = self.move_fails.get(ticket)
+        if failure is None:
+            return await super().move(ticket, transition)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
+        self.before_call()
+        failure = self.comment_fails.get(issue)
+        if failure is None:
+            return await super().comment(issue, text)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+
+FAILURES = [
+    pytest.param(PeerUnavailable("jira", "HTTP 5xx"), "jira did not answer: HTTP 5xx", id="down"),
+    pytest.param(
+        AnswerLost("move", "timeout"),
+        "the answer of Jira to move was lost (timeout): it may have been applied",
+        id="answer lost",
+    ),
+    pytest.param(Refused(), "the tracker refused the call", id="refused"),
+]
+
+
+def tracker_with(*issues: tuple[TicketKey, str], **scripts: object) -> ScriptedTracker:
+    tracker = ScriptedTracker(**scripts)  # type: ignore[arg-type]
+    for key, status in issues:
+        tracker.add_issue(key, status, ENTERED)
+    return tracker
+
+
+def collecting(
+    session: SessionId = SESSION,
+    ticket: TicketKey = ALPHA_10,
+    milestone: Milestone = M1,
+    situation: TicketSituation = Situation.START_TICKET,
+) -> AttemptRecord:
+    return replace(
+        record(
+            session=session,
+            ticket=ticket,
+            milestone=milestone,
+            situation=situation,
+            state=AttemptState.COLLECTING,
+        ),
+        ended_at=NOW,
+    )
+
+
+def delivered(
+    pending: tuple[TrackerAction, ...],
+    session: SessionId = SESSION,
+    ticket: TicketKey = ALPHA_10,
+    milestone: Milestone = M1,
+) -> AttemptRecord:
+    return replace(
+        collecting(session, ticket, milestone),
+        state=AttemptState.DELIVERED,
+        pending_tracker_actions=pending,
+    )
+
+
+def stored(*records: AttemptRecord) -> FakeStore:
+    store = FakeStore()
+    for one in records:
+        store.save_attempt(ALPHA, one)
+    return store
+
+
+def an_actor(
+    tracker: FakeTracker | None = None,
+    store: FakeStore | None = None,
+    clock: FakeClock | None = None,
+) -> Actor:
+    return Actor(
+        tracker=tracker or FakeTracker(),
+        store=store or FakeStore(),
+        clock=clock or FakeClock(),
+    )
+
+
+async def act(actor: Actor, *actions: Action) -> None:
+    await actor.act(ALPHA, Decision(actions=actions, phases={}))
+
+
+def outcome(
+    pending: tuple[TrackerAction, ...],
+    state: AttemptState = AttemptState.DELIVERED,
+    reason: str = "ALPHA-10-a1 ended delivered",
+    session: SessionId = SESSION,
+    ticket: TicketKey = ALPHA_10,
+) -> RecordOutcome:
+    return RecordOutcome(
+        rule="attempt.collect",
+        reason=reason,
+        ticket=ticket,
+        session=session,
+        attempt=Attempt(1),
+        outcome=state,
+        tracker_actions=pending,
+    )
+
+
+def reapply(
+    action: TrackerAction, session: SessionId = SESSION, reason: str = "still owed"
+) -> ReapplyStep:
+    return ReapplyStep(
+        rule="tracker.reapply",
+        reason=reason,
+        action=action,
+        session=session,
+        attempt=Attempt(1),
+    )
+
+
+def notify(
+    event: str = "ticket.held", subject: str = "alpha:ALPHA-10", **changes: object
+) -> Notify:
+    fields: dict[str, object] = {
+        "rule": event,
+        "reason": "because",
+        "event": event,
+        "severity": Severity.WARNING,
+        "subject": subject,
+        "one_time": False,
+    }
+    return Notify(**(fields | changes))  # type: ignore[arg-type]
+
+
+def logged(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    """The records of `event`, each of which carries its name in its `event` field too."""
+    found = [r for r in caplog.records if r.getMessage() == event]
+    assert [getattr(r, "event", None) for r in found] == [event] * len(found)
+    return found
+
+
+def fields(record_: logging.LogRecord, *names: str) -> tuple[object, ...]:
+    return tuple(getattr(record_, name) for name in names)
+
+
+@pytest.fixture(autouse=True)
+def capture_logs(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="orchestrator.execution")
+
+
+# --- an outcome and its tracker actions
+
+
+async def test_a_delivered_outcome_makes_its_actions_in_order_and_leaves_nothing_pending() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+    started = collecting(situation=Situation.ADDRESS_REVIEW)
+    store = stored(started)
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert tracker.written == [
+        MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True),
+        CommentMade(ALPHA_10, "Changes addressed"),
+    ]
+    assert store.attempts(ALPHA) == (replace(started, state=AttemptState.DELIVERED),)
+
+
+async def test_an_outcome_and_its_actions_are_stored_before_the_first_is_sent() -> None:
+    store = stored(collecting())
+    seen: list[tuple[AttemptState, tuple[TrackerAction, ...]]] = []
+
+    def look() -> None:
+        [attempt] = store.attempts(ALPHA)
+        seen.append((attempt.state, attempt.pending_tracker_actions))
+
+    tracker = tracker_with((ALPHA_10, "In Progress"), before_call=look)
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert seen == [
+        (AttemptState.DELIVERED, (SUBMIT, COMMENT)),
+        (AttemptState.DELIVERED, (COMMENT,)),
+    ]
+
+
+@pytest.mark.parametrize("state", [AttemptState.HANDED_TO_HUMAN, AttemptState.FAILED])
+async def test_an_outcome_is_stored_whatever_its_state(state: AttemptState) -> None:
+    started = collecting()
+    store = stored(started)
+
+    await act(an_actor(store=store), outcome((), state=state))
+
+    assert store.attempts(ALPHA) == (replace(started, state=state),)
+
+
+async def test_an_outcome_of_an_attempt_the_store_does_not_hold_is_refused() -> None:
+    with pytest.raises(NoSuchAttempt) as refused:
+        await act(an_actor(), outcome((SUBMIT,)))
+
+    assert str(refused.value) == "no attempt 1 of the session ALPHA-10"
+
+
+async def test_the_outcome_is_stored_on_the_attempt_it_names_among_several() -> None:
+    first = delivered(())
+    second = collecting(session=ELEVEN, ticket=ALPHA_11, milestone=M2)
+    store = stored(first, second)
+
+    await act(an_actor(store=store), outcome((), session=ELEVEN, ticket=ALPHA_11))
+
+    assert store.attempts(ALPHA) == (first, replace(second, state=AttemptState.DELIVERED))
+
+
+async def test_a_comment_the_tracker_refuses_stays_pending_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused()})
+    store = stored(collecting())
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
+    assert store.attempts(ALPHA)[0].pending_tracker_actions == (COMMENT,)
+    assert [
+        (r.levelno, fields(r, "ticket", "error")) for r in logged(caplog, "tracker.action_pending")
+    ] == [(logging.WARNING, ("ALPHA-10", "the tracker refused the call"))]
+
+
+@pytest.mark.parametrize(("failure", "error"), FAILURES)
+async def test_a_move_that_fails_stays_pending_with_the_comment_after_it(
+    failure: Failure, error: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: failure})
+    store = stored(collecting())
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert tracker.written == []
+    assert store.attempts(ALPHA)[0].pending_tracker_actions == (SUBMIT, COMMENT)
+    assert [
+        (r.levelno, fields(r, "project", "session", "attempt", "ticket", "error"))
+        for r in logged(caplog, "tracker.action_pending")
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", error))]
+
+
+async def test_a_comment_posted_on_the_milestone_issue_is_removed_once_made() -> None:
+    issue = TicketKey("ALPHA-1")
+    links = PostComment(issue=issue, text="Pull requests of M1:")
+    tracker = tracker_with((issue, "In Progress"))
+    store = stored(collecting())
+
+    await act(an_actor(tracker, store), outcome((links,)))
+
+    assert tracker.written == [CommentMade(issue, "Pull requests of M1:")]
+    assert store.attempts(ALPHA)[0].pending_tracker_actions == ()
+
+
+# --- re-applying pending actions
+
+
+async def test_a_reapplied_action_is_removed_from_its_record_once_made() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+    store = stored(delivered((SUBMIT, COMMENT)))
+
+    await act(an_actor(tracker, store), reapply(SUBMIT))
+
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
+    assert store.attempts(ALPHA) == (delivered((COMMENT,)),)
+
+
+async def test_two_reapplied_actions_are_made_in_order_and_leave_nothing_pending() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+    store = stored(delivered((SUBMIT, COMMENT)))
+
+    await act(an_actor(tracker, store), reapply(SUBMIT), reapply(COMMENT))
+
+    assert tracker.written == [
+        MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True),
+        CommentMade(ALPHA_10, "Changes addressed"),
+    ]
+    assert store.attempts(ALPHA) == (delivered(()),)
+
+
+async def test_a_reapplied_comment_is_not_sent_after_a_reapplied_move_that_failed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failure = PeerUnavailable("jira", "timeout")
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: failure})
+    store = stored(delivered((SUBMIT, COMMENT)))
+
+    await act(an_actor(tracker, store), reapply(SUBMIT), reapply(COMMENT))
+
+    assert tracker.written == []
+    assert store.attempts(ALPHA) == (delivered((SUBMIT, COMMENT)),)
+    assert len(logged(caplog, "tracker.action_pending")) == 1
+
+
+async def test_a_failed_action_does_not_stop_another_attempt_nor_what_follows_it() -> None:
+    other = delivered((SUBMIT_ELEVEN,), session=ELEVEN, ticket=ALPHA_11, milestone=M2)
+    tracker = tracker_with(
+        (ALPHA_10, "In Progress"),
+        (ALPHA_11, "In Progress"),
+        move_fails={ALPHA_10: PeerUnavailable("jira", "timeout")},
+    )
+    store = stored(delivered((SUBMIT, COMMENT)), other)
+    hold = HoldTicket(
+        rule="ticket.hold",
+        reason="out of budget",
+        ticket=ALPHA_10,
+        hold=HoldReason.BUDGET_EXHAUSTED,
+        state_entered_at=ENTERED,
+    )
+
+    await act(
+        an_actor(tracker, store),
+        reapply(SUBMIT),
+        reapply(COMMENT),
+        reapply(SUBMIT_ELEVEN, session=ELEVEN),
+        hold,
+        notify("ticket.held"),
+    )
+
+    assert tracker.written == [MoveMade(ALPHA_11, TransitionKey.SUBMIT, sent=True)]
+    assert [a.pending_tracker_actions for a in store.attempts(ALPHA)] == [(SUBMIT, COMMENT), ()]
+    assert [h.ticket for h in store.holds(ALPHA)] == [ALPHA_10]
+    assert [e.event for e in store.unsent()] == ["ticket.held"]
+
+
+# --- dropping pending actions
+
+
+async def test_a_dropped_action_made_already_is_removed_alone_without_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Review"))
+    store = stored(delivered((SUBMIT, COMMENT)))
+
+    await act(
+        an_actor(tracker, store),
+        DropPending(
+            rule="tracker.action_made",
+            reason="the transition is already made",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(SUBMIT,),
+        ),
+    )
+
+    assert tracker.written == []
+    assert store.attempts(ALPHA) == (delivered((COMMENT,)),)
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+async def test_a_superseded_move_is_dropped_with_the_actions_after_it_and_warned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    other = TicketKey("ALPHA-12")
+    kept = PostComment(issue=other, text="Other")
+    tracker = tracker_with((ALPHA_10, "Ready"))
+    store = stored(delivered((BLOCK, COMMENT, kept)))
+
+    await act(
+        an_actor(tracker, store),
+        DropPending(
+            rule="tracker.action_superseded",
+            reason="the transition is overtaken",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(BLOCK, COMMENT),
+        ),
+    )
+
+    assert tracker.written == []
+    assert store.attempts(ALPHA) == (delivered((kept,)),)
+    assert [
+        (r.levelno, fields(r, "project", "session", "attempt", "ticket", "transition", "reason"))
+        for r in logged(caplog, "tracker.action_superseded")
+    ] == [
+        (
+            logging.WARNING,
+            ("alpha", "ALPHA-10", "1", "ALPHA-10", "block", "the transition is overtaken"),
+        )
+    ]
+
+
+async def test_a_superseded_drop_that_starts_with_a_comment_names_no_transition(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = stored(delivered((COMMENT,)))
+
+    await act(
+        an_actor(store=store),
+        DropPending(
+            rule="tracker.action_superseded",
+            reason="overtaken",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(COMMENT,),
+        ),
+    )
+
+    assert [
+        fields(r, "ticket", "transition") for r in logged(caplog, "tracker.action_superseded")
+    ] == [("ALPHA-10", None)]
+
+
+# --- logs
+
+
+async def test_a_move_made_is_logged_with_the_states_it_leads_from_and_to(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+
+    await act(an_actor(tracker, stored(delivered((SUBMIT,)))), reapply(SUBMIT))
+
+    assert [
+        (r.levelno, fields(r, "project", "ticket", "transition", "from", "to"))
+        for r in logged(caplog, "ticket.transitioned")
+    ] == [
+        (
+            logging.INFO,
+            ("alpha", "ALPHA-10", "submit", "being_worked", "awaiting_review"),
+        )
+    ]
+
+
+async def test_a_comment_made_is_not_logged_as_a_transition(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+
+    await act(an_actor(tracker, stored(delivered((COMMENT,)))), reapply(COMMENT))
+
+    assert logged(caplog, "ticket.transitioned") == []
+
+
+async def test_one_decision_made_is_logged_per_action_with_its_rule_and_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stop = StopSession(
+        rule="session.timeout",
+        reason="ALPHA-10-a1 ran 3h",
+        session=SESSION,
+        attempt=Attempt(1),
+        cause=StopCause.TIMEOUT,
+    )
+    end = EndPause(rule="project.resume", reason="the pause has passed")
+    told = notify("ticket.held", rule="ticket.held", reason="orphan")
+
+    await act(an_actor(), end, stop, told)
+
+    assert [
+        (r.levelno, fields(r, "project", "rule", "reason")) for r in logged(caplog, "decision.made")
+    ] == [
+        (logging.INFO, ("alpha", "project.resume", "the pause has passed")),
+        (logging.INFO, ("alpha", "session.timeout", "ALPHA-10-a1 ran 3h")),
+        (logging.INFO, ("alpha", "ticket.held", "orphan")),
+    ]
+
+
+async def test_a_session_stop_is_left_to_the_session_steps() -> None:
+    store = stored(collecting())
+
+    await act(
+        an_actor(store=store),
+        StopSession(
+            rule="session.timeout",
+            reason="ran too long",
+            session=SESSION,
+            attempt=Attempt(1),
+            cause=StopCause.TIMEOUT,
+        ),
+    )
+
+    assert store.attempts(ALPHA) == (collecting(),)
+
+
+# --- holds and pauses
+
+
+def hold_ticket(ticket: TicketKey = ALPHA_10) -> HoldTicket:
+    return HoldTicket(
+        rule="ticket.hold",
+        reason="out of budget",
+        ticket=ticket,
+        hold=HoldReason.BUDGET_EXHAUSTED,
+        state_entered_at=ENTERED,
+    )
+
+
+def release(ticket: TicketKey = ALPHA_10) -> ReleaseHold:
+    return ReleaseHold(
+        rule="ticket.release", reason="the ticket moved", ticket=ticket, hold=HoldReason.ORPHAN
+    )
+
+
+async def test_a_hold_records_the_ticket_the_reason_the_time_and_the_state_entry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = FakeStore()
+
+    await act(an_actor(store=store, clock=FakeClock(LATER)), hold_ticket())
+
+    assert store.holds(ALPHA) == (
+        Hold(
+            ticket=ALPHA_10,
+            reason=HoldReason.BUDGET_EXHAUSTED,
+            held_at=LATER,
+            held_state_entered_at=ENTERED,
+        ),
+    )
+    assert [
+        (r.levelno, fields(r, "project", "ticket", "hold")) for r in logged(caplog, "ticket.held")
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "budget_exhausted"))]
+
+
+async def test_a_release_lifts_the_hold_of_its_ticket_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = FakeStore()
+    await act(an_actor(store=store), hold_ticket(), hold_ticket(ALPHA_11))
+    caplog.clear()
+
+    await act(an_actor(store=store), release())
+
+    assert [h.ticket for h in store.holds(ALPHA)] == [ALPHA_11]
+    assert [
+        (r.levelno, fields(r, "project", "ticket")) for r in logged(caplog, "ticket.released")
+    ] == [(logging.INFO, ("alpha", "ALPHA-10"))]
+
+
+async def test_a_hold_then_its_release_in_one_decision_leaves_no_hold() -> None:
+    store = FakeStore()
+
+    await act(an_actor(store=store), hold_ticket(), release())
+
+    assert store.holds(ALPHA) == ()
+
+
+def pause_until(until: datetime, reason: str) -> PauseProject:
+    return PauseProject(rule="project.pause", reason=reason, until=until)
+
+
+@pytest.mark.parametrize(
+    ("actions", "expected"),
+    [
+        pytest.param(
+            (pause_until(LATER, "first"), pause_until(LATEST, "second")),
+            Pause(cause=PauseCause.USAGE_LIMIT, since=NOW, until=LATEST, reason="second"),
+            id="the later one comes second",
+        ),
+        pytest.param(
+            (pause_until(LATEST, "first"), pause_until(LATER, "second")),
+            Pause(cause=PauseCause.USAGE_LIMIT, since=NOW, until=LATEST, reason="first"),
+            id="the later one comes first",
+        ),
+        pytest.param(
+            (pause_until(LATER, "first"), pause_until(LATER, "second")),
+            Pause(cause=PauseCause.USAGE_LIMIT, since=NOW, until=LATER, reason="first"),
+            id="the same time twice",
+        ),
+    ],
+)
+async def test_two_pauses_in_one_decision_keep_the_later_until(
+    actions: tuple[PauseProject, PauseProject], expected: Pause
+) -> None:
+    store = FakeStore()
+
+    await act(an_actor(store=store), *actions)
+
+    assert store.pause(ALPHA) == expected
+
+
+async def test_a_pause_is_logged_with_its_end(caplog: pytest.LogCaptureFixture) -> None:
+    await act(an_actor(), pause_until(LATER, "usage limit"))
+
+    assert [
+        (r.levelno, fields(r, "project", "until")) for r in logged(caplog, "project.paused")
+    ] == [(logging.WARNING, ("alpha", LATER.isoformat()))]
+
+
+async def test_a_pause_that_keeps_the_earlier_one_is_not_logged_twice(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await act(an_actor(), pause_until(LATEST, "first"), pause_until(LATER, "second"))
+
+    assert len(logged(caplog, "project.paused")) == 1
+
+
+async def test_a_manual_pause_is_never_replaced_by_a_usage_limit() -> None:
+    manual = Pause(cause=PauseCause.MANUAL, since=ENTERED, reason="maintenance")
+    store = FakeStore()
+    store.set_pause(ALPHA, manual)
+
+    await act(an_actor(store=store), pause_until(LATER, "usage limit"))
+
+    assert store.pause(ALPHA) == manual
+
+
+async def test_ending_a_pause_clears_it_and_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    store = FakeStore()
+    store.set_pause(ALPHA, Pause(cause=PauseCause.USAGE_LIMIT, since=ENTERED, until=NOW))
+
+    await act(an_actor(store=store), EndPause(rule="project.resume", reason="passed"))
+
+    assert store.pause(ALPHA) is None
+    assert [(r.levelno, fields(r, "project")) for r in logged(caplog, "project.resumed")] == [
+        (logging.INFO, ("alpha",))
+    ]
+
+
+# --- notifications
+
+
+async def test_a_notification_is_queued_with_its_message() -> None:
+    store = FakeStore()
+
+    await act(
+        an_actor(store=store),
+        notify(
+            "milestone.published",
+            "alpha:M1",
+            severity=Severity.INFO,
+            message="Pull requests of M1:",
+            one_time=True,
+        ),
+    )
+
+    assert store.unsent() == (
+        OutboxEntry(
+            id=1,
+            event="milestone.published",
+            subject="alpha:M1",
+            severity=Severity.INFO,
+            payload=NotificationPayload("Pull requests of M1:"),
+            created_at=NOW,
+        ),
+    )
+
+
+async def test_a_notification_without_message_is_queued_with_its_reason() -> None:
+    store = FakeStore()
+
+    await act(an_actor(store=store), notify(reason="orphan", severity=Severity.CRITICAL))
+
+    [queued] = store.unsent()
+    assert (queued.severity, queued.payload) == (Severity.CRITICAL, NotificationPayload("orphan"))
+
+
+async def test_two_notifications_of_one_event_and_subject_are_both_queued() -> None:
+    store = FakeStore()
+
+    await act(an_actor(store=store), notify(reason="first"), notify(reason="second"))
+
+    assert [(e.id, e.event, e.subject, e.payload.message) for e in store.unsent()] == [
+        (1, "ticket.held", "alpha:ALPHA-10", "first"),
+        (2, "ticket.held", "alpha:ALPHA-10", "second"),
+    ]
+    assert [e.created_at for e in store.unsent()] == [NOW, NOW + timedelta(microseconds=1)]
+
+
+# --- the scenario
+
+
+def tracked_milestone() -> TrackedMilestone:
+    return TrackedMilestone(
+        key=M1,
+        issue=TicketKey("ALPHA-1"),
+        tickets=(
+            Ticket(
+                key=ALPHA_10,
+                state=WorkflowState.BEING_WORKED,
+                status="In Progress",
+                dependencies=(),
+                rank="0|a",
+                state_entered_at=ENTERED,
+            ),
+        ),
+    )
+
+
+@pytest.mark.scenario("M2-S09")
+async def test_a_move_the_tracker_refuses_after_a_session_is_kept_for_the_next_reconcile(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A move the tracker refuses after a session is kept for the next reconcile."""
+    ended = replace(
+        collecting(),
+        exit_code=0,
+        output=ParsedOutput(final_message="DONE: ALPHA-10 In Review"),
+    )
+    store = stored(ended)
+    clock = FakeClock()
+    tracker = tracker_with(
+        (ALPHA_10, "In Progress"),
+        move_fails={ALPHA_10: PeerUnavailable("jira", "HTTP 5xx")},
+        milestones_of={"ALPHA": [tracked_milestone()]},
+    )
+    project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
+    observer = Observer(
+        tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock
+    )
+    actor = an_actor(tracker, store, clock)
+
+    snapshot = await observer.observe(project)
+    await actor.act(ALPHA, decide(snapshot, project.config))
+
+    assert tracker.status_of(ALPHA_10) == "In Progress"
+    assert store.attempts(ALPHA)[0].pending_tracker_actions == (SUBMIT,)
+    assert [r.levelno for r in logged(caplog, "tracker.action_pending")] == [logging.WARNING]
+
+    tracker.move_fails = {}
+    snapshot = await observer.observe(project)
+    await actor.act(ALPHA, decide(snapshot, project.config))
+
+    assert tracker.status_of(ALPHA_10) == "In Review"
+    assert store.attempts(ALPHA)[0].pending_tracker_actions == ()
