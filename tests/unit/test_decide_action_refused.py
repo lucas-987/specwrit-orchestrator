@@ -250,19 +250,22 @@ def test_two_moves_of_one_ticket_at_the_limit_hold_it_once_for_the_first() -> No
     assert of_the_rule(actions) == list(hold_for("submit", 3, 3))
 
 
-def test_two_tickets_whose_moves_reached_the_limit_are_each_held() -> None:
-    other = MoveTicket(ticket=ELEVEN, transition=TransitionKey.SUBMIT, refusals=3)
-    builder = (
-        owing("being_worked", refused(SUBMIT, 3))
-        .ticket("ALPHA-11")
-        .being_worked()
-        .attempt_of("ALPHA-11")
+def with_a_second_ticket(builder: SnapshotBuilder, state: str, move: MoveTicket) -> SnapshotBuilder:
+    """ALPHA-11, in `state`, whose delivered session owes `move`."""
+    ticket: SnapshotBuilder = getattr(builder.ticket("ALPHA-11"), state)()
+    return (
+        ticket.attempt_of("ALPHA-11")
         .in_situation(Situation.START_TICKET)
         .requested_in_state_entered_at(BEFORE_START)
         .moved_to_state_entered_at(ENTERED)
         .ended(AttemptState.DELIVERED)
-        .owing(other)
+        .owing(move)
     )
+
+
+def test_two_tickets_whose_moves_reached_the_limit_are_each_held() -> None:
+    other = MoveTicket(ticket=ELEVEN, transition=TransitionKey.SUBMIT, refusals=3)
+    builder = with_a_second_ticket(owing("being_worked", refused(SUBMIT, 3)), "being_worked", other)
 
     actions = decided(builder)
 
@@ -271,6 +274,25 @@ def test_two_tickets_whose_moves_reached_the_limit_are_each_held() -> None:
         "alpha:ALPHA-10",
         "alpha:ALPHA-11",
     ]
+
+
+def test_a_ticket_already_held_does_not_keep_another_from_being_held() -> None:
+    other = MoveTicket(ticket=ELEVEN, transition=TransitionKey.SUBMIT, refusals=3)
+    builder = owing("being_worked", refused(SUBMIT, 3)).held(HoldReason.ACTION_REFUSED)
+    builder = with_a_second_ticket(builder, "being_worked", other)
+
+    actions = decided(builder)
+
+    assert [a.ticket for a in actions if isinstance(a, HoldTicket)] == [ELEVEN]
+
+
+def test_a_move_dropped_before_does_not_keep_a_refused_move_from_holding_its_ticket() -> None:
+    other = MoveTicket(ticket=ELEVEN, transition=TransitionKey.SUBMIT, refusals=3)
+    builder = with_a_second_ticket(owing("ready", refused(SUBMIT, 3)), "being_worked", other)
+
+    actions = decided(builder)
+
+    assert [a.ticket for a in actions if isinstance(a, HoldTicket)] == [ELEVEN]
 
 
 def test_a_hold_of_an_earlier_state_entry_is_released_before_the_ticket_is_held_again() -> None:
