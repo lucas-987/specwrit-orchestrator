@@ -271,6 +271,49 @@ async def test_the_run_options_of_the_spec_reach_the_container(
     }
 
 
+async def test_a_maintenance_run_answers_the_exit_code_and_leaves_nothing_behind(
+    engine: DockerEngine, session: SessionId, image: str
+) -> None:
+    marker = f"exit 3 # {session}"
+    probe = spec_of(session, image, ("sh", "-c", marker), role=ContainerRole.MAINTENANCE)
+
+    code = await engine.run_maintenance(probe)
+
+    commands = docker("ps", "-a", "--no-trunc", "--format", "{{.Command}}").stdout
+    assert (code, marker in commands) == (3, False)
+
+
+async def test_a_sidecar_is_removed_by_the_engine_once_stopped(
+    engine: DockerEngine, session: SessionId, image: str
+) -> None:
+    await engine.start(spec_of(session, image, SLEEP, role=ContainerRole.SIDECAR))
+
+    await engine.stop(session, ContainerRole.SIDECAR, timedelta(seconds=1))
+
+    assert await listed(engine, session) == []
+
+
+async def test_the_privilege_the_entrypoint_and_the_workdir_reach_the_container(
+    engine: DockerEngine, session: SessionId, image: str
+) -> None:
+    spec = replace(
+        spec_of(session, image, ("-c", "sleep 60")),
+        privileged=True,
+        entrypoint="sh",
+        workdir="/tmp",
+    )
+
+    await engine.start(spec)
+
+    inspected = json.loads(docker("inspect", f"runner-{session}").stdout)[0]
+    config, host = inspected["Config"], inspected["HostConfig"]
+    assert (host["Privileged"], config["Entrypoint"], config["WorkingDir"]) == (
+        True,
+        ["sh"],
+        "/tmp",
+    )
+
+
 async def test_every_call_reports_an_engine_that_is_not_there() -> None:
     if shutil.which("docker") is None:
         unreachable_engine(os.environ)

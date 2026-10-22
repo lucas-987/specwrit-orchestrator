@@ -30,6 +30,11 @@ RUNNER = Container(
     role=ContainerRole.RUNNER,
 )
 SPEC = ContainerSpec(container=RUNNER, image="agent-runner", argv=("runner",))
+PROBE = ContainerSpec(
+    container=replace(RUNNER, role=ContainerRole.MAINTENANCE),
+    image="agent-runner",
+    argv=("docker", "info"),
+)
 GRACE = timedelta(seconds=60)
 DEFAULT_TIMEOUT = timedelta(seconds=30)
 START_TIMEOUT = timedelta(minutes=5)
@@ -205,6 +210,7 @@ async def test_every_call_reports_an_engine_that_cannot_be_reached(stderr: str) 
         "stop": engine.stop(SESSION, ContainerRole.RUNNER, GRACE),
         "remove": engine.remove(SESSION, ContainerRole.RUNNER),
         "running": engine.running(["x"]),
+        "run_maintenance": engine.run_maintenance(PROBE),
     }
     answers: dict[str, str] = {}
     for name, call in calls.items():
@@ -250,6 +256,21 @@ async def test_an_unexpected_failure_of_any_call_names_its_subcommand(call: str,
                 await engine.stop(SESSION, ContainerRole.RUNNER, GRACE)
 
     assert str(caught.value) == f"docker {verb} failed with exit code 2: boom"
+
+
+@pytest.mark.parametrize("code", [0, 1, 125], ids=["success", "failure", "docker error"])
+async def test_a_maintenance_run_answers_the_exit_code_of_the_container(code: int) -> None:
+    cli = ScriptedCli(Completed(code=code, stdout="", stderr="the probe said no\n"))
+
+    assert await engine_over(cli).run_maintenance(PROBE) == code
+
+
+async def test_a_maintenance_run_is_a_foreground_run_with_the_start_timeout() -> None:
+    cli = ScriptedCli()
+
+    await engine_over(cli).run_maintenance(PROBE)
+
+    assert cli.calls == [(["run", "--rm", "agent-runner", "docker", "info"], START_TIMEOUT)]
 
 
 async def test_the_argument_list_of_each_call_is_logged(

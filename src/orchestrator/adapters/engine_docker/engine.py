@@ -1,11 +1,11 @@
-"""The `ContainerEngine` protocol over the `docker` command line, without `run_maintenance`."""
+"""The `ContainerEngine` protocol over the `docker` command line."""
 
 import math
 from collections.abc import Sequence
 from datetime import timedelta
 
 from orchestrator.adapters.engine_docker import labels
-from orchestrator.adapters.engine_docker.arguments import run_arguments
+from orchestrator.adapters.engine_docker.arguments import maintenance_arguments, run_arguments
 from orchestrator.adapters.engine_docker.cli import Cli, Completed
 from orchestrator.adapters.engine_docker.errors import CommandFailed
 from orchestrator.adapters.engine_docker.listing import read_containers
@@ -26,8 +26,8 @@ _ABSENT = "No such container"
 
 
 class DockerEngine:
-    """Every call waits `call_timeout`, except `start`, which may pull an image and waits
-    `start_timeout`, and `stop`, which waits its grace plus `call_timeout`."""
+    """Every call waits `call_timeout`, except `start` and `run_maintenance`, which may pull an
+    image and wait `start_timeout`, and `stop`, which waits its grace plus `call_timeout`."""
 
     def __init__(
         self,
@@ -68,6 +68,11 @@ class DockerEngine:
     async def running(self, names: Sequence[str]) -> frozenset[str]:
         result = await self._run(["ps", "--format", "{{.Names}}"], self._call_timeout)
         return frozenset(_succeeded(result, "ps").split()) & frozenset(names)
+
+    async def run_maintenance(self, spec: ContainerSpec) -> int:
+        """The exit code of the container, whatever it is: a failed image pull is code 125."""
+        result = await self._run(maintenance_arguments(spec), self._start_timeout)
+        return result.code
 
     async def _run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         result = await self._cli.run(args, timeout)
