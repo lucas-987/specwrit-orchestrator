@@ -29,10 +29,11 @@ class ObservedProject:
 class ObservationFailed(Exception):
     """A peer needed for the snapshot did not answer: no decision is made for the project."""
 
-    def __init__(self, project: ProjectId, peer: str) -> None:
-        super().__init__(f"observation of {project} failed: {peer} did not answer")
+    def __init__(self, project: ProjectId, peer: str, reason: str) -> None:
+        super().__init__(f"observation of {project} failed: {peer} did not answer: {reason}")
         self.project = project
         self.peer = peer
+        self.reason = reason
 
 
 class Observer:
@@ -61,7 +62,9 @@ class Observer:
         try:
             milestones = await self._milestones(project)
         except PeerUnavailable as unavailable:
-            raise ObservationFailed(config.project, unavailable.peer) from unavailable
+            raise ObservationFailed(
+                config.project, unavailable.peer, unavailable.reason
+            ) from unavailable
         containers, preconditions = await self._engine_facts(project)
         return Snapshot(
             project=config.project,
@@ -79,6 +82,7 @@ class Observer:
         config = project.config
         observed = []
         for tracked in await self._tracker.milestones(project.tracker_key):
+            # `tracked.key` is a `Milestone` value ("M1"): `render_text` derives `milestone_lower`.
             branch = render_text(config.branch_pattern, {"milestone": tracked.key})
             pull_requests: list[PullRequest] = []
             for repository in config.repositories:

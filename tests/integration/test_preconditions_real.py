@@ -68,7 +68,7 @@ def runner_spec(session: SessionId, image: str) -> ContainerSpec:
     )
 
 
-async def test_a_running_required_container_passes_and_a_missing_one_fails(
+async def test_a_missing_required_container_fails_while_a_running_one_passes(
     session: SessionId, image: str
 ) -> None:
     engine = DockerEngine(DockerCli())

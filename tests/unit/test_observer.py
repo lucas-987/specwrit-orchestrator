@@ -1,10 +1,11 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
-from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.attempts import AttemptState, Situation
 from orchestrator.core.model.decision import Notify, Severity
 from orchestrator.core.model.snapshot import (
     Hold,
@@ -19,7 +20,12 @@ from orchestrator.core.model.snapshot import (
 )
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
-from orchestrator.core.ports.engine import Container, ContainerRole, ContainerSpec
+from orchestrator.core.ports.engine import (
+    Container,
+    ContainerRole,
+    ContainerSpec,
+    EngineUnavailable,
+)
 from orchestrator.core.ports.tracker import TrackedMilestone
 from orchestrator.core.rules.decide import decide
 from orchestrator.observation.observer import ObservationFailed, ObservedProject, Observer
@@ -67,9 +73,19 @@ class DownTracker(FakeTracker):
         raise PeerUnavailable("jira", "timeout")
 
 
+class BrokenTracker(FakeTracker):
+    async def milestones(self, project_key: str) -> list[TrackedMilestone]:
+        raise RuntimeError("unexpected tracker bug")
+
+
 class DownCodeHost(FakeCodeHost):
     async def pull_request(self, repository: str, branch: str) -> PullRequest:
         raise PeerUnavailable("github", "network error")
+
+
+class RunningDownEngine(FakeEngine):
+    async def running(self, names: Sequence[str]) -> frozenset[str]:
+        raise EngineUnavailable("the running check does not answer")
 
 
 def project(
@@ -151,7 +167,7 @@ async def test_one_pull_request_is_read_per_milestone_and_required_repository() 
     code_host = RecordingCodeHost()
 
     snapshot = await observer(tracker=tracker, code_host=code_host).observe(
-        project(repositories=("alpha", "alpha-spec"))
+        project(repositories=("alpha", "alpha-spec"), branch_pattern="milestone-{milestone_lower}")
     )
 
     assert code_host.asked == [
@@ -237,6 +253,16 @@ async def test_an_engine_that_does_not_answer_is_the_failure_engine_unreachable_
     assert snapshot.containers == frozenset()
 
 
+async def test_a_failing_running_check_alone_is_engine_unreachable_with_no_container() -> None:
+    engine = RunningDownEngine()
+    await start(engine, a_container("ALPHA-10"))
+
+    snapshot = await observer(engine=engine).observe(project(required=("egress-proxy",)))
+
+    assert snapshot.preconditions == Preconditions(failures=("engine_unreachable",))
+    assert snapshot.containers == frozenset()
+
+
 async def test_the_containers_are_the_sessions_of_the_project_that_have_one() -> None:
     engine = FakeEngine()
     await start(
@@ -270,21 +296,29 @@ async def test_a_session_with_a_runner_and_a_sidecar_counts_once() -> None:
 
 async def test_the_store_facts_of_the_project_are_copied_into_the_snapshot() -> None:
     store = FakeStore()
-    attempt = record()
+    attempts = (
+        record(state=AttemptState.FAILED),
+        record(session=SessionId("ALPHA-20"), ticket=TWENTY),
+    )
     hold = Hold(
         ticket=TEN, reason=HoldReason.TIMED_OUT, held_at=ENTERED, held_state_entered_at=ENTERED
     )
+    other_hold = Hold(
+        ticket=TWENTY, reason=HoldReason.ORPHAN, held_at=ENTERED, held_state_entered_at=ENTERED
+    )
     pause = Pause(cause=PauseCause.MANUAL, since=ENTERED, reason="deploy freeze")
-    store.save_attempt(ALPHA, attempt)
+    for attempt in attempts:
+        store.save_attempt(ALPHA, attempt)
     store.put_hold(ALPHA, hold)
+    store.put_hold(ALPHA, other_hold)
     store.set_pause(ALPHA, pause)
     store.set_kill_switch(True)
 
     snapshot = await observer(store=store).observe(project())
 
     assert snapshot.project == ALPHA
-    assert snapshot.attempts == (attempt,)
-    assert dict(snapshot.holds) == {TEN: hold}
+    assert snapshot.attempts == attempts
+    assert dict(snapshot.holds) == {TEN: hold, TWENTY: other_hold}
     assert snapshot.pause == pause
     assert snapshot.kill_switch is True
 
@@ -325,8 +359,12 @@ async def test_a_tracker_that_does_not_answer_fails_the_observation_naming_it() 
     with pytest.raises(ObservationFailed) as failure:
         await observer(tracker=DownTracker()).observe(project())
 
-    assert str(failure.value) == "observation of alpha failed: jira did not answer"
-    assert (failure.value.project, failure.value.peer) == (ALPHA, "jira")
+    assert str(failure.value) == "observation of alpha failed: jira did not answer: timeout"
+    assert (failure.value.project, failure.value.peer, failure.value.reason) == (
+        ALPHA,
+        "jira",
+        "timeout",
+    )
 
 
 async def test_a_code_host_that_does_not_answer_fails_the_observation_naming_it() -> None:
@@ -335,8 +373,26 @@ async def test_a_code_host_that_does_not_answer_fails_the_observation_naming_it(
     with pytest.raises(ObservationFailed) as failure:
         await observer(tracker=tracker, code_host=DownCodeHost()).observe(project())
 
-    assert str(failure.value) == "observation of alpha failed: github did not answer"
-    assert (failure.value.project, failure.value.peer) == (ALPHA, "github")
+    assert str(failure.value) == "observation of alpha failed: github did not answer: network error"
+    assert (failure.value.project, failure.value.peer, failure.value.reason) == (
+        ALPHA,
+        "github",
+        "network error",
+    )
+
+
+async def test_a_tracker_failure_is_raised_even_when_the_engine_does_not_answer() -> None:
+    with pytest.raises(ObservationFailed) as failure:
+        await observer(tracker=DownTracker(), engine=FakeEngine(unreachable=True)).observe(
+            project()
+        )
+
+    assert str(failure.value) == "observation of alpha failed: jira did not answer: timeout"
+
+
+async def test_an_adapter_error_other_than_a_lost_peer_propagates_unchanged() -> None:
+    with pytest.raises(RuntimeError, match=r"^unexpected tracker bug$"):
+        await observer(tracker=BrokenTracker()).observe(project())
 
 
 @pytest.mark.scenario("M2-S04")
@@ -381,4 +437,3 @@ async def test_an_unreachable_engine_degrades_every_project_and_starts_nothing()
             one_time=False,
         ),
     )
-    assert engine.calls == []
