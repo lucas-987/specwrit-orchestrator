@@ -1,9 +1,10 @@
 """The containers of the orchestrator, as the core sees them."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 from orchestrator.core.model.attempts import Situation
@@ -27,11 +28,34 @@ class Container:
     role: ContainerRole
 
 
+def container_name(session: SessionId, role: ContainerRole) -> str:
+    """The engine refuses a second container of this name: the last guard of one container per
+    session and role."""
+    return f"{role}-{session}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Mount:
+    source: str
+    target: str
+    read_only: bool = False
+
+
 @dataclass(frozen=True, kw_only=True)
 class ContainerSpec:
+    """The container is named after its session and role (`container_name`). Secrets reach it
+    through `env_file`, never through `env`."""
+
     container: Container
     image: str
     argv: tuple[str, ...]
+    mounts: tuple[Mount, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+    env_file: Path | None = None
+    user: str | None = None
+    network: str | None = None
+    cpus: str | None = None
+    memory: str | None = None
 
 
 class ContainerExists(Exception):
@@ -52,10 +76,16 @@ class NoSuchContainer(Exception):
         self.role = role
 
 
+class EngineUnavailable(Exception):
+    """The engine did not answer: unreachable, or too slow."""
+
+
 class ContainerEngine(Protocol):
     """At most one container per session and role. `start` raises `ContainerExists` for a
-    second one; `stop` and `remove` raise `NoSuchContainer` for an absent one. A maintenance
-    container runs to its end and is removed: `run_maintenance` answers its exit code."""
+    second one; `stop` and `remove` raise `NoSuchContainer` for an absent one; every call raises
+    `EngineUnavailable` when the engine does not answer. `running` answers which of the named
+    containers, whoever started them, are running. A maintenance container runs to its end and
+    is removed: `run_maintenance` answers its exit code."""
 
     async def containers(self) -> Sequence[Container]: ...
 
@@ -64,5 +94,7 @@ class ContainerEngine(Protocol):
     async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None: ...
 
     async def remove(self, session: SessionId, role: ContainerRole) -> None: ...
+
+    async def running(self, names: Sequence[str]) -> frozenset[str]: ...
 
     async def run_maintenance(self, spec: ContainerSpec) -> int: ...

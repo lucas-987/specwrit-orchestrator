@@ -1,5 +1,6 @@
 """A container engine keeping its containers in memory."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -10,6 +11,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     NoSuchContainer,
+    container_name,
 )
 
 
@@ -25,6 +27,8 @@ class FakeEngine:
     """`started`, `stopped`, `removed` and `maintenance` record the calls in order.
 
     `maintenance_exit_codes` are answered in order by the maintenance runs, then zero.
+    `running_names` are the containers running whatever their session: started containers join
+    them and stopped ones leave.
     """
 
     maintenance_exit_codes: list[int] = field(default_factory=list)
@@ -32,6 +36,7 @@ class FakeEngine:
     stopped: list[Stopped] = field(default_factory=list)
     removed: list[tuple[SessionId, ContainerRole]] = field(default_factory=list)
     maintenance: list[ContainerSpec] = field(default_factory=list)
+    running_names: set[str] = field(default_factory=set)
     _present: dict[tuple[SessionId, ContainerRole], Container] = field(default_factory=dict)
 
     async def containers(self) -> list[Container]:
@@ -42,16 +47,22 @@ class FakeEngine:
         if identity in self._present:
             raise ContainerExists(spec.container.session, spec.container.role)
         self._present[identity] = spec.container
+        self.running_names.add(container_name(*identity))
         self.started.append(spec)
 
     async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
         self._require(session, role)
+        self.running_names.discard(container_name(session, role))
         self.stopped.append(Stopped(session, role, grace))
 
     async def remove(self, session: SessionId, role: ContainerRole) -> None:
         self._require(session, role)
         del self._present[(session, role)]
+        self.running_names.discard(container_name(session, role))
         self.removed.append((session, role))
+
+    async def running(self, names: Sequence[str]) -> frozenset[str]:
+        return frozenset(names) & self.running_names
 
     async def run_maintenance(self, spec: ContainerSpec) -> int:
         self.maintenance.append(spec)

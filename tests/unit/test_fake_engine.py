@@ -1,4 +1,5 @@
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -10,7 +11,9 @@ from orchestrator.core.ports.engine import (
     ContainerExists,
     ContainerRole,
     ContainerSpec,
+    Mount,
     NoSuchContainer,
+    container_name,
 )
 from support.fakes import FakeEngine, Stopped
 
@@ -123,3 +126,80 @@ async def test_a_maintenance_run_answers_the_scripted_exit_codes_then_zero() -> 
     assert (first, second) == (3, 0)
     assert engine.maintenance == [step, step]
     assert await engine.containers() == []
+
+
+def test_a_spec_holds_no_run_option_unless_given() -> None:
+    bare = spec(container())
+
+    assert (bare.mounts, dict(bare.env), bare.env_file) == ((), {}, None)
+    assert (bare.user, bare.network, bare.cpus, bare.memory) == (None, None, None, None)
+
+
+def test_a_spec_holds_every_run_option_it_is_given() -> None:
+    full = ContainerSpec(
+        container=container(),
+        image="agent-runner",
+        argv=("runner",),
+        mounts=(Mount(source="/srv/work", target="/work", read_only=True),),
+        env={"MODE": "ci"},
+        env_file=Path("/run/secrets/alpha.env"),
+        user="1000:1000",
+        network="sessions",
+        cpus="1.5",
+        memory="2g",
+    )
+
+    assert full.mounts == (Mount(source="/srv/work", target="/work", read_only=True),)
+    assert dict(full.env) == {"MODE": "ci"}
+    assert full.env_file == Path("/run/secrets/alpha.env")
+    assert (full.user, full.network, full.cpus, full.memory) == (
+        "1000:1000",
+        "sessions",
+        "1.5",
+        "2g",
+    )
+
+
+def test_a_mount_is_writable_unless_it_says_otherwise() -> None:
+    assert Mount(source="/srv/work", target="/work").read_only is False
+
+
+@pytest.mark.parametrize(
+    ("role", "name"),
+    [
+        (ContainerRole.RUNNER, "runner-ALPHA-10"),
+        (ContainerRole.SIDECAR, "sidecar-ALPHA-10"),
+        (ContainerRole.MAINTENANCE, "maintenance-ALPHA-10"),
+    ],
+    ids=["runner", "sidecar", "maintenance"],
+)
+def test_the_name_of_a_container_is_its_role_then_its_session(
+    role: ContainerRole, name: str
+) -> None:
+    assert container_name(SessionId("ALPHA-10"), role) == name
+
+
+async def test_a_started_container_is_running_until_it_is_stopped() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container()))
+
+    before = await engine.running(["runner-ALPHA-10", "egress-proxy"])
+    await engine.stop(SessionId("ALPHA-10"), ContainerRole.RUNNER, GRACE)
+    after = await engine.running(["runner-ALPHA-10", "egress-proxy"])
+
+    assert (before, after) == (frozenset({"runner-ALPHA-10"}), frozenset())
+
+
+async def test_a_container_declared_running_is_answered_by_name() -> None:
+    engine = FakeEngine(running_names={"egress-proxy"})
+
+    assert await engine.running(["egress-proxy", "other"]) == frozenset({"egress-proxy"})
+
+
+async def test_a_removed_container_is_no_longer_running() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container()))
+
+    await engine.remove(SessionId("ALPHA-10"), ContainerRole.RUNNER)
+
+    assert await engine.running(["runner-ALPHA-10"]) == frozenset()
