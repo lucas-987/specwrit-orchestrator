@@ -27,6 +27,7 @@ class ProjectConfig:
     auto_resume: int
     retry_backoff: timedelta
     default_pause: timedelta
+    move_refusals_before_hold: int
     repositories: tuple[str, ...]
     branch_pattern: str
     situations: Mapping[Situation, SituationConfig]

@@ -26,6 +26,7 @@ def test_the_view_of_the_minimal_configuration_has_the_documented_defaults(
         auto_resume=1,
         retry_backoff=timedelta(minutes=10),
         default_pause=timedelta(hours=1),
+        move_refusals_before_hold=3,
         repositories=("alpha",),
         branch_pattern="milestone-{milestone_lower}",
         situations={
@@ -93,6 +94,14 @@ def test_the_global_concurrency_and_default_pause_are_the_values_of_the_view(
     view = view_of(minimal_config)
 
     assert (view.max_concurrent, view.default_pause) == (2, timedelta(minutes=90))
+
+
+def test_the_refusals_before_a_hold_are_the_global_value_of_the_view(
+    minimal_config: dict[str, Any],
+) -> None:
+    minimal_config["tracker"]["move_refusals_before_hold"] = 7
+
+    assert view_of(minimal_config).move_refusals_before_hold == 7
 
 
 def test_the_repositories_and_the_branch_pattern_of_the_project_are_in_its_view(

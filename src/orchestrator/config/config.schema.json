@@ -276,6 +276,13 @@
           "description": "Retries of a failed tracker call.",
           "default": 2
         },
+        "move_refusals_before_hold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Consecutive reconciles at which the tracker refuses the same pending move before its ticket is held.",
+          "default": 3
+        },
         "breaker": {
           "type": "object",
           "properties": {
