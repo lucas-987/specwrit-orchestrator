@@ -85,6 +85,10 @@ async def test_runner_secrets_are_passed_by_file_and_never_recorded(
     directory = state_dir / "sessions" / f"{session}-a1"
     lines = (directory / "output.log").read_text(encoding="utf-8").splitlines()
     assert [re.sub(r"^\S+ ", "", line) for line in lines] == ["TOKEN received"]
+    transitions = [
+        r.__dict__["to"] for r in caplog.records if r.getMessage() == "session.transition"
+    ]
+    assert transitions == ["requested", "preparing", "starting", "running"]
     written = {
         "the attempt record": repr(attempt),
         "the database": "\n".join(conn.iterdump()),

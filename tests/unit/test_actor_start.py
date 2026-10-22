@@ -14,9 +14,10 @@ from orchestrator.core.model.attempts import (
     AttemptState,
     PublishingAttempt,
     Situation,
+    StopCause,
     TicketAttempt,
 )
-from orchestrator.core.model.decision import Decision, StartSession
+from orchestrator.core.model.decision import Decision, StartSession, StopSession
 from orchestrator.core.model.tracker_actions import (
     IssueState,
     Moved,
@@ -84,11 +85,15 @@ class FailingEngine(HeldFollow):
     async def start(self, spec: ContainerSpec) -> None:
         if self.failing == "start":
             raise EngineUnavailable("the engine went away")
+        if self.failing == "start_cancelled":
+            raise asyncio.CancelledError
         await super().start(spec)
 
     async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         if self.failing == "run_maintenance":
             raise EngineUnavailable("the engine went away")
+        if self.failing == "run_maintenance_cancelled":
+            raise asyncio.CancelledError
         return await super().run_maintenance(spec)
 
     async def follow(
@@ -486,11 +491,18 @@ async def test_a_comment_refused_after_a_successful_move_does_not_stop_the_sessi
     await rig.finish()
 
 
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (PeerUnavailable("jira", "HTTP 5xx"), "jira did not answer: HTTP 5xx"),
+        (UnexpectedAnswer(500, []), str(UnexpectedAnswer(500, []))),
+    ],
+    ids=["tracker down", "unexpected answer"],
+)
 async def test_a_comment_that_cannot_be_posted_does_not_stop_the_session_and_is_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: Exception, error: str
 ) -> None:
-    down = PeerUnavailable("jira", "HTTP 5xx")
-    rig = a_rig(tmp_path, tracker=ScriptedTracker(comments_fail=down))
+    rig = a_rig(tmp_path, tracker=ScriptedTracker(comments_fail=failure))
 
     await rig.start()
 
@@ -498,7 +510,7 @@ async def test_a_comment_that_cannot_be_posted_does_not_stop_the_session_and_is_
     [failed] = logged(caplog, "session.tracker_action_failed")
     assert (failed.levelno, fields(failed, "project", "session", "attempt", "ticket", "error")) == (
         logging.WARNING,
-        ("alpha", "ALPHA-10", "1", "ALPHA-10", "jira did not answer: HTTP 5xx"),
+        ("alpha", "ALPHA-10", "1", "ALPHA-10", error),
     )
     await rig.finish()
 
@@ -573,12 +585,20 @@ async def test_a_lost_move_that_cannot_be_read_back_fails_the_attempt_and_logs_w
     )
 
 
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (PeerUnavailable("jira", "HTTP 5xx"), "jira did not answer: HTTP 5xx"),
+        (UnexpectedAnswer(500, []), str(UnexpectedAnswer(500, []))),
+    ],
+    ids=["tracker down", "unexpected answer"],
+)
 async def test_a_move_the_tracker_cannot_answer_fails_the_attempt_and_logs_why(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: Exception, error: str
 ) -> None:
     class Down(ScriptedTracker):
         async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
-            raise PeerUnavailable("jira", "HTTP 5xx")
+            raise failure
 
     rig = a_rig(tmp_path, tracker=Down())
 
@@ -592,7 +612,7 @@ async def test_a_move_the_tracker_cannot_answer_fails_the_attempt_and_logs_why(
         "ALPHA-10",
         "1",
         "ALPHA-10",
-        "jira did not answer: HTTP 5xx",
+        error,
     )
 
 
@@ -833,6 +853,55 @@ async def test_an_engine_that_fails_to_start_the_runner_fails_the_attempt_and_lo
         logging.WARNING,
         ("alpha", "ALPHA-10", "1", "the engine went away"),
     )
+
+
+async def test_a_cancelled_start_of_the_runner_is_not_caught_and_leaves_the_attempt_starting(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(tmp_path, engine=FailingEngine(failing="start_cancelled"))
+
+    with pytest.raises(asyncio.CancelledError):
+        await rig.start()
+
+    assert rig.attempt().state is AttemptState.STARTING
+
+
+async def test_a_maintenance_step_cancelled_is_not_caught_and_leaves_the_attempt_preparing(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(
+        tmp_path,
+        engine=FailingEngine(failing="run_maintenance_cancelled"),
+        maintenance=steps_of("save"),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await rig.start(ticket_start(prepare=("save",)))
+
+    assert rig.attempt().state is AttemptState.PREPARING
+
+
+@pytest.mark.parametrize("cause", [StopCause.TIMEOUT, StopCause.OPERATOR])
+async def test_a_stop_during_the_follow_survives_the_collection_of_the_attempt(
+    tmp_path: Path, cause: StopCause
+) -> None:
+    rig = a_rig(tmp_path)
+    await rig.start()
+
+    await rig.steps.stop(
+        ALPHA,
+        StopSession(
+            rule="session.stop",
+            reason="ALPHA-10-a1 ran 3h",
+            session=SESSION,
+            attempt=Attempt(1),
+            cause=cause,
+        ),
+    )
+    await rig.finish()
+
+    attempt = rig.attempt()
+    assert (attempt.state, attempt.stop_cause) == (AttemptState.COLLECTING, cause)
 
 
 async def test_the_attempt_records_the_time_each_change_was_made(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation, StopCause
 from orchestrator.core.model.values import Attempt
 from orchestrator.core.ports.engine import (
     Container,
@@ -17,7 +17,7 @@ from orchestrator.core.ports.engine import (
     EngineUnavailable,
     NoSuchContainer,
 )
-from orchestrator.core.ports.store import AttemptTransition
+from orchestrator.core.ports.store import AttemptTransition, NoSuchAttempt
 from orchestrator.redaction import Redactor
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.files import SessionFiles
@@ -134,6 +134,46 @@ async def test_the_attempt_moves_to_collecting_with_its_exit_code_and_end_time(
             reason="container exited",
         ),
     )
+
+
+async def test_a_stop_cause_written_since_the_follow_began_is_kept_when_the_attempt_is_collected(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(tmp_path)
+    session.store.save_attempt(
+        ALPHA, dataclasses.replace(session.running, stop_cause=StopCause.TIMEOUT)
+    )
+
+    collected = await session.collect()
+
+    expected = dataclasses.replace(
+        session.running,
+        state=AttemptState.COLLECTING,
+        exit_code=0,
+        ended_at=LATER,
+        stop_cause=StopCause.TIMEOUT,
+    )
+    assert collected == expected
+    assert session.store.attempts(ALPHA) == (expected,)
+
+
+async def test_an_attempt_the_store_does_not_hold_is_not_collected(tmp_path: Path) -> None:
+    session = await a_session(tmp_path)
+    session.store = FakeStore()
+    session.collector = SessionCollector(
+        session.engine,
+        session.store,
+        FakeClock(LATER),
+        SessionFiles(tmp_path, NO_REDACTION),
+        stop_grace=GRACE,
+    )
+
+    with pytest.raises(NoSuchAttempt) as refused:
+        await session.collect()
+
+    assert (refused.value.session, refused.value.attempt) == (SESSION, Attempt(1))
+
+    assert session.store.attempts(ALPHA) == ()
 
 
 async def test_the_meta_describes_the_collected_attempt(tmp_path: Path) -> None:

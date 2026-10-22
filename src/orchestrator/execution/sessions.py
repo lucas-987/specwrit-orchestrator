@@ -82,7 +82,11 @@ class SessionSteps:
     A stop writes its cause on the attempt first, so that a restart still computes `timed_out`
     or `cancelled`, then stops the runner waiting `stop_grace`. A container already gone, or an
     engine that does not answer, leaves the cause in place and is logged as a warning: the next
-    reconcile decides again."""
+    reconcile decides again.
+
+    Writers of an attempt: a stop owns `stop_cause` only and changes nothing else; the collector,
+    running meanwhile, owns the state, exit code and end time and reads the cause again from the
+    store before it saves. A start owns the whole record until the attempt is `running`."""
 
     def __init__(
         self,

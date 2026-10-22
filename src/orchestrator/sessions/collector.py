@@ -5,11 +5,11 @@ import dataclasses
 import logging
 from datetime import timedelta
 
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, StopCause
 from orchestrator.core.model.values import ProjectId, SessionId
 from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuchContainer
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.store import Store
+from orchestrator.core.ports.store import NoSuchAttempt, Store
 from orchestrator.sessions.files import SessionFiles
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,10 @@ class SessionCollector:
     with its exit code and end time. Only then are the runner and the sidecar removed, the
     runner first: what the outcome is read from is kept before anything is destroyed. Both
     removals are attempted even when the first fails, and the first error is raised. A sidecar
-    already gone is no failure. The outcome is not computed here: the next reconcile does."""
+    already gone is no failure. The outcome is not computed here: the next reconcile does.
+
+    The collector owns the state, exit code and end time of the attempt; it keeps the stop cause
+    the store holds when it saves, since a stop writes it while the session runs."""
 
     def __init__(
         self,
@@ -46,7 +49,11 @@ class SessionCollector:
         self._files.write_exit(session, attempt, code)
         now = self._clock.now()
         collecting = dataclasses.replace(
-            running, state=AttemptState.COLLECTING, exit_code=code, ended_at=now
+            running,
+            state=AttemptState.COLLECTING,
+            exit_code=code,
+            ended_at=now,
+            stop_cause=self._stored_stop_cause(project, running),
         )
         self._files.write_meta(collecting)
         self._store.save_attempt(project, collecting)
@@ -55,6 +62,15 @@ class SessionCollector:
         )
         await self._remove_both(session)
         return collecting
+
+    def _stored_stop_cause(self, project: ProjectId, running: AttemptRecord) -> StopCause | None:
+        """A stop writes its cause while the follow holds the record it started with: the cause
+        is read again, so that saving the collected attempt does not erase it."""
+        stored = {(one.session, one.attempt): one for one in self._store.attempts(project)}
+        try:
+            return stored[(running.session, running.attempt)].stop_cause
+        except KeyError:
+            raise NoSuchAttempt(running.session, running.attempt) from None
 
     async def _remove_both(self, session: SessionId) -> None:
         """Both removals are attempted whatever the first does; the first error is raised."""
