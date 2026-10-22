@@ -6,8 +6,8 @@ Every template is rendered from validated values only, so a value never adds an 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from orchestrator.config.model import Maintenance, Profile, Runner
 from orchestrator.config.model import Mount as ConfiguredMount
-from orchestrator.config.model import Profile, Runner
 from orchestrator.core.model.decision import StartSession
 from orchestrator.core.model.values import ProjectId, SidecarName, WorkspacePath
 from orchestrator.core.ports.engine import (
@@ -55,6 +55,24 @@ def runner_spec(request: StartRequest) -> ContainerSpec:
         memory=profile.memory,
         entrypoint=profile.entrypoint,
         workdir=None if profile.workdir is None else render_text(profile.workdir, values),
+    )
+
+
+def maintenance_spec(request: StartRequest, step: Maintenance) -> ContainerSpec:
+    values = _values(request)
+    return ContainerSpec(
+        container=_container(request, ContainerRole.MAINTENANCE),
+        image=step.image,
+        argv=tuple(render(step.argv, values)),
+        mounts=tuple(_mount(mount, values) for mount in step.mounts),
+        env=_env(step.env, values),
+        env_file=step.env_file,
+        user=step.user,
+        network=step.network or request.runner.network,
+        cpus=step.cpus,
+        memory=step.memory,
+        entrypoint=step.entrypoint,
+        workdir=None if step.workdir is None else render_text(step.workdir, values),
     )
 
 

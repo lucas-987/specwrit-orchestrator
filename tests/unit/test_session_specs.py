@@ -3,14 +3,15 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.config.model import Maintenance, Probe, Sidecar
 from orchestrator.config.model import Mount as ConfiguredMount
-from orchestrator.config.model import Probe, Sidecar
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId
 from orchestrator.core.ports.engine import Container, ContainerRole, ContainerSpec, Mount
 from orchestrator.core.session.profiles import MissingValue
 from orchestrator.sessions.specs import (
     IncompleteSidecar,
+    maintenance_spec,
     probe_spec,
     runner_spec,
     sidecar_spec,
@@ -193,3 +194,63 @@ def test_a_sidecar_without_a_readiness_probe_cannot_be_probed() -> None:
         probe_spec(request)
 
     assert str(refused.value) == "runner.sidecar.readiness is required by a profile with a sidecar"
+
+
+def test_a_maintenance_step_with_every_option_gets_them_all_rendered() -> None:
+    step = Maintenance(
+        image="agent-runner:2",
+        argv=("-c", "git -C {workspace}/code status # {ticket}"),
+        entrypoint="sh",
+        user="0:0",
+        workdir="{workspace}/milestones/{project}-{milestone_lower}",
+        mounts=(ConfiguredMount(source="{workspace}", target="{workspace}", read_only=True),),
+        env={"TICKET": "{ticket}-{attempt}"},
+        env_file=Path("/etc/orchestrator/maintenance.env"),
+        network="steps",
+        cpus="0.5",
+        memory="512m",
+    )
+
+    assert maintenance_spec(a_request(runner=a_runner(network="agents")), step) == ContainerSpec(
+        container=container(ContainerRole.MAINTENANCE),
+        image="agent-runner:2",
+        argv=("-c", "git -C /var/lib/agents/workspace/code status # ALPHA-10"),
+        mounts=(
+            Mount(
+                source="/var/lib/agents/workspace",
+                target="/var/lib/agents/workspace",
+                read_only=True,
+            ),
+        ),
+        env={"TICKET": "ALPHA-10-1"},
+        env_file=Path("/etc/orchestrator/maintenance.env"),
+        user="0:0",
+        network="steps",
+        cpus="0.5",
+        memory="512m",
+        entrypoint="sh",
+        workdir="/var/lib/agents/workspace/milestones/alpha-m2",
+    )
+
+
+def test_a_minimal_maintenance_step_gets_only_its_image_and_its_argv() -> None:
+    step = Maintenance(image="agent-runner", argv=("reset",))
+
+    assert maintenance_spec(a_request(), step) == ContainerSpec(
+        container=container(ContainerRole.MAINTENANCE),
+        image="agent-runner",
+        argv=("reset",),
+    )
+
+
+def test_a_maintenance_step_without_a_network_joins_the_network_of_the_runners() -> None:
+    request = a_request(runner=a_runner(network="agents"))
+
+    assert maintenance_spec(request, Maintenance(image="agent-runner")).network == "agents"
+
+
+def test_a_maintenance_step_of_a_publishing_session_renders_without_a_ticket() -> None:
+    request = a_request(start=a_start(ticket=None))
+    step = Maintenance(image="agent-runner", argv=("reset", "{project}"))
+
+    assert maintenance_spec(request, step).argv == ("reset", "alpha")
