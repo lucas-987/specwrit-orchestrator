@@ -144,7 +144,9 @@ async def test_the_snapshot_holds_the_active_milestones_with_their_tickets_and_p
     code_host.put("milestone-m1", pull("alpha", PullRequestState.OPEN, "https://host/alpha/1"))
     code_host.put("milestone-m2", pull("alpha", PullRequestState.MERGED, "https://host/alpha/2"))
 
-    snapshot = await observer(tracker=tracker, code_host=code_host).observe(project())
+    snapshot = await observer(tracker=tracker, code_host=code_host).observe(
+        project(branch_pattern="milestone-{milestone_lower}")
+    )
 
     assert snapshot.milestones == (
         MilestoneSnapshot(
@@ -360,11 +362,7 @@ async def test_a_tracker_that_does_not_answer_fails_the_observation_naming_it() 
         await observer(tracker=DownTracker()).observe(project())
 
     assert str(failure.value) == "observation of alpha failed: jira did not answer: timeout"
-    assert (failure.value.project, failure.value.peer, failure.value.reason) == (
-        ALPHA,
-        "jira",
-        "timeout",
-    )
+    assert (failure.value.project, failure.value.peer) == (ALPHA, "jira")
 
 
 async def test_a_code_host_that_does_not_answer_fails_the_observation_naming_it() -> None:
@@ -374,11 +372,7 @@ async def test_a_code_host_that_does_not_answer_fails_the_observation_naming_it(
         await observer(tracker=tracker, code_host=DownCodeHost()).observe(project())
 
     assert str(failure.value) == "observation of alpha failed: github did not answer: network error"
-    assert (failure.value.project, failure.value.peer, failure.value.reason) == (
-        ALPHA,
-        "github",
-        "network error",
-    )
+    assert (failure.value.project, failure.value.peer) == (ALPHA, "github")
 
 
 async def test_a_tracker_failure_is_raised_even_when_the_engine_does_not_answer() -> None:

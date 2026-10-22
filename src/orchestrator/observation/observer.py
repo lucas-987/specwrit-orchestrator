@@ -33,7 +33,6 @@ class ObservationFailed(Exception):
         super().__init__(f"observation of {project} failed: {peer} did not answer: {reason}")
         self.project = project
         self.peer = peer
-        self.reason = reason
 
 
 class Observer:
