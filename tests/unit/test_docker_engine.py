@@ -18,6 +18,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    MaintenanceRun,
     NoSuchContainer,
 )
 
@@ -288,7 +289,15 @@ async def test_an_unexpected_failure_of_any_call_names_its_subcommand(call: str,
 async def test_a_maintenance_run_answers_the_exit_code_of_the_container(code: int) -> None:
     cli = ScriptedCli(Completed(code=code, stdout="", stderr="the probe said no\n"))
 
-    assert await engine_over(cli).run_maintenance(PROBE) == code
+    assert (await engine_over(cli).run_maintenance(PROBE)).code == code
+
+
+async def test_a_maintenance_run_answers_its_output_standard_then_error() -> None:
+    cli = ScriptedCli(Completed(code=1, stdout="saved 2 files\n", stderr="warning: dirty\n"))
+
+    assert await engine_over(cli).run_maintenance(PROBE) == MaintenanceRun(
+        code=1, output="saved 2 files\nwarning: dirty\n"
+    )
 
 
 async def test_a_maintenance_run_is_a_foreground_run_with_the_start_timeout() -> None:

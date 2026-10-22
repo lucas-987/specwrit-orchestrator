@@ -11,6 +11,7 @@ from orchestrator.core.ports.engine import (
     ContainerExists,
     ContainerRole,
     ContainerSpec,
+    MaintenanceRun,
     Mount,
     NoSuchContainer,
     container_name,
@@ -127,6 +128,14 @@ async def test_stopping_or_removing_a_container_that_does_not_exist_is_refused()
     assert engine.removed == []
 
 
+async def test_a_maintenance_run_answers_the_scripted_output_every_time() -> None:
+    engine = FakeEngine(maintenance_output="saved\n")
+
+    assert await engine.run_maintenance(spec(container(role=ContainerRole.MAINTENANCE))) == (
+        MaintenanceRun(0, "saved\n")
+    )
+
+
 async def test_a_maintenance_run_answers_the_scripted_exit_codes_then_zero() -> None:
     engine = FakeEngine(maintenance_exit_codes=[3])
     step = spec(container(role=ContainerRole.MAINTENANCE), image="save-partial-state")
@@ -134,7 +143,7 @@ async def test_a_maintenance_run_answers_the_scripted_exit_codes_then_zero() -> 
     first = await engine.run_maintenance(step)
     second = await engine.run_maintenance(step)
 
-    assert (first, second) == (3, 0)
+    assert (first, second) == (MaintenanceRun(3), MaintenanceRun(0))
     assert engine.maintenance == [step, step]
     assert await engine.containers() == []
 

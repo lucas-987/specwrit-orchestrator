@@ -13,6 +13,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    MaintenanceRun,
 )
 from orchestrator.core.session.profiles import MissingValue
 from orchestrator.sessions.specs import IncompleteSidecar, StartRequest
@@ -36,17 +37,17 @@ REMOVAL_FAILED = "sidecar.removal_failed"
 class HangingProbe(FakeEngine):
     """A readiness probe that never answers."""
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         await super().run_maintenance(spec)
         await asyncio.Event().wait()
-        return 0
+        return MaintenanceRun(0)
 
 
 @dataclass
 class CrashingSidecar(FakeEngine):
     """The sidecar, started with `--rm`, is gone when the first probe has run."""
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         self._present.clear()
         return await super().run_maintenance(spec)
 
@@ -68,7 +69,7 @@ class FailingStart(FakeEngine):
 class FailingProbe(FakeEngine):
     """The engine stops answering while the readiness probe runs."""
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         await super().run_maintenance(spec)
         raise EngineUnavailable("the probe went unanswered")
 
@@ -103,10 +104,10 @@ class SlowProbes(FakeEngine):
     time: ManualTime = field(default_factory=ManualTime)
     duration: timedelta = SECOND
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         await super().run_maintenance(spec)
         self.time.advance(self.duration)
-        return 1
+        return MaintenanceRun(1)
 
 
 def starter(

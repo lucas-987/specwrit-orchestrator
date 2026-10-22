@@ -17,6 +17,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    MaintenanceRun,
     NoSuchContainer,
     container_name,
 )
@@ -75,10 +76,11 @@ class DockerEngine:
         result = await self._run(["ps", "--format", "{{.Names}}"], self._call_timeout)
         return frozenset(_succeeded(result, "ps").split()) & frozenset(names)
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
-        """The exit code of the container, whatever it is: a failed image pull is code 125."""
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
+        """The exit code of the container, whatever it is (a failed image pull is code 125), and
+        its output: standard output, then standard error."""
         result = await self._run(maintenance_arguments(spec), self._start_timeout)
-        return result.code
+        return MaintenanceRun(result.code, result.stdout + result.stderr)
 
     async def follow(
         self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]

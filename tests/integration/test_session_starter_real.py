@@ -11,7 +11,7 @@ from orchestrator.adapters.engine_docker.engine import DockerEngine
 from orchestrator.config.model import Probe
 from orchestrator.core.model.attempts import AttemptState
 from orchestrator.core.model.values import SessionId
-from orchestrator.core.ports.engine import ContainerRole, ContainerSpec
+from orchestrator.core.ports.engine import ContainerRole, ContainerSpec, MaintenanceRun
 from orchestrator.sessions.specs import StartRequest
 from orchestrator.sessions.starter import SessionStarter, StartResult
 from support.docker_engine import (
@@ -43,10 +43,10 @@ class CountingEngine(DockerEngine):
         super().__init__(DockerCli())
         self._codes = codes
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int:
-        code = await super().run_maintenance(spec)
-        self._codes.append(code)
-        return code
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
+        run = await super().run_maintenance(spec)
+        self._codes.append(run.code)
+        return run
 
 
 @pytest.fixture(scope="module")

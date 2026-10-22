@@ -61,6 +61,15 @@ class ContainerSpec:
     privileged: bool = False
 
 
+@dataclass(frozen=True)
+class MaintenanceRun:
+    """What a maintenance container did: its exit code, and its output (standard output, then
+    standard error)."""
+
+    code: int
+    output: str = ""
+
+
 class ContainerExists(Exception):
     """A container of this session and role already exists."""
 
@@ -88,9 +97,10 @@ class ContainerEngine(Protocol):
     second one; `stop` and `remove` raise `NoSuchContainer` for an absent one; every call raises
     `EngineUnavailable` when the engine does not answer. `running` answers which of the named
     containers, whoever started them, are running. A maintenance container runs to its end and
-    is removed: `run_maintenance` answers its exit code. `follow` hands each line of a
-    container's output, prefixed with the engine's timestamp, to `on_line` until the container
-    ends, whatever stream the line came from; `wait` answers the exit code once it has ended.
+    is removed: `run_maintenance` answers its exit code and its output. `follow` hands each line
+    of a container's output, prefixed with the engine's timestamp, to `on_line` until the
+    container ends, whatever stream the line came from; `wait` answers the exit code once it
+    has ended.
     Both raise `NoSuchContainer` for an absent container and run with no time limit: the caller
     cancels them."""
 
@@ -104,7 +114,7 @@ class ContainerEngine(Protocol):
 
     async def running(self, names: Sequence[str]) -> frozenset[str]: ...
 
-    async def run_maintenance(self, spec: ContainerSpec) -> int: ...
+    async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun: ...
 
     async def follow(
         self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]

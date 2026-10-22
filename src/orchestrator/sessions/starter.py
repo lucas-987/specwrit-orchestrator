@@ -91,7 +91,7 @@ class SessionStarter:
         while (left := deadline - self._clock.now()) > _NONE_LEFT:
             try:
                 async with asyncio.timeout(left.total_seconds()):
-                    if await self._engine.run_maintenance(probe) == 0:
+                    if (await self._engine.run_maintenance(probe)).code == 0:
                         return True
             except TimeoutError:
                 return False

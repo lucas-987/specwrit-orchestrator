@@ -277,10 +277,10 @@ async def test_a_maintenance_run_answers_the_exit_code_and_leaves_nothing_behind
     marker = f"exit 3 # {session}"
     probe = spec_of(session, image, ("sh", "-c", marker), role=ContainerRole.MAINTENANCE)
 
-    code = await engine.run_maintenance(probe)
+    run = await engine.run_maintenance(probe)
 
     commands = docker("ps", "-a", "--no-trunc", "--format", "{{.Command}}").stdout
-    assert (code, marker in commands) == (3, False)
+    assert (run.code, marker in commands) == (3, False)
 
 
 async def test_a_sidecar_is_removed_by_the_engine_once_stopped(
