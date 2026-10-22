@@ -43,10 +43,12 @@ class Actor:
 
     An outcome is stored with the tracker actions it owes in one write, before the first is
     sent; each action is removed from the record once the tracker made it. A tracker action
-    that fails (refused, or the tracker does not answer, or its answer is lost) is logged and
-    stays in its record; the tracker actions of the same attempt after it, whether they come
-    from the outcome or from re-applied steps, are not sent, so a comment never precedes a
-    move that did not happen. Everything else goes on. An error of the store propagates.
+    that fails (refused, or the tracker does not answer, or its answer is lost, or the update
+    conflicts) is logged and stays in its record; a move the tracker refused also adds one to
+    its count of refusals, which no other failure does; the tracker actions of the same attempt
+    after it, whether they come from the outcome or from re-applied steps, are not sent, so a
+    comment never precedes a move that did not happen. Everything else goes on. An error of the
+    store propagates.
 
     The creation times of the notifications queued by one call are strictly increasing. Two
     calls at the same clock instant are not guarded: the outbox, unique on event, subject and
@@ -230,6 +232,8 @@ class _Run:
             self._pending(session, attempt, action, str(error))
             return
         if not made:
+            if isinstance(action, MoveTicket):
+                self._store.record_refusal(session, attempt, action)
             self._pending(session, attempt, action, _REFUSED)
             return
         self._store.remove_pending(session, attempt, action)

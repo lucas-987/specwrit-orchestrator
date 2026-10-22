@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
-from orchestrator.adapters.tracker_jira.errors import AnswerLost
+from orchestrator.adapters.tracker_jira.errors import AnswerLost, ConflictingUpdate
 from orchestrator.core.model.attempts import (
     AttemptRecord,
     AttemptState,
@@ -120,7 +120,11 @@ FAILURES = [
         "the answer of Jira to move was lost (timeout): it may have been applied",
         id="answer lost",
     ),
-    pytest.param(Refused(), "the tracker refused the call", id="refused"),
+    pytest.param(
+        ConflictingUpdate("the move"),
+        "Jira answered 409 to the move: the update conflicts with another",
+        id="conflict",
+    ),
 ]
 
 
@@ -357,6 +361,105 @@ async def test_a_move_that_fails_stays_pending_with_the_comment_after_it(
         (r.levelno, fields(r, "project", "session", "attempt", "ticket", "error"))
         for r in logged(caplog, "tracker.action_pending")
     ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", error))]
+
+
+async def test_a_move_the_tracker_refuses_stays_pending_with_one_refusal_and_the_comment_after_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused()})
+    store = stored(collecting())
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert tracker.written == []
+    assert store.attempts(ALPHA) == (delivered((replace(SUBMIT, refusals=1), COMMENT)),)
+    assert [
+        (r.levelno, fields(r, "project", "session", "attempt", "ticket", "error"))
+        for r in logged(caplog, "tracker.action_pending")
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "1", "ALPHA-10", "the tracker refused the call"))]
+
+
+async def test_a_reapplied_move_the_tracker_refuses_again_adds_one_refusal() -> None:
+    twice = replace(SUBMIT, refusals=2)
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused()})
+    store = stored(delivered((twice,)))
+
+    await act(an_actor(tracker, store), reapply(twice))
+
+    assert store.attempts(ALPHA) == (delivered((replace(SUBMIT, refusals=3),)),)
+
+
+async def test_a_move_refused_then_made_leaves_nothing_pending() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused()})
+    store = stored(delivered((SUBMIT,)))
+    actor = an_actor(tracker, store)
+    await act(actor, reapply(SUBMIT))
+
+    tracker.move_fails = {}
+    await act(actor, reapply(replace(SUBMIT, refusals=1)))
+
+    assert store.attempts(ALPHA) == (delivered(()),)
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
+
+
+async def test_only_the_refusals_are_counted_when_they_alternate_with_failures() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"))
+    store = stored(delivered((SUBMIT,)))
+    actor = an_actor(tracker, store)
+    pending = SUBMIT
+    expected = 0
+    steps: list[tuple[Failure, int]] = [
+        (Refused(), 1),
+        (PeerUnavailable("jira", "timeout"), 1),
+        (Refused(), 2),
+        (ConflictingUpdate("the move"), 2),
+        (AnswerLost("move", "timeout"), 2),
+        (Refused(), 3),
+    ]
+
+    for failure, expected in steps:
+        tracker.move_fails = {ALPHA_10: failure}
+        await act(actor, reapply(pending))
+        pending = replace(SUBMIT, refusals=expected)
+
+    assert store.attempts(ALPHA) == (delivered((replace(SUBMIT, refusals=expected),)),)
+
+
+async def test_the_refusals_of_two_pending_moves_of_two_attempts_are_counted_apart() -> None:
+    tracker = tracker_with(
+        (ALPHA_10, "In Progress"),
+        (ALPHA_11, "In Progress"),
+        move_fails={ALPHA_10: Refused(), ALPHA_11: Refused()},
+    )
+    store = stored(
+        delivered((SUBMIT,)),
+        delivered((SUBMIT_ELEVEN,), session=ELEVEN, ticket=ALPHA_11, milestone=M2),
+    )
+
+    await act(an_actor(tracker, store), reapply(SUBMIT), reapply(SUBMIT_ELEVEN, session=ELEVEN))
+    tracker.move_fails = {ALPHA_11: Refused()}
+    await act(
+        an_actor(tracker, store),
+        reapply(replace(SUBMIT, refusals=1)),
+        reapply(replace(SUBMIT_ELEVEN, refusals=1), session=ELEVEN),
+    )
+
+    assert store.attempts(ALPHA) == (
+        delivered(()),
+        delivered(
+            (replace(SUBMIT_ELEVEN, refusals=2),), session=ELEVEN, ticket=ALPHA_11, milestone=M2
+        ),
+    )
+
+
+async def test_a_move_not_sent_because_the_one_before_it_failed_is_not_counted() -> None:
+    first = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.BLOCK)
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused()})
+    store = stored(delivered((first, SUBMIT)))
+
+    await act(an_actor(tracker, store), reapply(first), reapply(SUBMIT))
+
+    assert store.attempts(ALPHA) == (delivered((replace(first, refusals=1), SUBMIT)),)
 
 
 @pytest.mark.parametrize(
