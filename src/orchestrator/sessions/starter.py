@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -21,6 +22,8 @@ type Sleep = Callable[[timedelta], Awaitable[None]]
 
 _NONE_LEFT = timedelta(0)
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class StartResult:
@@ -35,9 +38,9 @@ class SessionStarter:
     probe succeeds or the readiness timeout passes; the runner starts only then. A start the
     engine refuses, or a sidecar never ready, fails the attempt and removes the sidecar (waiting
     `stop_grace` for it); any other error, and a cancellation, removes the sidecar and is raised
-    again, whatever the removal does (a removal that fails is dropped, the first error stays).
-    The removal after a failed result is not dropped: if it fails, its error replaces the
-    result and is raised."""
+    again, whatever the removal does. A removal that fails never changes the outcome: after a
+    failed result the result is still returned, after another error the first error stays; the
+    removal error is dropped and logged as a warning."""
 
     def __init__(
         self,
@@ -69,8 +72,7 @@ class SessionStarter:
                 else StartResult(AttemptState.FAILED, "sidecar not ready")
             )
         except BaseException:
-            with contextlib.suppress(Exception):
-                await self._discard_sidecar(session)
+            await self._discard_sidecar(session)
             raise
         if result.state is AttemptState.FAILED:
             await self._discard_sidecar(session)
@@ -99,8 +101,15 @@ class SessionStarter:
         return False
 
     async def _discard_sidecar(self, session: SessionId) -> None:
-        with contextlib.suppress(NoSuchContainer):
-            await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
+        try:
+            with contextlib.suppress(NoSuchContainer):
+                await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
+        except Exception:
+            logger.warning(
+                "sidecar.removal_failed",
+                extra={"event": "sidecar.removal_failed", "session": str(session)},
+                exc_info=True,
+            )
 
 
 def _refused(refused: ContainerExists) -> StartResult:

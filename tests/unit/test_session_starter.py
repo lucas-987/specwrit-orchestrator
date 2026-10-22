@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
@@ -24,6 +25,11 @@ GRACE = timedelta(seconds=30)
 SECOND = timedelta(seconds=1)
 STARTED = StartResult(AttemptState.RUNNING, "runner started")
 NOT_READY = StartResult(AttemptState.FAILED, "sidecar not ready")
+RUNNER_REFUSED = StartResult(
+    AttemptState.FAILED,
+    "start refused: a runner container of the session ALPHA-10 already exists",
+)
+REMOVAL_FAILED = "sidecar.removal_failed"
 
 
 @dataclass
@@ -250,26 +256,64 @@ async def test_a_cancelled_start_removes_the_sidecar_and_stays_cancelled() -> No
     assert await engine.containers() == []
 
 
-async def test_a_removal_that_fails_does_not_hide_the_cancellation() -> None:
+def assert_the_removal_failure_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    [record] = [r for r in caplog.records if r.name == "orchestrator.sessions.starter"]
+    assert (record.levelno, record.getMessage()) == (logging.WARNING, REMOVAL_FAILED)
+    assert (record.__dict__["event"], record.__dict__["session"]) == (REMOVAL_FAILED, "ALPHA-10")
+    assert record.exc_info is not None
+    assert (record.exc_info[0], str(record.exc_info[1])) == (
+        EngineUnavailable,
+        "the removal failed",
+    )
+
+
+async def test_a_removal_that_fails_does_not_hide_the_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     engine = HangingProbeAndFailingStop()
     task = asyncio.create_task(starter(engine, ManualTime()).start(sidecar_request()))
-    while not engine.maintenance:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(5):
+        while not engine.maintenance:
+            await asyncio.sleep(0)
 
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await task
     assert engine.calls == ["start sidecar", "run maintenance", "stop sidecar"]
+    assert_the_removal_failure_is_logged(caplog)
 
 
-async def test_a_removal_that_fails_after_a_failed_attempt_replaces_the_result() -> None:
+async def test_a_removal_that_fails_after_a_sidecar_not_ready_still_returns_the_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     engine = FailingStop(maintenance_exit_codes=[1] * 50)
 
-    with pytest.raises(EngineUnavailable, match="the removal failed"):
-        await starter(engine, ManualTime()).start(sidecar_request(timedelta(seconds=2)))
+    result = await starter(engine, ManualTime()).start(sidecar_request(timedelta(seconds=2)))
 
+    assert result == NOT_READY
     assert engine.calls == ["start sidecar", "run maintenance", "run maintenance", "stop sidecar"]
+    assert_the_removal_failure_is_logged(caplog)
+
+
+async def test_a_removal_that_fails_after_a_refused_runner_still_returns_the_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = await an_engine_holding(ContainerRole.RUNNER, "other", FailingStop())
+
+    result = await starter(engine, ManualTime()).start(sidecar_request())
+
+    assert result == RUNNER_REFUSED
+    assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
+    assert_the_removal_failure_is_logged(caplog)
+
+
+async def test_a_removal_that_works_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    engine = FakeEngine(maintenance_exit_codes=[1] * 50)
+
+    await starter(engine, ManualTime()).start(sidecar_request(timedelta(seconds=2)))
+
+    assert caplog.records == []
 
 
 async def test_a_start_whose_runner_spec_is_refused_removes_the_sidecar_and_is_reported() -> None:
@@ -298,13 +342,16 @@ async def test_an_engine_failing_during_the_probe_removes_the_sidecar_and_is_rep
     assert await engine.containers() == []
 
 
-async def test_a_removal_that_fails_does_not_hide_the_error_that_led_to_it() -> None:
+async def test_a_removal_that_fails_does_not_hide_the_error_that_led_to_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     engine = FailingStartAndStop(role=ContainerRole.RUNNER)
 
     with pytest.raises(EngineUnavailable, match="the engine went away"):
         await starter(engine, ManualTime()).start(sidecar_request())
 
     assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
+    assert_the_removal_failure_is_logged(caplog)
 
 
 async def test_a_sidecar_gone_by_itself_is_not_an_error_when_the_attempt_fails() -> None:
@@ -336,8 +383,10 @@ async def test_a_profile_without_a_sidecar_ignores_the_sidecar_settings() -> Non
     assert (result, engine.calls) == (STARTED, ["start runner"])
 
 
-async def an_engine_holding(role: ContainerRole, image: str) -> FakeEngine:
-    engine = FakeEngine()
+async def an_engine_holding(
+    role: ContainerRole, image: str, engine: FakeEngine | None = None
+) -> FakeEngine:
+    engine = engine or FakeEngine()
     await engine.start(ContainerSpec(container=labels(1, role), image=image, argv=()))
     engine.calls.clear()
     return engine
@@ -360,10 +409,7 @@ async def test_a_runner_refused_at_start_fails_the_attempt_and_removes_the_sidec
 
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
-    assert result == StartResult(
-        AttemptState.FAILED,
-        "start refused: a runner container of the session ALPHA-10 already exists",
-    )
+    assert result == RUNNER_REFUSED
     assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
     assert [c.role for c in await engine.containers()] == [ContainerRole.RUNNER]
 
