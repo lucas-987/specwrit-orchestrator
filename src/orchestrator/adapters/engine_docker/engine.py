@@ -1,7 +1,8 @@
 """The `ContainerEngine` protocol over the `docker` command line."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import aclosing
 from datetime import timedelta
 
 from orchestrator.adapters.engine_docker import labels
@@ -31,7 +32,8 @@ _ABSENT = "No such container"
 
 class DockerEngine:
     """Every call waits `call_timeout`, except `start` and `run_maintenance`, which may pull an
-    image and wait `start_timeout`, and `stop`, which waits its grace plus `call_timeout`."""
+    image and wait `start_timeout`, `stop`, which waits its grace plus `call_timeout`, and
+    `follow` and `wait`, which wait for the container to end."""
 
     def __init__(
         self,
@@ -77,6 +79,35 @@ class DockerEngine:
         """The exit code of the container, whatever it is: a failed image pull is code 125."""
         result = await self._run(maintenance_arguments(spec), self._start_timeout)
         return result.code
+
+    async def follow(
+        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+    ) -> None:
+        name = container_name(session, role)
+        await self._stream(["logs", "--follow", "--timestamps", name], session, role, on_line)
+
+    async def wait(self, session: SessionId, role: ContainerRole) -> int:
+        lines: list[str] = []
+        await self._stream(["wait", container_name(session, role)], session, role, lines.append)
+        return int("".join(lines))
+
+    async def _stream(
+        self,
+        args: Sequence[str],
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+    ) -> None:
+        try:
+            async with aclosing(self._cli.stream(args)) as lines:
+                async for line in lines:
+                    on_line(line)
+        except CommandFailed as failed:
+            if any(text in failed.stderr for text in _UNREACHABLE):
+                raise EngineUnavailable(failed.stderr.strip()) from failed
+            if _ABSENT in failed.stderr:
+                raise NoSuchContainer(session, role) from failed
+            raise
 
     async def _run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         result = await self._cli.run(args, timeout)

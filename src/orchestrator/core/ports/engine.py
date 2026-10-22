@@ -1,6 +1,6 @@
 """The containers of the orchestrator, as the core sees them."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
@@ -88,7 +88,11 @@ class ContainerEngine(Protocol):
     second one; `stop` and `remove` raise `NoSuchContainer` for an absent one; every call raises
     `EngineUnavailable` when the engine does not answer. `running` answers which of the named
     containers, whoever started them, are running. A maintenance container runs to its end and
-    is removed: `run_maintenance` answers its exit code."""
+    is removed: `run_maintenance` answers its exit code. `follow` hands each line of a
+    container's output, prefixed with the engine's timestamp, to `on_line` until the container
+    ends, whatever stream the line came from; `wait` answers the exit code once it has ended.
+    Both raise `NoSuchContainer` for an absent container and run with no time limit: the caller
+    cancels them."""
 
     async def containers(self) -> Sequence[Container]: ...
 
@@ -101,3 +105,9 @@ class ContainerEngine(Protocol):
     async def running(self, names: Sequence[str]) -> frozenset[str]: ...
 
     async def run_maintenance(self, spec: ContainerSpec) -> int: ...
+
+    async def follow(
+        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+    ) -> None: ...
+
+    async def wait(self, session: SessionId, role: ContainerRole) -> int: ...

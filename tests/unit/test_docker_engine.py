@@ -1,6 +1,6 @@
 import logging
 import stat
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -46,10 +46,20 @@ class ScriptedCli:
 
     answer: Completed = field(default_factory=lambda: Completed(0, "", ""))
     calls: list[tuple[list[str], timedelta]] = field(default_factory=list)
+    lines: list[str] = field(default_factory=list)
+    streamed: list[list[str]] = field(default_factory=list)
 
     async def run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         self.calls.append((list(args), timeout))
         return self.answer
+
+    async def stream(self, args: Sequence[str]) -> AsyncGenerator[str]:
+        """The lines, then the failure of `answer` when its code is not zero."""
+        self.streamed.append(list(args))
+        for line in self.lines:
+            yield line
+        if self.answer.code != 0:
+            raise CommandFailed(args[0], self.answer.code, self.answer.stderr.strip())
 
 
 def failing(stderr: str, code: int = 1) -> ScriptedCli:
@@ -214,6 +224,8 @@ async def test_every_call_reports_an_engine_that_cannot_be_reached(stderr: str) 
         "remove": engine.remove(SESSION, ContainerRole.RUNNER),
         "running": engine.running(["x"]),
         "run_maintenance": engine.run_maintenance(PROBE),
+        "follow": engine.follow(SESSION, ContainerRole.RUNNER, lambda line: None),
+        "wait": engine.wait(SESSION, ContainerRole.RUNNER),
     }
     answers: dict[str, str] = {}
     for name, call in calls.items():
@@ -242,7 +254,14 @@ async def test_an_unexpected_failure_raises_with_the_stderr_of_the_command() -> 
 
 @pytest.mark.parametrize(
     ("call", "verb"),
-    [("containers", "ps"), ("running", "ps"), ("remove", "rm"), ("stop", "stop")],
+    [
+        ("containers", "ps"),
+        ("running", "ps"),
+        ("remove", "rm"),
+        ("stop", "stop"),
+        ("follow", "logs"),
+        ("wait", "wait"),
+    ],
 )
 async def test_an_unexpected_failure_of_any_call_names_its_subcommand(call: str, verb: str) -> None:
     engine = engine_over(failing("boom\n", code=2))
@@ -255,6 +274,10 @@ async def test_an_unexpected_failure_of_any_call_names_its_subcommand(call: str,
                 await engine.running(["x"])
             case "remove":
                 await engine.remove(SESSION, ContainerRole.RUNNER)
+            case "follow":
+                await engine.follow(SESSION, ContainerRole.RUNNER, lambda line: None)
+            case "wait":
+                await engine.wait(SESSION, ContainerRole.RUNNER)
             case _:
                 await engine.stop(SESSION, ContainerRole.RUNNER, GRACE)
 
@@ -274,6 +297,56 @@ async def test_a_maintenance_run_is_a_foreground_run_with_the_start_timeout() ->
     await engine_over(cli).run_maintenance(PROBE)
 
     assert cli.calls == [(["run", "--rm", "agent-runner", "docker", "info"], START_TIMEOUT)]
+
+
+async def test_follow_streams_the_timestamped_output_of_the_container_line_by_line() -> None:
+    cli = ScriptedCli(lines=["2026-10-22T10:00:00.1Z one", "2026-10-22T10:00:01.2Z two"])
+    seen: list[str] = []
+
+    await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, seen.append)
+
+    assert cli.streamed == [["logs", "--follow", "--timestamps", "runner-ALPHA-10"]]
+    assert seen == ["2026-10-22T10:00:00.1Z one", "2026-10-22T10:00:01.2Z two"]
+
+
+async def test_follow_of_a_container_that_is_gone_is_refused() -> None:
+    cli = failing("Error response from daemon: No such container: sidecar-ALPHA-10\n")
+
+    with pytest.raises(NoSuchContainer) as caught:
+        await engine_over(cli).follow(SESSION, ContainerRole.SIDECAR, lambda line: None)
+
+    assert str(caught.value) == "no sidecar container of the session ALPHA-10"
+
+
+async def test_follow_stops_when_the_reader_of_a_line_fails() -> None:
+    cli = ScriptedCli(lines=["one", "two"])
+    seen: list[str] = []
+
+    def refuse(line: str) -> None:
+        seen.append(line)
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, refuse)
+
+    assert seen == ["one"]
+
+
+@pytest.mark.parametrize("code", [0, 3, 137], ids=["success", "failure", "killed"])
+async def test_wait_answers_the_exit_code_of_the_container(code: int) -> None:
+    cli = ScriptedCli(lines=[str(code)])
+
+    assert await engine_over(cli).wait(SESSION, ContainerRole.RUNNER) == code
+    assert cli.streamed == [["wait", "runner-ALPHA-10"]]
+
+
+async def test_wait_of_a_container_that_is_gone_is_refused() -> None:
+    cli = failing("Error response from daemon: No such container: runner-ALPHA-10\n")
+
+    with pytest.raises(NoSuchContainer) as caught:
+        await engine_over(cli).wait(SESSION, ContainerRole.RUNNER)
+
+    assert str(caught.value) == "no runner container of the session ALPHA-10"
 
 
 async def test_the_argument_list_of_each_call_is_logged(

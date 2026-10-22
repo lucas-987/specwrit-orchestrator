@@ -1,6 +1,6 @@
 """A container engine keeping its containers in memory."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -28,11 +28,15 @@ class FakeEngine:
 
     `calls` names every call in the order made ("start runner", "run maintenance").
     `maintenance_exit_codes` are answered in order by the maintenance runs, then zero.
+    `output` is what `follow` hands over, line by line, and `exit_code` what `wait` answers,
+    for any container present.
     `running_names` are the containers running whatever their session: started containers join
     them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
     """
 
     maintenance_exit_codes: list[int] = field(default_factory=list)
+    output: list[str] = field(default_factory=list)
+    exit_code: int = 0
     started: list[ContainerSpec] = field(default_factory=list)
     stopped: list[Stopped] = field(default_factory=list)
     removed: list[tuple[SessionId, ContainerRole]] = field(default_factory=list)
@@ -75,6 +79,19 @@ class FakeEngine:
         self.calls.append("run maintenance")
         self.maintenance.append(spec)
         return self.maintenance_exit_codes.pop(0) if self.maintenance_exit_codes else 0
+
+    async def follow(
+        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+    ) -> None:
+        self.calls.append(f"follow {role}")
+        self._require(session, role)
+        for line in self.output:
+            on_line(line)
+
+    async def wait(self, session: SessionId, role: ContainerRole) -> int:
+        self.calls.append(f"wait {role}")
+        self._require(session, role)
+        return self.exit_code
 
     def _require(self, session: SessionId, role: ContainerRole) -> None:
         if (session, role) not in self._present:

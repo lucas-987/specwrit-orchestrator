@@ -10,6 +10,7 @@ from typing import NoReturn
 import pytest
 
 from orchestrator.adapters.engine_docker.cli import Completed, DockerCli
+from orchestrator.adapters.engine_docker.errors import CommandFailed
 from orchestrator.core.ports.engine import EngineUnavailable
 
 
@@ -211,4 +212,122 @@ async def test_the_value_of_an_environment_entry_is_not_logged(
 
     assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
         (logging.INFO, f"docker call: {[binary, *shown]}")
+    ]
+
+
+async def lines_of(cli: DockerCli, args: list[str]) -> list[str]:
+    return [line async for line in cli.stream(args)]
+
+
+async def test_a_stream_answers_each_line_of_both_outputs_without_its_newline(
+    tmp_path: Path,
+) -> None:
+    script = "echo out one; sleep 0.2; echo err two >&2; sleep 0.2; echo out three"
+    cli = DockerCli(fake_docker(tmp_path, script))
+
+    assert await lines_of(cli, ["logs"]) == ["out one", "err two", "out three"]
+
+
+async def test_a_stream_answers_a_last_line_that_has_no_newline(tmp_path: Path) -> None:
+    cli = DockerCli(fake_docker(tmp_path, "printf 'first\\nlast'"))
+
+    assert await lines_of(cli, ["logs"]) == ["first", "last"]
+
+
+async def test_a_stream_of_no_output_answers_no_line(tmp_path: Path) -> None:
+    cli = DockerCli(fake_docker(tmp_path, "exit 0"))
+
+    assert await lines_of(cli, ["logs"]) == []
+
+
+async def test_a_stream_keeps_a_line_longer_than_the_read_buffer(tmp_path: Path) -> None:
+    script = "head -c 300000 /dev/zero | tr '\\0' x; echo; echo next"
+    cli = DockerCli(fake_docker(tmp_path, script))
+
+    assert await lines_of(cli, ["logs"]) == ["x" * 300000, "next"]
+
+
+async def test_a_stream_decodes_utf8_and_replaces_an_invalid_byte(tmp_path: Path) -> None:
+    cli = DockerCli(fake_docker(tmp_path, "printf 'caf\\303\\251 \\377\\n'"))
+
+    assert await lines_of(cli, ["logs"]) == ["café �"]
+
+
+async def test_a_stream_that_fails_reports_the_code_and_the_end_of_its_output(
+    tmp_path: Path,
+) -> None:
+    script = "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo line $i; done; exit 3"
+    cli = DockerCli(fake_docker(tmp_path, script))
+    seen: list[str] = []
+
+    with pytest.raises(CommandFailed) as caught:
+        async for line in cli.stream(["logs"]):
+            seen.append(line)
+
+    last_ten = "\n".join(f"line {i}" for i in range(3, 13))
+    assert len(seen) == 12
+    assert caught.value.code == 3
+    assert caught.value.stderr == last_ten
+    assert str(caught.value) == f"docker logs failed with exit code 3: {last_ten}"
+
+
+async def test_a_stream_has_no_input_to_wait_for(tmp_path: Path) -> None:
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        cli = DockerCli(fake_docker(tmp_path, "cat; echo done"))
+
+        found = await lines_of(cli, [])
+    finally:
+        os.dup2(saved, 0)
+        for descriptor in (saved, read_end, write_end):
+            os.close(descriptor)
+
+    assert found == ["done"]
+
+
+async def test_a_stream_of_a_program_that_cannot_be_run_reports_no_answer(tmp_path: Path) -> None:
+    cli = DockerCli(str(tmp_path / "absent"))
+
+    with pytest.raises(EngineUnavailable) as caught:
+        await lines_of(cli, ["logs"])
+
+    assert str(caught.value) == f"cannot run {tmp_path / 'absent'}: no such file or directory"
+
+
+async def test_a_cancelled_stream_kills_the_program(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    cli = DockerCli(fake_docker(tmp_path, f"echo $$ > {pid_file}; echo up; exec sleep 30"))
+    call = asyncio.create_task(lines_of(cli, ["logs"]))
+    await written(pid_file)
+
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    assert_gone(int(pid_file.read_text()))
+
+
+async def test_a_stream_given_up_by_its_reader_kills_the_program(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    cli = DockerCli(fake_docker(tmp_path, f"echo $$ > {pid_file}; echo up; exec sleep 30"))
+    stream = cli.stream(["logs"])
+
+    assert await anext(stream) == "up"
+    await stream.aclose()
+
+    assert_gone(int(pid_file.read_text()))
+
+
+async def test_the_argument_list_of_a_stream_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    binary = fake_docker(tmp_path, "exit 0")
+
+    with caplog.at_level(logging.INFO):
+        await lines_of(DockerCli(binary), ["logs", "--follow", "runner-ALPHA-10"])
+
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, f"docker call: {[binary, 'logs', '--follow', 'runner-ALPHA-10']}")
     ]

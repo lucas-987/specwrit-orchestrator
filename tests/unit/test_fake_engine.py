@@ -238,3 +238,44 @@ async def test_every_call_is_remembered_in_the_order_it_was_made() -> None:
         "stop sidecar",
         "remove runner",
     ]
+
+
+async def test_follow_delivers_the_output_of_the_container_line_by_line() -> None:
+    engine = FakeEngine(output=["2026-10-22T10:00:00Z one", "2026-10-22T10:00:01Z two"])
+    await engine.start(spec(container()))
+    seen: list[str] = []
+
+    await engine.follow(SessionId("ALPHA-10"), ContainerRole.RUNNER, seen.append)
+
+    assert seen == ["2026-10-22T10:00:00Z one", "2026-10-22T10:00:01Z two"]
+
+
+@pytest.mark.parametrize(("scripted", "expected"), [(None, 0), (3, 3)], ids=["default", "set"])
+async def test_wait_answers_the_exit_code_of_the_container(
+    scripted: int | None, expected: int
+) -> None:
+    engine = FakeEngine() if scripted is None else FakeEngine(exit_code=scripted)
+    await engine.start(spec(container()))
+
+    assert await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER) == expected
+
+
+async def test_follow_and_wait_are_recorded_in_the_calls() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container()))
+
+    await engine.follow(SessionId("ALPHA-10"), ContainerRole.RUNNER, lambda line: None)
+    await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER)
+
+    assert engine.calls == ["start runner", "follow runner", "wait runner"]
+
+
+@pytest.mark.parametrize("call", ["follow", "wait"])
+async def test_follow_and_wait_refuse_an_absent_container(call: str) -> None:
+    engine = FakeEngine()
+
+    with pytest.raises(NoSuchContainer):
+        if call == "follow":
+            await engine.follow(SessionId("ALPHA-10"), ContainerRole.RUNNER, lambda line: None)
+        else:
+            await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER)
