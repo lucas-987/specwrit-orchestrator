@@ -1,0 +1,55 @@
+"""Collecting a session attempt whose runner is running: keep what it did, then remove it."""
+
+import contextlib
+import dataclasses
+from datetime import timedelta
+
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.values import ProjectId
+from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuchContainer
+from orchestrator.core.ports.runtime import Clock
+from orchestrator.core.ports.store import Store
+from orchestrator.sessions.files import SessionFiles
+
+
+class SessionCollector:
+    """Follows the runner's output into `output.log` until the container ends, reads its exit
+    code, writes `exit` and `meta.json`, and moves the attempt to `collecting` in the store
+    with its exit code and end time. Only then are the runner and the sidecar removed, the
+    runner first: what the outcome is read from is kept before anything is destroyed. A sidecar
+    already gone is no failure. The outcome is not computed here: the next reconcile does."""
+
+    def __init__(
+        self,
+        engine: ContainerEngine,
+        store: Store,
+        clock: Clock,
+        files: SessionFiles,
+        *,
+        stop_grace: timedelta,
+    ) -> None:
+        self._engine = engine
+        self._store = store
+        self._clock = clock
+        self._files = files
+        self._stop_grace = stop_grace
+
+    async def collect(self, project: ProjectId, running: AttemptRecord) -> AttemptRecord:
+        session, attempt = running.session, running.attempt
+        with self._files.output(session, attempt) as write:
+            await self._engine.follow(session, ContainerRole.RUNNER, write)
+        code = await self._engine.wait(session, ContainerRole.RUNNER)
+        self._files.write_exit(session, attempt, code)
+        now = self._clock.now()
+        collecting = dataclasses.replace(
+            running, state=AttemptState.COLLECTING, exit_code=code, ended_at=now
+        )
+        self._files.write_meta(collecting)
+        self._store.save_attempt(project, collecting)
+        self._store.record_transition(
+            session, attempt, AttemptState.COLLECTING, now, "container exited"
+        )
+        await self._engine.remove(session, ContainerRole.RUNNER)
+        with contextlib.suppress(NoSuchContainer):
+            await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
+        return collecting
