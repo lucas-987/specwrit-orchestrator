@@ -189,3 +189,31 @@ def test_the_directory_is_named_after_the_session_and_the_attempt(
     assert files_in(tmp_path).directory(SessionId(session), Attempt(3)) == (
         tmp_path / "sessions" / f"{session}-a3"
     )
+
+
+def test_the_meta_is_written_indented_by_two_spaces_with_a_final_newline(tmp_path: Path) -> None:
+    files_in(tmp_path).write_meta(record(state=AttemptState.COLLECTING))
+
+    assert (tmp_path / DIRECTORY / "meta.json").read_text() == (
+        "{\n"
+        '  "session": "ALPHA-10",\n'
+        '  "attempt": 1,\n'
+        '  "ticket": "ALPHA-10",\n'
+        '  "milestone": "M1",\n'
+        '  "situation": "start_ticket",\n'
+        '  "state": "collecting",\n'
+        '  "profile": "work",\n'
+        '  "image": "agent-runner",\n'
+        '  "argv": [\n'
+        '    "claude",\n'
+        '    "-p"\n'
+        "  ],\n"
+        '  "requested_at": "2026-10-15T12:00:00+00:00",\n'
+        '  "started_at": null,\n'
+        '  "ended_at": null,\n'
+        '  "exit_code": null,\n'
+        '  "outcome_reason": null,\n'
+        '  "container_id": null,\n'
+        '  "sidecar_id": null\n'
+        "}\n"
+    )
