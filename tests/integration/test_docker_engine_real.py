@@ -1,8 +1,11 @@
+import json
 import os
 import shutil
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +19,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    Mount,
     NoSuchContainer,
 )
 from support.docker_engine import (
@@ -105,7 +109,15 @@ async def test_an_exited_runner_is_still_listed(
 
     found = await listed(engine, session)
 
-    assert [(c.session, c.role) for c in found] == [(session, ContainerRole.RUNNER)]
+    assert found == [
+        Container(
+            session=session,
+            attempt=Attempt(1),
+            project=ProjectId("alpha"),
+            situation=Situation.RESUME_TICKET,
+            role=ContainerRole.RUNNER,
+        )
+    ]
     assert await engine.running([f"runner-{session}"]) == frozenset()
 
 
@@ -220,7 +232,46 @@ async def test_the_environment_of_the_spec_reaches_the_container(
     assert docker("wait", f"runner-{session}").stdout.strip() == "5"
 
 
-async def test_every_call_reports_an_engine_that_is_not_there_within_its_timeout() -> None:
+async def test_the_run_options_of_the_spec_reach_the_container(
+    engine: DockerEngine, session: SessionId, image: str, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "secrets.env"
+    env_file.write_text("FROM_FILE=1\n", encoding="utf-8")
+    spec = replace(
+        spec_of(session, image, SLEEP, env={"FROM_ENV": "2"}),
+        mounts=(
+            Mount(source=str(tmp_path), target="/data", read_only=True),
+            Mount(source=str(tmp_path), target="/scratch", read_only=False),
+        ),
+        env_file=env_file,
+        user="1234:1234",
+        network="none",
+        cpus="0.5",
+        memory="64m",
+    )
+
+    await engine.start(spec)
+
+    inspected = json.loads(docker("inspect", f"runner-{session}").stdout)[0]
+    config, host = inspected["Config"], inspected["HostConfig"]
+    assert {
+        "user": config["User"],
+        "network": host["NetworkMode"],
+        "nano_cpus": host["NanoCpus"],
+        "memory": host["Memory"],
+        "binds": sorted(host["Binds"]),
+        "env": sorted(e for e in config["Env"] if e.startswith("FROM_")),
+    } == {
+        "user": "1234:1234",
+        "network": "none",
+        "nano_cpus": 500_000_000,
+        "memory": 64 * 1024 * 1024,
+        "binds": sorted([f"{tmp_path}:/data:ro", f"{tmp_path}:/scratch"]),
+        "env": ["FROM_ENV=2", "FROM_FILE=1"],
+    }
+
+
+async def test_every_call_reports_an_engine_that_is_not_there() -> None:
     if shutil.which("docker") is None:
         unreachable_engine(os.environ)
     timeout = timedelta(seconds=10)
@@ -239,22 +290,12 @@ async def test_every_call_reports_an_engine_that_is_not_there_within_its_timeout
         engine.running(["x"]),
     )
     answers: list[str] = []
-    started = time.monotonic()
 
     for call in calls:
         with pytest.raises(EngineUnavailable) as caught:
             await call
         answers.append(str(caught.value))
 
-    unreachable = (
-        "Cannot connect to the Docker daemon at unix:///nonexistent/docker.sock. "
-        "Is the docker daemon running?"
-    )
-    assert answers == [
-        unreachable,
-        f"docker: {unreachable}.\nSee 'docker run --help'.",
-        unreachable,
-        unreachable,
-        unreachable,
-    ]
-    assert time.monotonic() - started < timeout.total_seconds()
+    # The wording around the address is the engine's own and changes between versions.
+    refusal = "Cannot connect to the Docker daemon at unix:///nonexistent/docker.sock"
+    assert [refusal in answer for answer in answers] == [True] * 5

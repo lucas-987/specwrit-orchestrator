@@ -1,5 +1,6 @@
 import json
 import logging
+from dataclasses import replace
 
 import pytest
 
@@ -38,17 +39,27 @@ def test_every_line_is_read_and_blank_lines_are_ignored() -> None:
     second = {
         **OWN,
         "specwrit-orchestrator.session": "ALPHA-11",
-        "specwrit-orchestrator.role": "sidecar",
-        "specwrit-orchestrator.situation": "start_ticket",
         "specwrit-orchestrator.attempt": "1",
     }
 
-    containers = read_containers(f"{line(OWN)}\n\n{line(second, 'sidecar-ALPHA-11')}\n")
+    containers = read_containers(f"{line(OWN)}\n\n{line(second, 'runner-ALPHA-11')}\n")
 
-    assert [(c.session, c.attempt, c.situation, c.role) for c in containers] == [
-        (SessionId("ALPHA-10"), Attempt(2), Situation.RESUME_TICKET, ContainerRole.RUNNER),
-        (SessionId("ALPHA-11"), Attempt(1), Situation.START_TICKET, ContainerRole.SIDECAR),
+    assert containers == [
+        OWN_CONTAINER,
+        replace(OWN_CONTAINER, session=SessionId("ALPHA-11"), attempt=Attempt(1)),
     ]
+
+
+@pytest.mark.parametrize("situation", list(Situation))
+@pytest.mark.parametrize("role", list(ContainerRole))
+def test_every_situation_and_role_is_read_back(situation: Situation, role: ContainerRole) -> None:
+    labels = {
+        **OWN,
+        "specwrit-orchestrator.situation": situation.value,
+        "specwrit-orchestrator.role": role.value,
+    }
+
+    assert read_containers(line(labels)) == [replace(OWN_CONTAINER, situation=situation, role=role)]
 
 
 def test_no_output_lists_no_container() -> None:
@@ -64,6 +75,59 @@ def test_a_container_without_the_session_label_is_not_ours_and_is_left_out_silen
         assert read_containers(line(foreign, "billing-db") + "\n" + line({}, "bare")) == []
 
     assert caplog.records == []
+
+
+def test_a_container_that_is_not_ours_does_not_hide_the_ones_after_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    foreign = line({"com.example.team": "billing"}, "billing-db")
+
+    with caplog.at_level(logging.WARNING):
+        containers = read_containers(f"{foreign}\n{line(OWN)}\n{foreign}\n")
+
+    assert containers == [OWN_CONTAINER]
+    assert caplog.records == []
+
+
+def test_a_row_with_no_labels_column_is_not_ours_and_is_left_out_silently(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert read_containers(json.dumps({"Names": "x"}) + "\n") == []
+
+    assert caplog.records == []
+
+
+def test_a_row_of_ours_with_no_name_is_left_out_with_an_empty_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    row = json.dumps({"Labels": "specwrit-orchestrator.session=ALPHA-10"})
+
+    with caplog.at_level(logging.WARNING):
+        assert read_containers(row + "\n") == []
+
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (
+            logging.WARNING,
+            "container  left out: label specwrit-orchestrator.attempt is missing",
+        )
+    ]
+
+
+def test_a_label_value_holding_an_equal_sign_is_kept_whole(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    labels = {**OWN, "specwrit-orchestrator.project": "a=b"}
+
+    with caplog.at_level(logging.WARNING):
+        assert read_containers(line(labels, "runner-ALPHA-10")) == []
+
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (
+            logging.WARNING,
+            "container runner-ALPHA-10 left out: label specwrit-orchestrator.project is 'a=b'",
+        )
+    ]
 
 
 @pytest.mark.parametrize(
