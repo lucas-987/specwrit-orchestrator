@@ -133,6 +133,7 @@ def test_a_spec_holds_no_run_option_unless_given() -> None:
 
     assert (bare.mounts, dict(bare.env), bare.env_file) == ((), {}, None)
     assert (bare.user, bare.network, bare.cpus, bare.memory) == (None, None, None, None)
+    assert (bare.entrypoint, bare.workdir, bare.privileged) == (None, None, False)
 
 
 def test_a_spec_holds_every_run_option_it_is_given() -> None:
@@ -147,6 +148,9 @@ def test_a_spec_holds_every_run_option_it_is_given() -> None:
         network="sessions",
         cpus="1.5",
         memory="2g",
+        entrypoint="sh",
+        workdir="/work",
+        privileged=True,
     )
 
     assert full.mounts == (Mount(source="/srv/work", target="/work", read_only=True),)
@@ -158,6 +162,7 @@ def test_a_spec_holds_every_run_option_it_is_given() -> None:
         "1.5",
         "2g",
     )
+    assert (full.entrypoint, full.workdir, full.privileged) == ("sh", "/work", True)
 
 
 def test_a_mount_is_writable_unless_it_says_otherwise() -> None:

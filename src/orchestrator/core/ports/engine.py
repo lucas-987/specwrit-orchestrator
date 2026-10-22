@@ -44,7 +44,7 @@ class Mount:
 @dataclass(frozen=True, kw_only=True)
 class ContainerSpec:
     """The container is named after its session and role (`container_name`). Secrets reach it
-    through `env_file`, never through `env`."""
+    through `env_file`, never through `env`. A sidecar is started to be removed when it stops."""
 
     container: Container
     image: str
@@ -56,6 +56,9 @@ class ContainerSpec:
     network: str | None = None
     cpus: str | None = None
     memory: str | None = None
+    entrypoint: str | None = None
+    workdir: str | None = None
+    privileged: bool = False
 
 
 class ContainerExists(Exception):
