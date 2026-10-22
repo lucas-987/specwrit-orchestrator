@@ -20,7 +20,11 @@ from orchestrator.core.ports.engine import (
     container_name,
 )
 
-_UNREACHABLE = ("Cannot connect to the Docker daemon", "error during connect")
+_UNREACHABLE = (
+    "Cannot connect to the Docker daemon",
+    "error during connect",
+    "failed to connect to the docker API",
+)
 _NAME_IN_USE = "is already in use by container"
 _ABSENT = "No such container"
 

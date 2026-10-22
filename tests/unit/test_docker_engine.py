@@ -199,8 +199,11 @@ async def test_running_answers_nothing_when_no_container_runs() -> None:
         "bogus: no such host\n",
         "docker: Cannot connect to the Docker daemon at tcp://127.0.0.1:1. Is the docker "
         "daemon running?.\nSee 'docker run --help'.\n",
+        "failed to connect to the docker API at unix:///nonexistent; check if the path is "
+        "correct and if the daemon is running: dial unix /nonexistent: connect: no such file "
+        "or directory\n",
     ],
-    ids=["cannot connect", "error during connect", "run cannot connect"],
+    ids=["cannot connect", "error during connect", "run cannot connect", "failed to connect"],
 )
 async def test_every_call_reports_an_engine_that_cannot_be_reached(stderr: str) -> None:
     engine = engine_over(failing(stderr))

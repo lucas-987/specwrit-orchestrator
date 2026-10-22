@@ -340,5 +340,5 @@ async def test_every_call_reports_an_engine_that_is_not_there() -> None:
         answers.append(str(caught.value))
 
     # The wording around the address is the engine's own and changes between versions.
-    refusal = "Cannot connect to the Docker daemon at unix:///nonexistent/docker.sock"
-    assert [refusal in answer for answer in answers] == [True] * 5
+    address = "unix:///nonexistent/docker.sock"
+    assert [address in answer for answer in answers] == [True] * 5
