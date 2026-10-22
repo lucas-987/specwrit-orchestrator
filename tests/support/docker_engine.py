@@ -3,11 +3,14 @@
 import json
 import shutil
 import subprocess
+import time
 import uuid
 from collections.abc import Mapping
 from typing import NoReturn
 
 import pytest
+
+from orchestrator.core.model.values import SessionId
 
 # CI sets it so that a missing engine fails the run instead of skipping the tests.
 REQUIRE_VARIABLE = "REQUIRE_SLOW_TESTS"
@@ -38,6 +41,17 @@ def docker(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
     )
+
+
+def names_left(session: SessionId | str, *, within: float = 10) -> str:
+    """The names of the containers of the session still known to the engine, one per line.
+    The engine removes a `--rm` container after `docker stop` has returned, so the answer is
+    read once the list is empty or `within` seconds have passed, whichever comes first."""
+    deadline = time.monotonic() + within
+    while True:
+        left = docker("ps", "-a", "--filter", f"name=-{session}", "--format", "{{.Names}}").stdout
+        if left == "" or time.monotonic() >= deadline:
+            return left
 
 
 def engine_answers() -> bool:

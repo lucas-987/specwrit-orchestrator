@@ -19,6 +19,7 @@ from support.docker_engine import (
     build_server_image,
     docker,
     engine_answers,
+    names_left,
     unique_session,
     unreachable_engine,
 )
@@ -134,4 +135,4 @@ async def test_a_sidecar_that_never_answers_is_removed_and_no_runner_starts(
 
     assert result == StartResult(AttemptState.FAILED, "sidecar not ready")
     assert set(codes) == {1}
-    assert docker("ps", "-a", "--filter", f"name=-{session}", "--format", "{{.Names}}").stdout == ""
+    assert names_left(session) == ""

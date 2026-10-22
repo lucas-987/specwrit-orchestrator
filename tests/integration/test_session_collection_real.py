@@ -27,6 +27,7 @@ from support.docker_engine import (
     build_server_image,
     docker,
     engine_answers,
+    names_left,
     unique_session,
     unreachable_engine,
 )
@@ -68,9 +69,7 @@ class Collection:
         return self.state_dir / "sessions" / f"{self.session}-a1"
 
     def containers_left(self) -> str:
-        return docker(
-            "ps", "-a", "--filter", f"name=-{self.session}", "--format", "{{.Names}}"
-        ).stdout
+        return names_left(self.session)
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ from support.docker_engine import (
     docker,
     engine_answers,
     exit_code_of,
+    names_left,
     unique_session,
     unreachable_engine,
 )
@@ -290,6 +291,7 @@ async def test_a_sidecar_is_removed_by_the_engine_once_stopped(
 
     await engine.stop(session, ContainerRole.SIDECAR, timedelta(seconds=1))
 
+    assert names_left(session) == ""
     assert await listed(engine, session) == []
 
 
