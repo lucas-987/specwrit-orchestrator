@@ -57,6 +57,29 @@ def build_image() -> str:
     return IMAGE
 
 
+SERVER_IMAGE = "specwrit-orchestrator-test-server:1"
+
+# A server that answers on port 8080 only after a delay (DELAY seconds), like a sidecar that
+# takes time to be ready.
+SERVER_DOCKERFILE = (
+    f"FROM {BASE_IMAGE}\n"
+    + 'ENTRYPOINT ["/bin/sh", "-c", "sleep ${DELAY:-3}; while true; do nc -l -p 8080; done"]\n'
+)
+
+
+def build_server_image() -> str:
+    built = subprocess.run(
+        ["docker", "build", "-q", "-t", SERVER_IMAGE, "-"],
+        input=SERVER_DOCKERFILE,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert built.returncode == 0, built.stderr
+    return SERVER_IMAGE
+
+
 def unique_session() -> str:
     return f"SWO35-{uuid.uuid4().hex[:8]}"
 
