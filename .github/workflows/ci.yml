@@ -16,7 +16,22 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
+      - name: Start a rootless Docker engine
+        run: |
+          sudo systemctl disable --now docker.service docker.socket
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update
+          sudo apt-get install -y uidmap dbus-user-session docker-ce-rootless-extras
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          nohup dockerd-rootless.sh > "$RUNNER_TEMP/dockerd.log" 2>&1 &
+          export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+          for _ in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.SecurityOptions}}' | grep rootless || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
       - run: ruff check . && mypy --strict . && pytest --cov && coverage json && python scripts/check_coverage_floors.py
+        env:
+          REQUIRE_SLOW_TESTS: "1"
       - run: python -m orchestrator config check --config docs-example.toml
 
   mutation:
