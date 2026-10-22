@@ -117,8 +117,9 @@ def test_a_container_with_a_missing_or_malformed_label_is_left_out_and_logged(
     ]
 
 
-def test_an_output_line_that_is_not_json_is_refused() -> None:
+@pytest.mark.parametrize("text", ["not json", "[1, 2]"], ids=["not json", "not an object"])
+def test_an_output_line_that_is_not_a_json_object_is_refused(text: str) -> None:
     with pytest.raises(UnrecognisedOutput) as caught:
-        read_containers("not json\n")
+        read_containers(text + "\n")
 
-    assert str(caught.value) == "docker ps answered a line that is not a container: 'not json'"
+    assert str(caught.value) == f"docker ps answered a line that is not a container: {text!r}"
