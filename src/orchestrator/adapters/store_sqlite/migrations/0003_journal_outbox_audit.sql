@@ -34,7 +34,8 @@ CREATE TABLE audit (
     peer_uid integer,
     method text NOT NULL,
     path text,
-    body_json text CONSTRAINT audit_body_is_json CHECK (json_valid(body_json)),
+    -- The NULL test is explicit: some SQLite versions answer 0 for json_valid(NULL).
+    body_json text CONSTRAINT audit_body_is_json CHECK (body_json IS NULL OR json_valid(body_json)),
     status integer,
     result text
 );
