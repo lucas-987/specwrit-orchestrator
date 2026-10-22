@@ -1,62 +1,351 @@
-"""The steps `act` takes for a session: the stop of its runner."""
+"""The steps `act` takes for a session: its start, its follow and the stop of its runner."""
 
+import asyncio
 import dataclasses
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any, cast
 
-from orchestrator.core.model.decision import StopSession
-from orchestrator.core.model.values import ProjectId
+from orchestrator.adapters.http.errors import PeerUnavailable
+from orchestrator.adapters.tracker_jira.errors import AnswerLost, JiraError
+from orchestrator.config.model import Runner
+from orchestrator.core.model.attempts import (
+    AttemptRecord,
+    AttemptState,
+    PublishingAttempt,
+    TicketAttempt,
+    TicketSituation,
+)
+from orchestrator.core.model.decision import StartSession, StopSession
+from orchestrator.core.model.snapshot import Preconditions
+from orchestrator.core.model.tracker_actions import (
+    ActionResult,
+    MoveTicket,
+    PostComment,
+    Refused,
+    ResultLost,
+)
+from orchestrator.core.model.values import ProjectId, TicketKey
 from orchestrator.core.ports.engine import (
     ContainerEngine,
     ContainerRole,
     EngineUnavailable,
     NoSuchContainer,
+    container_name,
 )
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import Store
+from orchestrator.core.ports.tracker import Tracker
+from orchestrator.core.session.preparation import MaintenanceStep, Preparation, prepare
 from orchestrator.execution.lookup import stored_attempt
+from orchestrator.execution.moves import log_move_made
+from orchestrator.observation.observer import ENGINE_UNREACHABLE
+from orchestrator.sessions.collector import SessionCollector
+from orchestrator.sessions.maintenance import MaintenanceRunner
+from orchestrator.sessions.specs import StartRequest, maintenance_spec
+from orchestrator.sessions.starter import SessionStarter
 
 logger = logging.getLogger(__name__)
 
 
+class UnknownTicket(LookupError):
+    """The tracker does not know the ticket a session was decided for."""
+
+    def __init__(self, ticket: TicketKey) -> None:
+        super().__init__(f"the tracker does not know {ticket}")
+        self.ticket = ticket
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionSettings:
+    """What starting a session takes from one project's configuration: the runner settings as
+    the project resolves them, and the containers that must be running."""
+
+    runner: Runner
+    required_containers: tuple[str, ...] = ()
+
+
 class SessionSteps:
-    """A stop writes its cause on the attempt first, so that a restart still computes
-    `timed_out` or `cancelled`, then stops the runner waiting `stop_grace`. A container already
-    gone, or an engine that does not answer, leaves the cause in place and is logged as a
-    warning: the next reconcile decides again."""
+    """A start records the attempt `requested`, then `preparing`, and every change after it, in
+    the store and in the log. It checks the preconditions again, makes the tracker actions
+    before the session, runs the maintenance steps in order, starts the containers and follows
+    the session: the attempt is collected outside the call, by a task `followed` waits for.
+
+    The first failure ends the attempt `failed` with its reason and nothing after it runs: a
+    refused move leaves the ticket where it was and starts no container, a refused comment goes
+    unnoticed. A tracker or an engine that does not answer fails the attempt the same way and is
+    logged as a warning. A move whose answer is lost is read again. Container ids are the
+    derived container names: the engine does not hand over its own.
+
+    A stop writes its cause on the attempt first, so that a restart still computes `timed_out`
+    or `cancelled`, then stops the runner waiting `stop_grace`. A container already gone, or an
+    engine that does not answer, leaves the cause in place and is logged as a warning: the next
+    reconcile decides again."""
 
     def __init__(
         self,
         *,
+        tracker: Tracker,
         engine: ContainerEngine,
         store: Store,
         clock: Clock,
+        starter: SessionStarter,
+        maintenance: MaintenanceRunner,
+        collector: SessionCollector,
         stop_grace: timedelta,
+        settings: Mapping[ProjectId, SessionSettings],
     ) -> None:
+        self._tracker = tracker
         self._engine = engine
         self._store = store
         self._clock = clock
+        self._starter = starter
+        self._maintenance = maintenance
+        self._collector = collector
         self._stop_grace = stop_grace
+        self._settings = settings
+        self._following: set[asyncio.Task[None]] = set()
+
+    async def start(self, project: ProjectId, action: StartSession) -> None:
+        settings = self._settings[project]
+        profile = settings.runner.profiles[action.profile]
+        request = StartRequest(
+            start=action, project=project, profile=profile, runner=settings.runner
+        )
+        requested = await self._requested(action, profile.image)
+        attempt = self._save(project, requested, action.reason, None)
+        attempt = self._advance(project, attempt, AttemptState.PREPARING, "preparing")
+        attempt, prepared = await self._prepare(
+            project, request, attempt, settings.required_containers
+        )
+        if prepared.state is AttemptState.FAILED:
+            self._fail(project, attempt, prepared.reason)
+            return
+        attempt = self._advance(project, attempt, AttemptState.STARTING, prepared.reason)
+        try:
+            result = await self._starter.start(request)
+        except Exception as error:
+            self._warn("session.start_failed", project, attempt, error=str(error))
+            self._fail(project, attempt, f"start failed: {error}")
+            return
+        if result.state is AttemptState.FAILED:
+            self._fail(project, attempt, result.reason)
+            return
+        sidecar = container_name(action.session, ContainerRole.SIDECAR)
+        running = self._advance(
+            project,
+            attempt,
+            AttemptState.RUNNING,
+            result.reason,
+            started_at=self._clock.now(),
+            container_id=container_name(action.session, ContainerRole.RUNNER),
+            sidecar_id=sidecar if profile.sidecar else None,
+        )
+        task = asyncio.create_task(self._collect(project, running))
+        self._following.add(task)
+        task.add_done_callback(self._following.discard)
+
+    async def followed(self) -> None:
+        """Waits until every session started so far is collected, or could not be."""
+        await asyncio.gather(*self._following)
 
     async def stop(self, project: ProjectId, action: StopSession) -> None:
         attempt = stored_attempt(self._store, project, action.session, action.attempt)
-        self._store.save_attempt(project, dataclasses.replace(attempt, stop_cause=action.cause))
+        stopping = dataclasses.replace(attempt, stop_cause=action.cause)
+        self._store.save_attempt(project, stopping)
         try:
             await self._engine.stop(action.session, ContainerRole.RUNNER, self._stop_grace)
         except NoSuchContainer:
-            self._warn("session.stop_container_gone", project, action)
+            self._warn("session.stop_container_gone", project, stopping, cause=action.cause.value)
         except EngineUnavailable as unavailable:
-            self._warn("session.stop_failed", project, action, error=str(unavailable))
+            self._warn(
+                "session.stop_failed",
+                project,
+                stopping,
+                cause=action.cause.value,
+                error=str(unavailable),
+            )
 
-    def _warn(self, event: str, project: ProjectId, action: StopSession, **more: str) -> None:
-        logger.warning(
-            event,
+    async def _requested(self, action: StartSession, image: str) -> AttemptRecord:
+        common: dict[str, Any] = {
+            "session": action.session,
+            "attempt": action.attempt,
+            "milestone": action.milestone,
+            "state": AttemptState.REQUESTED,
+            "requested_at": self._clock.now(),
+            "profile": action.profile,
+            "image": image,
+            "argv": action.argv,
+            "counts_against_budget": action.counts_against_budget,
+        }
+        if action.ticket is None:
+            return PublishingAttempt(**common)
+        seen = await self._tracker.state_of(action.ticket)
+        if isinstance(seen, Refused):
+            raise UnknownTicket(action.ticket)
+        return TicketAttempt(
+            **common,
+            ticket=action.ticket,
+            situation=cast(TicketSituation, action.situation),
+            request_state_entered_at=seen.entered_at,
+        )
+
+    async def _prepare(
+        self,
+        project: ProjectId,
+        request: StartRequest,
+        attempt: AttemptRecord,
+        required: tuple[str, ...],
+    ) -> tuple[AttemptRecord, Preparation]:
+        preconditions = await self._preconditions(required)
+        results: list[ActionResult] = []
+        codes: list[int] = []
+        while True:
+            preparation = prepare(request.start, preconditions, results, codes)
+            entered = preparation.moved_state_entered_at
+            if entered != attempt.moved_state_entered_at:
+                attempt = dataclasses.replace(attempt, moved_state_entered_at=entered)
+                self._store.save_attempt(project, attempt)
+            step = preparation.next
+            if step is None:
+                return attempt, preparation
+            if isinstance(step, MaintenanceStep):
+                try:
+                    codes.append(await self._run_step(request, attempt, step))
+                except Exception as error:
+                    self._warn(
+                        "session.step_failed", project, attempt, step=step.name, error=str(error)
+                    )
+                    cause = f"the maintenance step {step.name} could not run: {error}"
+                    failed = dataclasses.replace(
+                        preparation,
+                        state=AttemptState.FAILED,
+                        reason=f"preparation failed: {cause}",
+                    )
+                    return attempt, failed
+            elif isinstance(step, PostComment):
+                results.append(await self._comment(project, attempt, step))
+            else:
+                results.append(await self._move(project, attempt, step))
+
+    async def _preconditions(self, required: tuple[str, ...]) -> Preconditions:
+        try:
+            running = await self._engine.running(required)
+        except EngineUnavailable:
+            return Preconditions(failures=(ENGINE_UNREACHABLE,))
+        return Preconditions(failures=tuple(name for name in required if name not in running))
+
+    async def _run_step(
+        self, request: StartRequest, attempt: AttemptRecord, step: MaintenanceStep
+    ) -> int:
+        spec = maintenance_spec(request, request.runner.maintenance[step.name])
+        return await self._maintenance.run(attempt.session, attempt.attempt, step, spec)
+
+    async def _comment(
+        self, project: ProjectId, attempt: AttemptRecord, action: PostComment
+    ) -> ActionResult:
+        try:
+            return await self._tracker.comment(action.issue, action.text)
+        except (PeerUnavailable, JiraError) as error:
+            self._warn_tracker(project, attempt, action.issue, error)
+            return Refused()
+
+    async def _move(
+        self, project: ProjectId, attempt: AttemptRecord, action: MoveTicket
+    ) -> ActionResult:
+        try:
+            moved = await self._tracker.move(action.ticket, action.transition)
+        except AnswerLost:
+            return await self._read_again(project, attempt, action.ticket)
+        except (PeerUnavailable, JiraError) as error:
+            self._warn_tracker(project, attempt, action.ticket, error)
+            return Refused()
+        if not isinstance(moved, Refused):
+            log_move_made(project, action)
+        return moved
+
+    async def _read_again(
+        self, project: ProjectId, attempt: AttemptRecord, ticket: TicketKey
+    ) -> ActionResult:
+        try:
+            seen = await self._tracker.state_of(ticket)
+        except (PeerUnavailable, JiraError) as error:
+            self._warn_tracker(project, attempt, ticket, error)
+            return Refused()
+        if isinstance(seen, Refused):
+            return seen
+        return ResultLost(state=seen.state, entered_at=seen.entered_at)
+
+    async def _collect(self, project: ProjectId, running: AttemptRecord) -> None:
+        try:
+            await self._collector.collect(project, running)
+        except Exception:
+            logger.warning(
+                "session.follow_failed",
+                extra=_fields("session.follow_failed", project, running),
+                exc_info=True,
+            )
+
+    def _save(
+        self,
+        project: ProjectId,
+        attempt: AttemptRecord,
+        reason: str,
+        previous: AttemptState | None,
+    ) -> AttemptRecord:
+        self._store.save_attempt(project, attempt)
+        self._store.record_transition(
+            attempt.session, attempt.attempt, attempt.state, self._clock.now(), reason
+        )
+        logger.info(
+            "session.transition",
             extra={
-                "event": event,
-                "project": str(project),
-                "session": str(action.session),
-                "attempt": str(action.attempt),
-                "cause": action.cause.value,
-                **more,
+                **_fields("session.transition", project, attempt),
+                "from": None if previous is None else previous.value,
+                "to": attempt.state.value,
+                "reason": reason,
             },
         )
+        return attempt
+
+    def _advance(
+        self,
+        project: ProjectId,
+        attempt: AttemptRecord,
+        state: AttemptState,
+        reason: str,
+        **changes: Any,
+    ) -> AttemptRecord:
+        advanced = dataclasses.replace(attempt, state=state, **changes)
+        return self._save(project, advanced, reason, attempt.state)
+
+    def _fail(self, project: ProjectId, attempt: AttemptRecord, reason: str) -> None:
+        self._advance(
+            project,
+            attempt,
+            AttemptState.FAILED,
+            reason,
+            ended_at=self._clock.now(),
+            outcome_reason=reason,
+        )
+
+    def _warn_tracker(
+        self, project: ProjectId, attempt: AttemptRecord, ticket: TicketKey, error: Exception
+    ) -> None:
+        self._warn(
+            "session.tracker_action_failed", project, attempt, ticket=str(ticket), error=str(error)
+        )
+
+    def _warn(self, event: str, project: ProjectId, attempt: AttemptRecord, **more: str) -> None:
+        logger.warning(event, extra={**_fields(event, project, attempt), **more})
+
+
+def _fields(event: str, project: ProjectId, attempt: AttemptRecord) -> dict[str, str]:
+    return {
+        "event": event,
+        "project": str(project),
+        "session": str(attempt.session),
+        "attempt": str(attempt.attempt),
+    }

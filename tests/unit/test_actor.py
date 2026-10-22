@@ -54,11 +54,11 @@ from orchestrator.observation.observer import ObservedProject, Observer
 from support.configs import a_project_config
 from support.fakes import (
     CommentMade,
-    FakeClock,
     FakeCodeHost,
     FakeEngine,
     FakeStore,
     FakeTracker,
+    ManualTime,
     MoveMade,
 )
 from support.records import (
@@ -186,10 +186,10 @@ def stored(*records: AttemptRecord) -> FakeStore:
 def an_actor(
     tracker: FakeTracker | None = None,
     store: FakeStore | None = None,
-    clock: FakeClock | None = None,
+    clock: ManualTime | None = None,
 ) -> Actor:
     store = store or FakeStore()
-    clock = clock or FakeClock()
+    clock = clock or ManualTime()
     return Actor(
         tracker=tracker or FakeTracker(),
         store=store,
@@ -688,7 +688,7 @@ async def test_a_hold_records_the_ticket_the_reason_the_time_and_the_state_entry
 ) -> None:
     store = FakeStore()
 
-    await act(an_actor(store=store, clock=FakeClock(LATER)), hold_ticket())
+    await act(an_actor(store=store, clock=ManualTime(current=LATER)), hold_ticket())
 
     assert store.holds(ALPHA) == (
         Hold(
@@ -901,7 +901,7 @@ async def test_a_move_the_tracker_refuses_after_a_session_is_kept_for_the_next_r
         output=ParsedOutput(final_message="DONE: ALPHA-10 In Review"),
     )
     store = stored(ended)
-    clock = FakeClock()
+    clock = ManualTime()
     tracker = tracker_with(
         (ALPHA_10, "In Progress"),
         move_fails={ALPHA_10: PeerUnavailable("jira", "HTTP 5xx")},

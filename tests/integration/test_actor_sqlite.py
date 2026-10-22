@@ -12,7 +12,7 @@ from orchestrator.core.model.values import Attempt
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.execution.actor import Actor
 from orchestrator.redaction import Redactor
-from support.fakes import CommentMade, FakeClock, FakeTracker, MoveMade
+from support.fakes import CommentMade, FakeTracker, ManualTime, MoveMade
 from support.records import ALPHA, ALPHA_10, COMMENT, NOW, SESSION, SUBMIT, record
 from support.steps import a_steps
 
@@ -21,7 +21,7 @@ async def test_two_notifications_of_one_event_and_subject_are_queued_in_the_real
     tmp_path: Path,
 ) -> None:
     conn = open_store(tmp_path)
-    clock = FakeClock()
+    clock = ManualTime()
     store = SqliteStore(conn, Redactor(frozenset(), ()), clock)
     tracker = FakeTracker()
     tracker.add_issue(ALPHA_10, "In Progress", NOW)

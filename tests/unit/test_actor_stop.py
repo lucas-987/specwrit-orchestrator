@@ -12,7 +12,7 @@ from orchestrator.core.ports.engine import ContainerRole, EngineUnavailable
 from orchestrator.core.ports.store import NoSuchAttempt
 from orchestrator.execution.actor import Actor
 from orchestrator.sessions.specs import runner_spec
-from support.fakes import FakeClock, FakeEngine, FakeStore, FakeTracker, Stopped
+from support.fakes import FakeEngine, FakeStore, FakeTracker, ManualTime, Stopped
 from support.records import ALPHA, ALPHA_11, SESSION, record
 from support.sessions import a_request
 from support.steps import GRACE, a_steps
@@ -56,8 +56,8 @@ async def running_engine(engine: FakeEngine) -> FakeEngine:
     return engine
 
 
-def actor_of(engine: FakeEngine, store: FakeStore, clock: FakeClock | None = None) -> Actor:
-    clock = clock or FakeClock()
+def actor_of(engine: FakeEngine, store: FakeStore, clock: ManualTime | None = None) -> Actor:
+    clock = clock or ManualTime()
     return Actor(
         tracker=FakeTracker(),
         store=store,

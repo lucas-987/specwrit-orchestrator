@@ -17,6 +17,7 @@ from orchestrator.core.model.decision import (
     ReapplyStep,
     RecordOutcome,
     ReleaseHold,
+    StartSession,
     StopSession,
 )
 from orchestrator.core.model.snapshot import Hold, Pause, PauseCause
@@ -97,6 +98,8 @@ class _Run:
                 await self._record(action)
             case ReapplyStep():
                 await self._reapply(action)
+            case StartSession():
+                await self._sessions.start(self._project, action)
             case StopSession():
                 await self._sessions.stop(self._project, action)
             case DropPending():
