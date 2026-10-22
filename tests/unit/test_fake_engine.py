@@ -11,6 +11,7 @@ from orchestrator.core.ports.engine import (
     ContainerExists,
     ContainerRole,
     ContainerSpec,
+    EngineUnavailable,
     MaintenanceRun,
     Mount,
     NoSuchContainer,
@@ -288,3 +289,14 @@ async def test_follow_and_wait_refuse_an_absent_container(call: str) -> None:
             await engine.follow(SessionId("ALPHA-10"), ContainerRole.RUNNER, lambda line: None)
         else:
             await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER)
+
+
+@pytest.mark.parametrize("call", ["containers", "running"])
+async def test_an_unreachable_engine_answers_no_read(call: str) -> None:
+    engine = FakeEngine(unreachable=True, running_names={"egress-proxy"})
+
+    with pytest.raises(EngineUnavailable):
+        if call == "containers":
+            await engine.containers()
+        else:
+            await engine.running(["egress-proxy"])

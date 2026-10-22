@@ -10,6 +10,7 @@ from orchestrator.core.ports.engine import (
     ContainerExists,
     ContainerRole,
     ContainerSpec,
+    EngineUnavailable,
     MaintenanceRun,
     NoSuchContainer,
     container_name,
@@ -32,6 +33,7 @@ class FakeEngine:
     `maintenance_output`.
     `output` is what `follow` hands over, line by line, and `exit_code` what `wait` answers,
     for any container present.
+    `unreachable` makes `containers` and `running` raise `EngineUnavailable`.
     `running_names` are the containers running whatever their session: started containers join
     them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
     """
@@ -39,6 +41,7 @@ class FakeEngine:
     maintenance_exit_codes: list[int] = field(default_factory=list)
     output: list[str] = field(default_factory=list)
     exit_code: int = 0
+    unreachable: bool = False
     maintenance_output: str = ""
     started: list[ContainerSpec] = field(default_factory=list)
     stopped: list[Stopped] = field(default_factory=list)
@@ -49,6 +52,7 @@ class FakeEngine:
     _present: dict[tuple[SessionId, ContainerRole], Container] = field(default_factory=dict)
 
     async def containers(self) -> list[Container]:
+        self._reach()
         return list(self._present.values())
 
     async def start(self, spec: ContainerSpec) -> None:
@@ -76,6 +80,7 @@ class FakeEngine:
         self.removed.append((session, role))
 
     async def running(self, names: Sequence[str]) -> frozenset[str]:
+        self._reach()
         return frozenset(names) & self.running_names
 
     async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
@@ -100,3 +105,7 @@ class FakeEngine:
     def _require(self, session: SessionId, role: ContainerRole) -> None:
         if (session, role) not in self._present:
             raise NoSuchContainer(session, role)
+
+    def _reach(self) -> None:
+        if self.unreachable:
+            raise EngineUnavailable("the fake engine does not answer")
