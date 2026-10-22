@@ -44,7 +44,11 @@ class Actor:
     that fails (refused, or the tracker does not answer, or its answer is lost) is logged and
     stays in its record; the tracker actions of the same attempt after it, whether they come
     from the outcome or from re-applied steps, are not sent, so a comment never precedes a
-    move that did not happen. Everything else goes on. An error of the store propagates."""
+    move that did not happen. Everything else goes on. An error of the store propagates.
+
+    The creation times of the notifications queued by one call are strictly increasing. Two
+    calls at the same clock instant are not guarded: the outbox, unique on event, subject and
+    creation time, would refuse the second."""
 
     def __init__(self, *, tracker: Tracker, store: Store, clock: Clock) -> None:
         self._tracker = tracker
@@ -111,7 +115,7 @@ class _Run:
     def _drop(self, action: DropPending) -> None:
         for dropped in action.dropped:
             self._store.remove_pending(action.session, action.attempt, dropped)
-        if action.rule == "tracker.action_superseded":
+        if action.rule == "tracker.action_superseded" and action.dropped:
             first = action.dropped[0]
             logger.warning(
                 "tracker.action_superseded",
