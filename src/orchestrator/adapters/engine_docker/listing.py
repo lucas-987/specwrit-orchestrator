@@ -1,0 +1,69 @@
+"""The containers of `docker ps --format '{{json .}}'`, read back from their labels."""
+
+import json
+import logging
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from orchestrator.adapters.engine_docker import labels
+from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
+from orchestrator.core.model.attempts import Situation
+from orchestrator.core.model.values import Attempt, ProjectId, SessionId
+from orchestrator.core.ports.engine import Container, ContainerRole
+
+logger = logging.getLogger(__name__)
+
+
+def read_containers(output: str) -> list[Container]:
+    """A container without the session label is not ours and is skipped silently; one of ours
+    whose labels cannot be read is skipped and logged, so one bad container hides no other."""
+    containers: list[Container] = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        row = _row(line)
+        container_labels = _labels(row.get("Labels", ""))
+        if labels.SESSION not in container_labels:
+            continue
+        try:
+            containers.append(_container(container_labels))
+        except _Unreadable as error:
+            logger.warning("container %s left out: %s", row.get("Names", ""), error)
+    return containers
+
+
+class _Unreadable(Exception):
+    pass
+
+
+def _row(line: str) -> dict[str, Any]:
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError:
+        raise UnrecognisedOutput(line) from None
+    if not isinstance(row, dict):
+        raise UnrecognisedOutput(line)
+    return row
+
+
+def _labels(text: str) -> dict[str, str]:
+    pairs = (entry.partition("=") for entry in text.split(",") if entry)
+    return {key: value for key, _, value in pairs}
+
+
+def _container(found: Mapping[str, str]) -> Container:
+    def read[T](key: str, parse: Callable[[str], T]) -> T:
+        if key not in found:
+            raise _Unreadable(f"label {key} is missing")
+        try:
+            return parse(found[key])
+        except ValueError:
+            raise _Unreadable(f"label {key} is {found[key]!r}") from None
+
+    return Container(
+        session=read(labels.SESSION, SessionId),
+        attempt=read(labels.ATTEMPT, lambda text: Attempt(int(text))),
+        project=read(labels.PROJECT, ProjectId),
+        situation=read(labels.SITUATION, Situation),
+        role=read(labels.ROLE, ContainerRole),
+    )

@@ -1,0 +1,88 @@
+"""The `ContainerEngine` protocol over the `docker` command line, without `run_maintenance`."""
+
+import math
+from collections.abc import Sequence
+from datetime import timedelta
+
+from orchestrator.adapters.engine_docker import labels
+from orchestrator.adapters.engine_docker.arguments import run_arguments
+from orchestrator.adapters.engine_docker.cli import Cli, Completed
+from orchestrator.adapters.engine_docker.errors import CommandFailed
+from orchestrator.adapters.engine_docker.listing import read_containers
+from orchestrator.core.model.values import SessionId
+from orchestrator.core.ports.engine import (
+    Container,
+    ContainerExists,
+    ContainerRole,
+    ContainerSpec,
+    EngineUnavailable,
+    NoSuchContainer,
+    container_name,
+)
+
+_UNREACHABLE = ("Cannot connect to the Docker daemon", "error during connect")
+_NAME_IN_USE = "is already in use by container"
+_ABSENT = "No such container"
+
+
+class DockerEngine:
+    """Every call waits `call_timeout`, except `start`, which may pull an image and waits
+    `start_timeout`, and `stop`, which waits its grace plus `call_timeout`."""
+
+    def __init__(
+        self,
+        cli: Cli,
+        *,
+        call_timeout: timedelta = timedelta(seconds=30),
+        start_timeout: timedelta = timedelta(minutes=5),
+    ) -> None:
+        self._cli = cli
+        self._call_timeout = call_timeout
+        self._start_timeout = start_timeout
+
+    async def containers(self) -> list[Container]:
+        result = await self._run(
+            ["ps", "-a", "--filter", f"label={labels.SESSION}", "--format", "{{json .}}"],
+            self._call_timeout,
+        )
+        return read_containers(_succeeded(result, "ps"))
+
+    async def start(self, spec: ContainerSpec) -> None:
+        result = await self._run(run_arguments(spec), self._start_timeout)
+        if _NAME_IN_USE in result.stderr:
+            raise ContainerExists(spec.container.session, spec.container.role)
+        _succeeded(result, "run")
+
+    async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        seconds = math.ceil(grace.total_seconds())
+        result = await self._run(
+            ["stop", "--time", str(seconds), container_name(session, role)],
+            timedelta(seconds=seconds) + self._call_timeout,
+        )
+        _succeeded(_absent_refused(result, session, role), "stop")
+
+    async def remove(self, session: SessionId, role: ContainerRole) -> None:
+        result = await self._run(["rm", container_name(session, role)], self._call_timeout)
+        _succeeded(_absent_refused(result, session, role), "rm")
+
+    async def running(self, names: Sequence[str]) -> frozenset[str]:
+        result = await self._run(["ps", "--format", "{{.Names}}"], self._call_timeout)
+        return frozenset(_succeeded(result, "ps").split()) & frozenset(names)
+
+    async def _run(self, args: Sequence[str], timeout: timedelta) -> Completed:
+        result = await self._cli.run(args, timeout)
+        if result.code != 0 and any(text in result.stderr for text in _UNREACHABLE):
+            raise EngineUnavailable(result.stderr.strip())
+        return result
+
+
+def _absent_refused(result: Completed, session: SessionId, role: ContainerRole) -> Completed:
+    if _ABSENT in result.stderr:
+        raise NoSuchContainer(session, role)
+    return result
+
+
+def _succeeded(result: Completed, subcommand: str) -> str:
+    if result.code != 0:
+        raise CommandFailed(subcommand, result.code, result.stderr.strip())
+    return result.stdout
