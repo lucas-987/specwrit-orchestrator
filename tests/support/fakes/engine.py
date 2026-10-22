@@ -28,7 +28,7 @@ class FakeEngine:
 
     `maintenance_exit_codes` are answered in order by the maintenance runs, then zero.
     `running_names` are the containers running whatever their session: started containers join
-    them and stopped ones leave.
+    them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
     """
 
     maintenance_exit_codes: list[int] = field(default_factory=list)
@@ -54,6 +54,8 @@ class FakeEngine:
         self._require(session, role)
         self.running_names.discard(container_name(session, role))
         self.stopped.append(Stopped(session, role, grace))
+        if role is ContainerRole.SIDECAR:
+            del self._present[(session, role)]
 
     async def remove(self, session: SessionId, role: ContainerRole) -> None:
         self._require(session, role)

@@ -86,6 +86,17 @@ async def test_a_stop_is_recorded_with_its_session_and_grace_period() -> None:
     assert await engine.containers() == [container()]
 
 
+async def test_a_stopped_sidecar_is_removed_as_the_real_engine_does() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container(role=ContainerRole.SIDECAR)))
+
+    await engine.stop(SessionId("ALPHA-10"), ContainerRole.SIDECAR, GRACE)
+
+    assert engine.stopped == [Stopped(SessionId("ALPHA-10"), ContainerRole.SIDECAR, GRACE)]
+    assert engine.removed == []
+    assert await engine.containers() == []
+
+
 async def test_a_removed_container_is_no_longer_listed_and_its_name_is_free() -> None:
     engine = FakeEngine()
     await engine.start(spec(container()))
