@@ -277,6 +277,65 @@ def test_removing_an_action_that_is_not_pending_changes_nothing(store: Store) ->
     assert stored.pending_tracker_actions == (SUBMIT,)
 
 
+def test_a_refusal_is_counted_on_the_pending_move_and_on_no_other_action(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT, BLOCK)))
+
+    store.record_refusal(SESSION, Attempt(1), BLOCK)
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (SUBMIT, COMMENT, replace(BLOCK, refusals=1))
+
+
+def test_each_refusal_of_a_move_adds_one_to_its_count(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
+
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=1))
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (replace(SUBMIT, refusals=2),)
+
+
+def test_the_refusals_of_two_pending_moves_are_counted_apart(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, BLOCK)))
+
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_refusal(SESSION, Attempt(1), BLOCK)
+    store.record_refusal(SESSION, Attempt(1), replace(BLOCK, refusals=1))
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (
+        replace(SUBMIT, refusals=1),
+        replace(BLOCK, refusals=2),
+    )
+
+
+def test_a_refusal_of_a_move_that_is_not_pending_changes_nothing(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
+
+    store.record_refusal(SESSION, Attempt(1), BLOCK)
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (SUBMIT,)
+
+
+def test_a_refusal_of_an_unknown_attempt_is_refused(store: Store) -> None:
+    with pytest.raises(NoSuchAttempt) as caught:
+        store.record_refusal(SESSION, Attempt(1), SUBMIT)
+
+    assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(1))
+
+
+def test_a_move_removed_once_made_takes_its_count_with_it(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, BLOCK)))
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+
+    store.remove_pending(SESSION, Attempt(1), replace(SUBMIT, refusals=1))
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (BLOCK,)
+
+
 def test_removing_an_action_of_an_unknown_attempt_is_refused(store: Store) -> None:
     with pytest.raises(NoSuchAttempt) as caught:
         store.remove_pending(SESSION, Attempt(1), SUBMIT)

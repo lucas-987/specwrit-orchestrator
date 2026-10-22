@@ -7,7 +7,7 @@ from typing import Protocol
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
 from orchestrator.core.model.decision import Decision, Severity
 from orchestrator.core.model.snapshot import Hold, Pause
-from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.tracker_actions import MoveTicket, TrackerAction
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
 
 
@@ -92,9 +92,11 @@ class Store(Protocol):
     the last attempt of its session (1 for the first), and a record in a non-terminal state must
     be the only one of its project's milestone: `save_attempt` raises `AttemptRefused` otherwise
     and stores nothing. `remove_pending` drops the first pending action equal to the one given,
-    none when it is not pending; `remove_pending` and `record_transition` raise `NoSuchAttempt`
-    for an unknown attempt. `mark_sent` and `mark_failed` raise `NoSuchNotification` for an
-    unknown id.
+    none when it is not pending; `record_refusal` adds one to the `refusals` of the first pending
+    action equal to the move given, none when it is not pending, so a move is found by the count
+    it had when it was read; `remove_pending`, `record_refusal` and `record_transition` raise
+    `NoSuchAttempt` for an unknown attempt. `mark_sent` and `mark_failed` raise
+    `NoSuchNotification` for an unknown id.
 
     A durable store also enforces the rules of its tables, which the in-memory fake does not:
     `set_pause` refuses a manual pause that has an `until` and a usage-limit pause without one,
@@ -109,6 +111,8 @@ class Store(Protocol):
     def remove_pending(
         self, session: SessionId, attempt: Attempt, action: TrackerAction
     ) -> None: ...
+
+    def record_refusal(self, session: SessionId, attempt: Attempt, move: MoveTicket) -> None: ...
 
     def record_transition(
         self,

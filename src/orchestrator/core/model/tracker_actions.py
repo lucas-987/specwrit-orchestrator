@@ -10,8 +10,12 @@ from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 
 @dataclass(frozen=True, kw_only=True)
 class MoveTicket:
+    """`refusals` counts the reconciles at which the tracker refused this move while it was
+    pending."""
+
     ticket: TicketKey
     transition: TransitionKey
+    refusals: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -58,8 +58,8 @@ def opened() -> Iterator[Callable[..., sqlite3.Connection]]:
         connection.close()
 
 
-def test_the_shipped_migrations_are_numbered_1_2_3() -> None:
-    assert [m.number for m in load_migrations()] == [1, 2, 3]
+def test_the_shipped_migrations_are_numbered_1_2_3_4() -> None:
+    assert [m.number for m in load_migrations()] == [1, 2, 3, 4]
 
 
 def test_only_sql_files_of_the_migrations_folder_are_loaded(tmp_path: Path) -> None:
@@ -83,7 +83,24 @@ def test_opening_a_missing_file_creates_it_with_every_table_at_the_last_migratio
 
     assert (state_dir / "orchestrator.db").is_file()
     assert tables(conn) == TABLES
-    assert version(conn) == [(3,)]
+    assert version(conn) == [(4,)]
+
+
+def test_a_hold_stored_before_the_reason_action_refused_exists_is_kept_by_the_migration(
+    tmp_path: Path, opened: Callable[..., sqlite3.Connection]
+) -> None:
+    before = opened(tmp_path, load_migrations()[:3])
+    before.execute(
+        "INSERT INTO ticket_hold VALUES"
+        " ('ALPHA-10', 'alpha', 'orphan', '2026-10-15T12:00:00Z', '2026-10-15T11:00:00Z')"
+    )
+    before.close()
+
+    conn = opened(tmp_path)
+
+    assert conn.execute("SELECT * FROM ticket_hold").fetchall() == [
+        ("ALPHA-10", "alpha", "orphan", "2026-10-15T12:00:00Z", "2026-10-15T11:00:00Z")
+    ]
 
 
 def test_the_file_is_in_wal_mode_after_open(
@@ -102,7 +119,7 @@ def test_foreign_keys_are_on_after_open(
     assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
 
 
-@pytest.mark.parametrize("applied", [0, 1, 2], ids=["empty", "after-1", "after-2"])
+@pytest.mark.parametrize("applied", [0, 1, 2, 3], ids=["empty", "after-1", "after-2", "after-3"])
 def test_opening_a_file_left_at_an_earlier_migration_gives_the_schema_of_a_new_file(
     tmp_path: Path, opened: Callable[..., sqlite3.Connection], applied: int
 ) -> None:
@@ -113,7 +130,7 @@ def test_opening_a_file_left_at_an_earlier_migration_gives_the_schema_of_a_new_f
     conn = opened(tmp_path / "old")
 
     assert schema(conn) == schema(expected)
-    assert version(conn) == [(3,)]
+    assert version(conn) == [(4,)]
 
 
 def test_opening_an_up_to_date_file_changes_nothing(
@@ -127,7 +144,7 @@ def test_opening_an_up_to_date_file_changes_nothing(
     conn = opened(tmp_path)
 
     assert list(conn.iterdump()) == before
-    assert version(conn) == [(3,)]
+    assert version(conn) == [(4,)]
     assert conn.execute("SELECT * FROM flag").fetchall() == [
         ("kill_switch", "true", "2026-01-01T00:00:00Z")
     ]
@@ -166,7 +183,7 @@ def test_a_failing_migration_on_a_new_file_leaves_no_table_and_the_next_open_suc
     raw.close()
     conn = opened(tmp_path)
     assert tables(conn) == TABLES
-    assert version(conn) == [(3,)]
+    assert version(conn) == [(4,)]
 
 
 def test_a_failing_migration_that_ended_the_transaction_is_still_named_in_the_error(
@@ -189,14 +206,14 @@ def test_a_file_above_the_last_known_migration_is_refused_and_left_as_it_was(
     first.close()
 
     with pytest.raises(StoreError) as raised:
-        opened(tmp_path, known[:2])
+        opened(tmp_path, known[:3])
 
     assert str(raised.value) == (
-        "the store is at schema version 3, above the last known migration 2"
+        "the store is at schema version 4, above the last known migration 3"
     )
     conn = sqlite3.connect(tmp_path / "orchestrator.db")
     assert schema(conn) == before
-    assert version(conn) == [(3,)]
+    assert version(conn) == [(4,)]
     conn.close()
 
 
@@ -283,4 +300,4 @@ def test_two_opens_racing_on_an_old_file_both_succeed_with_the_schema_of_a_new_f
     for thread in threads:
         thread.join()
 
-    assert outcomes == [(expected, [(3,)]), (expected, [(3,)])]
+    assert outcomes == [(expected, [(4,)]), (expected, [(4,)])]

@@ -196,9 +196,36 @@ def test_the_pending_actions_of_an_attempt_are_stored_in_order_with_their_kind(
     store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
-        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit"},
+        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
         {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
     ]
+
+
+def test_the_refusals_of_a_pending_move_are_stored_with_it(conn: sqlite3.Connection) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
+
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
+        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+    ]
+
+
+def test_the_refusals_of_a_pending_move_survive_a_reopen_of_the_store(tmp_path: Path) -> None:
+    first = open_store(tmp_path)
+    store = SqliteStore(first, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=1))
+    first.close()
+
+    second = open_store(tmp_path)
+    [stored] = SqliteStore(second, NO_REDACTION, FakeClock()).attempts(ALPHA)
+    second.close()
+
+    assert stored.pending_tracker_actions == (replace(SUBMIT, refusals=2),)
 
 
 def test_a_secret_in_an_attempt_is_stored_redacted(

@@ -301,6 +301,7 @@ def test_the_hold_reasons_and_pause_causes_are_those_of_the_data_model() -> None
         "cancelled",
         "orphan",
         "publish_failed",
+        "action_refused",
     ]
     assert [cause.value for cause in PauseCause] == ["manual", "usage_limit"]
 

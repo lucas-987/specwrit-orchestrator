@@ -51,6 +51,7 @@ def tracker_action_json(action: TrackerAction) -> Json:
             "kind": "transition",
             "ticket": str(action.ticket),
             "transition": action.transition.value,
+            "refusals": action.refusals,
         }
     return {"kind": "comment", "issue": str(action.issue), "text": action.text}
 
@@ -58,7 +59,9 @@ def tracker_action_json(action: TrackerAction) -> Json:
 def tracker_action_from_json(data: Mapping[str, Any]) -> TrackerAction:
     if data["kind"] == "transition":
         return MoveTicket(
-            ticket=TicketKey(data["ticket"]), transition=TransitionKey(data["transition"])
+            ticket=TicketKey(data["ticket"]),
+            transition=TransitionKey(data["transition"]),
+            refusals=data.get("refusals", 0),
         )
     return PostComment(issue=TicketKey(data["issue"]), text=data["text"])
 

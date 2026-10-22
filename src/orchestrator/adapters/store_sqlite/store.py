@@ -33,7 +33,7 @@ from orchestrator.core.model.attempts import (
 from orchestrator.core.model.decision import Decision, MilestonePhase, Severity
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.tracker_actions import MoveTicket, TrackerAction
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import (
@@ -204,22 +204,34 @@ class SqliteStore:
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
         wanted = self._redactor.redact_value(tracker_action_json(action))
         with self._write():
-            row = self._conn.execute(
-                "SELECT pending_tracker_actions_json FROM attempt"
-                " WHERE session = ? AND attempt = ?",
-                (str(session), attempt.number),
-            ).fetchone()
-            if row is None:
-                raise NoSuchAttempt(session, attempt)
-            pending: list[Any] = json.loads(row[0])
-            if wanted not in pending:
-                return
-            pending.remove(wanted)
-            self._conn.execute(
-                "UPDATE attempt SET pending_tracker_actions_json = ?"
-                " WHERE session = ? AND attempt = ?",
-                (json.dumps(pending, separators=(",", ":")), str(session), attempt.number),
-            )
+            pending = self._pending(session, attempt)
+            if wanted in pending:
+                pending.remove(wanted)
+                self._store_pending(session, attempt, pending)
+
+    def record_refusal(self, session: SessionId, attempt: Attempt, move: MoveTicket) -> None:
+        wanted = tracker_action_json(move)
+        with self._write():
+            pending = self._pending(session, attempt)
+            if wanted in pending:
+                pending[pending.index(wanted)] = wanted | {"refusals": move.refusals + 1}
+                self._store_pending(session, attempt, pending)
+
+    def _pending(self, session: SessionId, attempt: Attempt) -> list[Any]:
+        row = self._conn.execute(
+            "SELECT pending_tracker_actions_json FROM attempt WHERE session = ? AND attempt = ?",
+            (str(session), attempt.number),
+        ).fetchone()
+        if row is None:
+            raise NoSuchAttempt(session, attempt)
+        pending: list[Any] = json.loads(row[0])
+        return pending
+
+    def _store_pending(self, session: SessionId, attempt: Attempt, pending: list[Any]) -> None:
+        self._conn.execute(
+            "UPDATE attempt SET pending_tracker_actions_json = ? WHERE session = ? AND attempt = ?",
+            (json.dumps(pending, separators=(",", ":")), str(session), attempt.number),
+        )
 
     def record_transition(
         self,

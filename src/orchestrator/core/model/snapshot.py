@@ -63,6 +63,7 @@ class HoldReason(StrEnum):
     CANCELLED = "cancelled"
     ORPHAN = "orphan"
     PUBLISH_FAILED = "publish_failed"
+    ACTION_REFUSED = "action_refused"
 
 
 @dataclass(frozen=True, kw_only=True)

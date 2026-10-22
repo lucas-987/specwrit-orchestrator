@@ -342,7 +342,8 @@ def test_an_attempt_with_transitions_cannot_be_deleted(conn: sqlite3.Connection)
 
 
 @pytest.mark.parametrize(
-    "reason", ["budget_exhausted", "timed_out", "cancelled", "orphan", "publish_failed"]
+    "reason",
+    ["budget_exhausted", "timed_out", "cancelled", "orphan", "publish_failed", "action_refused"],
 )
 def test_ticket_hold_accepts_each_reason(conn: sqlite3.Connection, reason: str) -> None:
     insert(conn, "ticket_hold", hold(reason=reason))
