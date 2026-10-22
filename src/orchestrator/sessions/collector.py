@@ -5,7 +5,7 @@ import dataclasses
 from datetime import timedelta
 
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
-from orchestrator.core.model.values import ProjectId
+from orchestrator.core.model.values import ProjectId, SessionId
 from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuchContainer
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import Store
@@ -16,7 +16,8 @@ class SessionCollector:
     """Follows the runner's output into `output.log` until the container ends, reads its exit
     code, writes `exit` and `meta.json`, and moves the attempt to `collecting` in the store
     with its exit code and end time. Only then are the runner and the sidecar removed, the
-    runner first: what the outcome is read from is kept before anything is destroyed. A sidecar
+    runner first: what the outcome is read from is kept before anything is destroyed. Both
+    removals are attempted even when the first fails, and the first error is raised. A sidecar
     already gone is no failure. The outcome is not computed here: the next reconcile does."""
 
     def __init__(
@@ -49,7 +50,20 @@ class SessionCollector:
         self._store.record_transition(
             session, attempt, AttemptState.COLLECTING, now, "container exited"
         )
-        await self._engine.remove(session, ContainerRole.RUNNER)
-        with contextlib.suppress(NoSuchContainer):
-            await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
+        await self._remove_both(session)
         return collecting
+
+    async def _remove_both(self, session: SessionId) -> None:
+        """Both removals are attempted whatever the first does; the first error is raised."""
+        failure: Exception | None = None
+        try:
+            await self._engine.remove(session, ContainerRole.RUNNER)
+        except Exception as error:
+            failure = error
+        try:
+            with contextlib.suppress(NoSuchContainer):
+                await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
+        except Exception as error:
+            failure = failure or error
+        if failure is not None:
+            raise failure

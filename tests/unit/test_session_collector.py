@@ -1,7 +1,7 @@
 import dataclasses
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -238,7 +238,7 @@ class RunnerAlreadyGone(FakeEngine):
         raise NoSuchContainer(SESSION, role)
 
 
-async def test_a_runner_that_cannot_be_removed_leaves_the_attempt_collecting(
+async def test_a_runner_that_cannot_be_removed_still_has_the_sidecar_stopped(
     tmp_path: Path,
 ) -> None:
     session = await a_session(tmp_path, RunnerAlreadyGone(output=THREE_LINES))
@@ -246,8 +246,55 @@ async def test_a_runner_that_cannot_be_removed_leaves_the_attempt_collecting(
     with pytest.raises(NoSuchContainer):
         await session.collect()
 
-    assert [r.state for r in session.store.attempts(ALPHA)] == [AttemptState.COLLECTING]
+    assert session.store.attempts(ALPHA) == (
+        dataclasses.replace(
+            session.running, state=AttemptState.COLLECTING, exit_code=0, ended_at=LATER
+        ),
+    )
     assert session.read("exit") == "0\n"
+    assert session.engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
+
+
+@dataclass
+class BothRemovalsFail(FakeEngine):
+    attempted: list[str] = field(default_factory=list)
+
+    async def remove(self, session: object, role: ContainerRole) -> None:
+        self.attempted.append("remove runner")
+        raise EngineUnavailable("runner removal failed")
+
+    async def stop(self, session: object, role: ContainerRole, grace: timedelta) -> None:
+        self.attempted.append("stop sidecar")
+        raise EngineUnavailable("sidecar stop failed")
+
+
+async def test_when_both_removals_fail_the_first_error_is_raised(tmp_path: Path) -> None:
+    engine = BothRemovalsFail(output=THREE_LINES)
+    session = await a_session(tmp_path, engine)
+
+    with pytest.raises(EngineUnavailable, match=r"^runner removal failed$"):
+        await session.collect()
+
+    assert engine.attempted == ["remove runner", "stop sidecar"]
+
+
+@dataclass
+class WaitFails(FakeEngine):
+    async def wait(self, session: object, role: ContainerRole) -> int:
+        raise NoSuchContainer(SESSION, role)
+
+
+async def test_a_wait_that_fails_after_the_follow_changes_nothing_else(tmp_path: Path) -> None:
+    session = await a_session(tmp_path, WaitFails(output=THREE_LINES))
+
+    with pytest.raises(NoSuchContainer):
+        await session.collect()
+
+    assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
+    assert not (session.state_dir / DIRECTORY / "exit").exists()
+    assert session.store.attempts(ALPHA) == (session.running,)
+    assert session.engine.removed == []
+    assert session.engine.stopped == []
 
 
 @dataclass

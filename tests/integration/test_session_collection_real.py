@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import re
@@ -178,10 +179,9 @@ async def test_the_output_on_the_error_stream_is_kept_too_with_its_timestamp(
 
     await collection.collector.collect(ALPHA, collection.running)
 
-    assert without_timestamps(lines_of(collection.directory / "output.log")) == [
-        "on-out",
-        "on-err",
-    ]
+    lines = lines_of(collection.directory / "output.log")
+    assert without_timestamps(lines) == ["on-out", "on-err"]
+    assert lines[0].split(" ")[0] < lines[1].split(" ")[0]
 
 
 async def test_after_collection_the_store_holds_the_attempt_collecting_and_the_meta_describes_it(
@@ -192,18 +192,29 @@ async def test_after_collection_the_store_holds_the_attempt_collecting_and_the_m
     await collection.collector.collect(ALPHA, collection.running)
 
     [stored] = SqliteStore(collection.conn, Redactor(frozenset(), ()), FakeClock()).attempts(ALPHA)
-    meta = json.loads((collection.directory / "meta.json").read_text())
-    assert (stored.state, stored.exit_code, stored.ended_at is not None) == (
-        AttemptState.COLLECTING,
-        3,
-        True,
+    ended_at = FakeClock().now()
+    expected = dataclasses.replace(
+        collection.running, state=AttemptState.COLLECTING, exit_code=3, ended_at=ended_at
     )
-    assert (meta["state"], meta["exit_code"], meta["image"], meta["argv"]) == (
-        "collecting",
-        3,
-        "agent-runner",
-        ["claude", "-p"],
-    )
+    assert stored == expected
+    assert json.loads((collection.directory / "meta.json").read_text()) == {
+        "session": str(collection.session),
+        "attempt": 1,
+        "ticket": "ALPHA-10",
+        "milestone": "M1",
+        "situation": "start_ticket",
+        "state": "collecting",
+        "profile": "work",
+        "image": "agent-runner",
+        "argv": ["claude", "-p"],
+        "requested_at": collection.running.requested_at.isoformat(),
+        "started_at": None,
+        "ended_at": ended_at.isoformat(),
+        "exit_code": 3,
+        "outcome_reason": None,
+        "container_id": None,
+        "sidecar_id": None,
+    }
 
 
 async def test_a_maintenance_container_exiting_with_1_answers_1_and_keeps_its_output(
