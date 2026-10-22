@@ -58,6 +58,7 @@ timeout = 30
 pythonpath = ["tests"]
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
+    "slow: needs a real container engine; skipped without one unless REQUIRE_SLOW_TESTS is set",
 ]
 
 [tool.coverage.run]
