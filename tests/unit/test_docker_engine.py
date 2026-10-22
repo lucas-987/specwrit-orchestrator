@@ -1,7 +1,7 @@
 import logging
 import stat
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -120,6 +120,14 @@ async def test_stop_rounds_a_fractional_grace_up() -> None:
     await engine_over(cli).stop(SESSION, ContainerRole.SIDECAR, timedelta(seconds=1.2))
 
     assert cli.calls == [(["stop", "--time", "2", "sidecar-ALPHA-10"], timedelta(seconds=32))]
+
+
+async def test_stop_with_no_grace_asks_for_zero_seconds_and_waits_the_default() -> None:
+    cli = ScriptedCli()
+
+    await engine_over(cli).stop(SESSION, ContainerRole.RUNNER, timedelta(0))
+
+    assert cli.calls == [(["stop", "--time", "0", "runner-ALPHA-10"], DEFAULT_TIMEOUT)]
 
 
 async def test_remove_removes_the_container_by_name() -> None:
@@ -288,3 +296,19 @@ async def test_the_argument_list_of_each_call_is_logged(
         logged("rm", "runner-ALPHA-10"),
         logged("ps", "--format", "{{.Names}}"),
     ]
+
+
+async def test_the_value_of_an_environment_entry_of_the_spec_is_not_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    binary = tmp_path / "docker"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    spec = replace(SPEC, env={"TOKEN": "s3cret"})
+
+    with caplog.at_level(logging.INFO):
+        await DockerEngine(DockerCli(str(binary))).start(spec)
+
+    (record,) = caplog.records
+    assert "-e', 'TOKEN=<hidden>'" in record.getMessage()
+    assert "s3cret" not in record.getMessage()

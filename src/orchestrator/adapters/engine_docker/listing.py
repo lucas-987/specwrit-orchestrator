@@ -47,6 +47,8 @@ def _row(line: str) -> dict[str, Any]:
 
 
 def _labels(text: str) -> dict[str, str]:
+    # `docker ps` joins the labels with commas and does not escape them: a value holding a
+    # comma is cut. The values read here are identifiers and numbers, which hold none.
     pairs = (entry.partition("=") for entry in text.split(",") if entry)
     return {key: value for key, _, value in pairs}
 

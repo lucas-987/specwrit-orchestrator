@@ -25,8 +25,9 @@ class Cli(Protocol):
 
 class DockerCli:
     """Runs `binary` with an argument list, never through a shell. Without `environ` the
-    process environment is inherited, `DOCKER_HOST` included. The argument list is logged:
-    secrets never reach it, they go through an env file."""
+    process environment is inherited, `DOCKER_HOST` included. The argument list is logged with
+    the value of each `-e NAME=VALUE` hidden, so a secret handed over by mistake in `env` is
+    not written; secrets go through an env file."""
 
     def __init__(self, binary: str = "docker", environ: Mapping[str, str] | None = None) -> None:
         self._binary = binary
@@ -34,7 +35,7 @@ class DockerCli:
 
     async def run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         command = [self._binary, *args]
-        logger.info("docker call: %s", command)
+        logger.info("docker call: %s", _without_env_values(command))
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -57,14 +58,21 @@ class DockerCli:
         except asyncio.CancelledError:
             await _kill(process)
             raise
-        assert process.returncode is not None
         return Completed(
-            process.returncode,
-            stdout.decode("utf-8", errors="replace"),
-            stderr.decode("utf-8", errors="replace"),
+            await process.wait(),
+            stdout.decode(errors="replace"),
+            stderr.decode(errors="replace"),
         )
 
 
 async def _kill(process: asyncio.subprocess.Process) -> None:
     process.kill()
     await process.wait()
+
+
+def _without_env_values(command: Sequence[str]) -> list[str]:
+    shown = list(command)
+    for index, argument in enumerate(shown[:-1]):
+        if argument == "-e" and "=" in shown[index + 1]:
+            shown[index + 1] = shown[index + 1].partition("=")[0] + "=<hidden>"
+    return shown
