@@ -22,10 +22,10 @@ from orchestrator.core.model.decision import (
 from orchestrator.core.model.snapshot import Hold, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, Refused, TrackerAction
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
-from orchestrator.core.model.workflow import MOVES
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import NoSuchAttempt, NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
+from orchestrator.execution.moves import log_move_made
 
 logger = logging.getLogger(__name__)
 
@@ -228,18 +228,7 @@ class _Run:
             return not isinstance(await self._tracker.comment(action.issue, action.text), Refused)
         if isinstance(await self._tracker.move(action.ticket, action.transition), Refused):
             return False
-        move = next(move for move in MOVES if move.name is action.transition)
-        logger.info(
-            "ticket.transitioned",
-            extra={
-                "event": "ticket.transitioned",
-                "project": str(self._project),
-                "ticket": str(action.ticket),
-                "transition": action.transition.value,
-                "from": move.source.value,
-                "to": move.target.value,
-            },
-        )
+        log_move_made(self._project, action)
         return True
 
     def _pending(
