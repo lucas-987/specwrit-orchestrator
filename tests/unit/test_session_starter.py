@@ -58,6 +58,24 @@ class FailingStart(FakeEngine):
 
 
 @dataclass
+class FailingProbe(FakeEngine):
+    """The engine stops answering while the readiness probe runs."""
+
+    async def run_maintenance(self, spec: ContainerSpec) -> int:
+        await super().run_maintenance(spec)
+        raise EngineUnavailable("the probe went unanswered")
+
+
+@dataclass
+class FailingStartAndStop(FailingStart):
+    """The runner start fails and so does the removal of the sidecar."""
+
+    async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        await super().stop(session, role, grace)
+        raise EngineUnavailable("the removal failed")
+
+
+@dataclass
 class SlowProbes(FakeEngine):
     """Each readiness probe takes `duration` and fails."""
 
@@ -198,7 +216,42 @@ async def test_a_probe_that_does_not_answer_before_the_timeout_ends_the_wait() -
 
     assert result == NOT_READY
     assert len(engine.maintenance) == 1
+    assert time.slept == []
     assert engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
+
+
+async def test_a_cancelled_start_removes_the_sidecar_and_stays_cancelled() -> None:
+    engine = HangingProbe()
+    task = asyncio.create_task(starter(engine, ManualTime()).start(sidecar_request()))
+    while not engine.maintenance:
+        await asyncio.sleep(0)
+
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine.calls == ["start sidecar", "run maintenance", "stop sidecar"]
+    assert engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
+    assert await engine.containers() == []
+
+
+async def test_an_engine_failing_during_the_probe_removes_the_sidecar_and_is_reported() -> None:
+    engine = FailingProbe()
+
+    with pytest.raises(EngineUnavailable, match="the probe went unanswered"):
+        await starter(engine, ManualTime()).start(sidecar_request())
+
+    assert engine.calls == ["start sidecar", "run maintenance", "stop sidecar"]
+    assert await engine.containers() == []
+
+
+async def test_a_removal_that_fails_does_not_hide_the_error_that_led_to_it() -> None:
+    engine = FailingStartAndStop(role=ContainerRole.RUNNER)
+
+    with pytest.raises(EngineUnavailable, match="the engine went away"):
+        await starter(engine, ManualTime()).start(sidecar_request())
+
+    assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
 
 
 async def test_a_sidecar_gone_by_itself_is_not_an_error_when_the_attempt_fails() -> None:
@@ -230,12 +283,15 @@ async def test_a_profile_without_a_sidecar_ignores_the_sidecar_settings() -> Non
     assert (result, engine.calls) == (STARTED, ["start runner"])
 
 
-async def test_a_sidecar_refused_at_start_fails_the_attempt_and_starts_no_runner() -> None:
+async def an_engine_holding(role: ContainerRole, image: str) -> FakeEngine:
     engine = FakeEngine()
-    await engine.start(
-        ContainerSpec(container=labels(1, ContainerRole.SIDECAR), image="dind", argv=())
-    )
+    await engine.start(ContainerSpec(container=labels(1, role), image=image, argv=()))
     engine.calls.clear()
+    return engine
+
+
+async def test_a_sidecar_refused_at_start_fails_the_attempt_and_starts_no_runner() -> None:
+    engine = await an_engine_holding(ContainerRole.SIDECAR, "dind")
 
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
@@ -247,11 +303,7 @@ async def test_a_sidecar_refused_at_start_fails_the_attempt_and_starts_no_runner
 
 
 async def test_a_runner_refused_at_start_fails_the_attempt_and_removes_the_sidecar() -> None:
-    engine = FakeEngine()
-    await engine.start(
-        ContainerSpec(container=labels(1, ContainerRole.RUNNER), image="other", argv=())
-    )
-    engine.calls.clear()
+    engine = await an_engine_holding(ContainerRole.RUNNER, "other")
 
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
@@ -264,10 +316,7 @@ async def test_a_runner_refused_at_start_fails_the_attempt_and_removes_the_sidec
 
 
 async def test_a_runner_refused_without_a_sidecar_fails_the_attempt() -> None:
-    engine = FakeEngine()
-    await engine.start(
-        ContainerSpec(container=labels(1, ContainerRole.RUNNER), image="other", argv=())
-    )
+    engine = await an_engine_holding(ContainerRole.RUNNER, "other")
 
     result = await starter(engine, ManualTime()).start(a_request())
 
