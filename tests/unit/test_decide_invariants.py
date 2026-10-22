@@ -24,7 +24,7 @@ from orchestrator.core.model.decision import (
     StopSession,
     TrackerStep,
 )
-from orchestrator.core.model.snapshot import PullRequestState, Snapshot, Ticket
+from orchestrator.core.model.snapshot import HoldReason, PullRequestState, Snapshot, Ticket
 from orchestrator.core.model.tracker_actions import MoveTicket
 from orchestrator.core.model.values import Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import MOVES, TransitionKey, WorkflowState
@@ -366,3 +366,27 @@ def test_the_decision_lists_one_phase_per_milestone(scenario: Scenario) -> None:
     assert set(decision.phases) == {milestone.key for milestone in snapshot.milestones}
     assert len(decision.phases) == len(snapshot.milestones)
     assert all(isinstance(phase, MilestonePhase) for phase in decision.phases.values())
+
+
+@PROPERTY
+@given(scenarios())
+def test_a_ticket_is_held_for_refusals_only_by_a_move_made_again_and_refused_enough(
+    scenario: Scenario,
+) -> None:
+    snapshot, config = scenario
+    decision = decide(snapshot, config)
+    limit = config.move_refusals_before_hold
+    refused_enough = {
+        action.action.ticket
+        for action in decision.actions
+        if isinstance(action, ReapplyStep)
+        and isinstance(action.action, MoveTicket)
+        and action.action.refusals >= limit
+    }
+    held = [
+        action.ticket
+        for action in decision.actions
+        if isinstance(action, HoldTicket) and action.hold is HoldReason.ACTION_REFUSED
+    ]
+    assert set(held) <= refused_enough
+    assert len(held) == len(set(held))

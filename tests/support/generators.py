@@ -146,7 +146,13 @@ def _owed(rng: Random, keys: tuple[str, ...], calm: bool) -> tuple[TrackerAction
     for _ in range(0 if calm and not _chance(rng, 4) else rng.randint(0, 3)):
         issue = TicketKey(rng.choice(issues))
         if rng.randrange(2) == 0:
-            actions.append(MoveTicket(ticket=issue, transition=rng.choice(_PENDING_TRANSITIONS)))
+            actions.append(
+                MoveTicket(
+                    ticket=issue,
+                    transition=rng.choice(_PENDING_TRANSITIONS),
+                    refusals=rng.choice((0, 0, 1, 2, 3, 4)),
+                )
+            )
         else:
             actions.append(PostComment(issue=issue, text=rng.choice(_COMMENTS)))
     return tuple(actions)
