@@ -118,10 +118,10 @@ async def test_the_output_is_decoded_as_utf8_and_an_invalid_byte_is_replaced(
     assert result == Completed(code=0, stdout="caf\u00e9 \ufffd\n", stderr="\ufffd err")
 
 
-async def test_the_program_has_no_input_to_wait_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_the_program_has_no_input_to_wait_for(tmp_path: Path) -> None:
     """An inherited standard input that never closes would hang `cat` until the timeout."""
+    # Pytest's default capture already points fd 0 at an empty input, which would hide an
+    # inherited stdin; the swap makes fd 0 an open pipe that never delivers data nor EOF.
     read_end, write_end = os.pipe()
     saved = os.dup(0)
     os.dup2(read_end, 0)

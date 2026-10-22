@@ -310,5 +310,15 @@ async def test_the_value_of_an_environment_entry_of_the_spec_is_not_logged(
         await DockerEngine(DockerCli(str(binary))).start(spec)
 
     (record,) = caplog.records
-    assert "-e', 'TOKEN=<hidden>'" in record.getMessage()
-    assert "s3cret" not in record.getMessage()
+    assert [(record.levelno, record.getMessage())] == [
+        (
+            logging.INFO,
+            f"docker call: ['{binary}', 'run', '-d', '--name', 'runner-ALPHA-10', "
+            "'-e', 'TOKEN=<hidden>', "
+            "'--label', 'specwrit-orchestrator.session=ALPHA-10', "
+            "'--label', 'specwrit-orchestrator.attempt=1', "
+            "'--label', 'specwrit-orchestrator.project=alpha', "
+            "'--label', 'specwrit-orchestrator.situation=start_ticket', "
+            "'--label', 'specwrit-orchestrator.role=runner', 'agent-runner', 'runner']",
+        )
+    ]
