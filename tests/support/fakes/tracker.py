@@ -107,6 +107,9 @@ class FakeTracker:
     def status_of(self, key: TicketKey) -> str:
         return self._issues[key].status
 
+    def entered_at(self, key: TicketKey) -> datetime:
+        return self._issues[key].entered_at
+
     async def statuses(self, project_key: str) -> Sequence[str]:
         self.read.append(project_key)
         return self.projects[project_key].statuses

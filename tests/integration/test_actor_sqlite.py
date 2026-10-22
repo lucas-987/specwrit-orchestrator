@@ -7,7 +7,15 @@ from pathlib import Path
 from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.core.model.attempts import AttemptState
-from orchestrator.core.model.decision import Decision, Notify, RecordOutcome, Severity
+from orchestrator.core.model.decision import (
+    Decision,
+    HoldTicket,
+    Notify,
+    ReapplyStep,
+    RecordOutcome,
+    Severity,
+)
+from orchestrator.core.model.snapshot import Hold, HoldReason
 from orchestrator.core.model.values import Attempt
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.execution.actor import Actor
@@ -67,4 +75,55 @@ async def test_two_notifications_of_one_event_and_subject_are_queued_in_the_real
         ("first", NOW),
         ("second", NOW + timedelta(microseconds=1)),
     ]
+    conn.close()
+
+
+async def test_a_refused_move_is_counted_and_its_ticket_is_held_in_the_real_store(
+    tmp_path: Path,
+) -> None:
+    conn = open_store(tmp_path)
+    clock = ManualTime()
+    store = SqliteStore(conn, Redactor(frozenset(), ()), clock)
+    tracker = FakeTracker()
+    tracker.add_issue(ALPHA_10, "Blocked", NOW)
+    delivered = replace(record(state=AttemptState.DELIVERED, pending=(SUBMIT,)), ended_at=NOW)
+    store.save_attempt(ALPHA, delivered)
+    actor = Actor(
+        tracker=tracker, store=store, clock=clock, sessions=a_steps(store=store, clock=clock)
+    )
+
+    await actor.act(
+        ALPHA,
+        Decision(
+            actions=(
+                ReapplyStep(
+                    rule="tracker.reapply",
+                    reason="still owed",
+                    action=SUBMIT,
+                    session=SESSION,
+                    attempt=Attempt(1),
+                ),
+                HoldTicket(
+                    rule="tracker.action_refused",
+                    reason="refused",
+                    ticket=ALPHA_10,
+                    hold=HoldReason.ACTION_REFUSED,
+                    state_entered_at=NOW,
+                ),
+            ),
+            phases={},
+        ),
+    )
+
+    assert store.attempts(ALPHA) == (
+        replace(delivered, pending_tracker_actions=(replace(SUBMIT, refusals=1),)),
+    )
+    assert store.holds(ALPHA) == (
+        Hold(
+            ticket=ALPHA_10,
+            reason=HoldReason.ACTION_REFUSED,
+            held_at=NOW,
+            held_state_entered_at=NOW,
+        ),
+    )
     conn.close()
