@@ -179,6 +179,17 @@ async def test_no_wait_follows_a_probe_that_used_up_the_time() -> None:
     assert time.slept == []
 
 
+async def test_no_wait_follows_a_probe_that_ends_exactly_at_the_timeout() -> None:
+    time = ManualTime()
+    engine = SlowProbes(time=time, duration=timedelta(seconds=5))
+
+    result = await starter(engine, time).start(sidecar_request(timedelta(seconds=5)))
+
+    assert result == NOT_READY
+    assert len(engine.maintenance) == 1
+    assert time.slept == []
+
+
 async def test_a_probe_that_does_not_answer_before_the_timeout_ends_the_wait() -> None:
     engine = HangingProbe()
     time = ManualTime()
@@ -274,6 +285,8 @@ async def test_an_engine_failing_at_the_runner_start_removes_the_sidecar_and_is_
         await starter(engine, ManualTime()).start(sidecar_request())
 
     assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
+    assert engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
+    assert await engine.containers() == []
 
 
 async def test_an_incomplete_sidecar_removes_the_sidecar_already_started() -> None:
@@ -285,6 +298,7 @@ async def test_an_incomplete_sidecar_removes_the_sidecar_already_started() -> No
         await starter(engine, ManualTime()).start(request)
 
     assert engine.calls == ["start sidecar", "stop sidecar"]
+    assert engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
 
 
 async def test_an_engine_failing_at_the_sidecar_start_is_reported_with_nothing_to_remove() -> None:

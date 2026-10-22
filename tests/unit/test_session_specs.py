@@ -183,6 +183,7 @@ def test_a_sidecar_without_an_image_cannot_be_specified() -> None:
         sidecar_spec(request)
 
     assert str(refused.value) == "runner.sidecar.image is required by a profile with a sidecar"
+    assert refused.value.key == "runner.sidecar.image"
 
 
 def test_a_sidecar_without_a_readiness_probe_cannot_be_probed() -> None:
