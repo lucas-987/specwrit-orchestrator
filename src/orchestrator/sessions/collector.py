@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import logging
 from datetime import timedelta
 
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
@@ -10,6 +11,8 @@ from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuc
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import Store
 from orchestrator.sessions.files import SessionFiles
+
+logger = logging.getLogger(__name__)
 
 
 class SessionCollector:
@@ -64,6 +67,13 @@ class SessionCollector:
             with contextlib.suppress(NoSuchContainer):
                 await self._engine.stop(session, ContainerRole.SIDECAR, self._stop_grace)
         except Exception as error:
-            failure = failure or error
+            if failure is None:
+                failure = error
+            else:
+                logger.warning(
+                    "collection.removal_failed",
+                    extra={"event": "collection.removal_failed", "session": str(session)},
+                    exc_info=True,
+                )
         if failure is not None:
             raise failure

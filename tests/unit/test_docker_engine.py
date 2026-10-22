@@ -9,7 +9,7 @@ import pytest
 
 from orchestrator.adapters.engine_docker.cli import Completed, DockerCli
 from orchestrator.adapters.engine_docker.engine import DockerEngine
-from orchestrator.adapters.engine_docker.errors import CommandFailed
+from orchestrator.adapters.engine_docker.errors import CommandFailed, UnrecognisedOutput
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 from orchestrator.core.ports.engine import (
@@ -347,6 +347,16 @@ async def test_wait_answers_the_exit_code_of_the_container(code: int) -> None:
 
     assert await engine_over(cli).wait(SESSION, ContainerRole.RUNNER) == code
     assert cli.streamed == [["wait", "runner-ALPHA-10"]]
+
+
+@pytest.mark.parametrize("lines", [["running"], [], ["0", "1"]], ids=["text", "none", "two"])
+async def test_wait_refuses_an_output_that_is_not_an_exit_code(lines: list[str]) -> None:
+    with pytest.raises(UnrecognisedOutput) as caught:
+        await engine_over(ScriptedCli(lines=lines)).wait(SESSION, ContainerRole.RUNNER)
+
+    assert str(caught.value) == (
+        f"docker wait answered a line that is not an exit code: {chr(10).join(lines)!r}"
+    )
 
 
 async def test_wait_of_a_container_that_is_gone_is_refused() -> None:

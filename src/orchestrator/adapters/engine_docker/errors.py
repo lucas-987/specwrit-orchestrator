@@ -9,5 +9,7 @@ class CommandFailed(Exception):
 
 
 class UnrecognisedOutput(Exception):
-    def __init__(self, line: str) -> None:
-        super().__init__(f"docker ps answered a line that is not a container: {line!r}")
+    def __init__(
+        self, line: str, *, command: str = "docker ps", expected: str = "a container"
+    ) -> None:
+        super().__init__(f"{command} answered a line that is not {expected}: {line!r}")

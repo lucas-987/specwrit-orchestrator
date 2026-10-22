@@ -8,7 +8,7 @@ from datetime import timedelta
 from orchestrator.adapters.engine_docker import labels
 from orchestrator.adapters.engine_docker.arguments import maintenance_arguments, run_arguments
 from orchestrator.adapters.engine_docker.cli import Cli, Completed
-from orchestrator.adapters.engine_docker.errors import CommandFailed
+from orchestrator.adapters.engine_docker.errors import CommandFailed, UnrecognisedOutput
 from orchestrator.adapters.engine_docker.listing import read_containers
 from orchestrator.core.model.values import SessionId
 from orchestrator.core.ports.engine import (
@@ -91,7 +91,9 @@ class DockerEngine:
     async def wait(self, session: SessionId, role: ContainerRole) -> int:
         lines: list[str] = []
         await self._stream(["wait", container_name(session, role)], session, role, lines.append)
-        return int("".join(lines))
+        if len(lines) == 1 and lines[0].isdecimal():
+            return int(lines[0])
+        raise UnrecognisedOutput("\n".join(lines), command="docker wait", expected="an exit code")
 
     async def _stream(
         self,

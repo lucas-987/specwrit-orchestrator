@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -276,6 +277,38 @@ async def test_when_both_removals_fail_the_first_error_is_raised(tmp_path: Path)
         await session.collect()
 
     assert engine.attempted == ["remove runner", "stop sidecar"]
+
+
+async def test_the_second_error_dropped_when_both_removals_fail_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = await a_session(tmp_path, BothRemovalsFail(output=THREE_LINES))
+
+    with pytest.raises(EngineUnavailable):
+        await session.collect()
+
+    [record] = [r for r in caplog.records if r.name == "orchestrator.sessions.collector"]
+    assert (record.levelno, record.getMessage()) == (logging.WARNING, "collection.removal_failed")
+    assert (record.__dict__["event"], record.__dict__["session"]) == (
+        "collection.removal_failed",
+        "ALPHA-10",
+    )
+    assert record.exc_info is not None
+    assert (record.exc_info[0], str(record.exc_info[1])) == (
+        EngineUnavailable,
+        "sidecar stop failed",
+    )
+
+
+async def test_a_single_failing_removal_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = await a_session(tmp_path, RunnerAlreadyGone(output=THREE_LINES))
+
+    with pytest.raises(NoSuchContainer):
+        await session.collect()
+
+    assert [r for r in caplog.records if r.name == "orchestrator.sessions.collector"] == []
 
 
 @dataclass
