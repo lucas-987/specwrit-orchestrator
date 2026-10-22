@@ -1,6 +1,7 @@
 """One call of the `docker` command line: an argument list, a timeout, the captured output."""
 
 import asyncio
+import contextlib
 import logging
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
@@ -104,7 +105,10 @@ async def _lines(reader: asyncio.StreamReader) -> AsyncIterator[str]:
 
 
 async def _kill(process: asyncio.subprocess.Process) -> None:
-    process.kill()
+    """Kills the program, unless it is already gone: the error that led here must not be
+    replaced by a failure to kill."""
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
     await process.wait()
 
 

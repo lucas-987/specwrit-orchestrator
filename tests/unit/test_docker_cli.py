@@ -9,7 +9,7 @@ from typing import NoReturn
 
 import pytest
 
-from orchestrator.adapters.engine_docker.cli import Completed, DockerCli
+from orchestrator.adapters.engine_docker.cli import Completed, DockerCli, _kill
 from orchestrator.adapters.engine_docker.errors import CommandFailed
 from orchestrator.core.ports.engine import EngineUnavailable
 
@@ -331,3 +331,12 @@ async def test_the_argument_list_of_a_stream_is_logged(
     assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
         (logging.INFO, f"docker call: {[binary, 'logs', '--follow', 'runner-ALPHA-10']}")
     ]
+
+
+async def test_killing_a_program_that_already_ended_is_no_failure(tmp_path: Path) -> None:
+    process = await asyncio.create_subprocess_exec(fake_docker(tmp_path, "exit 0"))
+    await process.wait()
+
+    await _kill(process)
+
+    assert process.returncode == 0
