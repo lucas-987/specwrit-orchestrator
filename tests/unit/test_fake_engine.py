@@ -219,3 +219,22 @@ async def test_a_removed_container_is_no_longer_running() -> None:
     await engine.remove(SessionId("ALPHA-10"), ContainerRole.RUNNER)
 
     assert await engine.running(["runner-ALPHA-10"]) == frozenset()
+
+
+async def test_every_call_is_remembered_in_the_order_it_was_made() -> None:
+    engine = FakeEngine()
+    sidecar = container(role=ContainerRole.SIDECAR)
+
+    await engine.start(spec(sidecar))
+    await engine.run_maintenance(spec(container(role=ContainerRole.MAINTENANCE)))
+    await engine.start(spec(container()))
+    await engine.stop(SessionId("ALPHA-10"), ContainerRole.SIDECAR, GRACE)
+    await engine.remove(SessionId("ALPHA-10"), ContainerRole.RUNNER)
+
+    assert engine.calls == [
+        "start sidecar",
+        "run maintenance",
+        "start runner",
+        "stop sidecar",
+        "remove runner",
+    ]

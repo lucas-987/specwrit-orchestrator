@@ -26,6 +26,7 @@ class Stopped:
 class FakeEngine:
     """`started`, `stopped`, `removed` and `maintenance` record the calls in order.
 
+    `calls` names every call in the order made ("start runner", "run maintenance").
     `maintenance_exit_codes` are answered in order by the maintenance runs, then zero.
     `running_names` are the containers running whatever their session: started containers join
     them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
@@ -37,12 +38,14 @@ class FakeEngine:
     removed: list[tuple[SessionId, ContainerRole]] = field(default_factory=list)
     maintenance: list[ContainerSpec] = field(default_factory=list)
     running_names: set[str] = field(default_factory=set)
+    calls: list[str] = field(default_factory=list)
     _present: dict[tuple[SessionId, ContainerRole], Container] = field(default_factory=dict)
 
     async def containers(self) -> list[Container]:
         return list(self._present.values())
 
     async def start(self, spec: ContainerSpec) -> None:
+        self.calls.append(f"start {spec.container.role}")
         identity = (spec.container.session, spec.container.role)
         if identity in self._present:
             raise ContainerExists(spec.container.session, spec.container.role)
@@ -51,6 +54,7 @@ class FakeEngine:
         self.started.append(spec)
 
     async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        self.calls.append(f"stop {role}")
         self._require(session, role)
         self.running_names.discard(container_name(session, role))
         self.stopped.append(Stopped(session, role, grace))
@@ -58,6 +62,7 @@ class FakeEngine:
             del self._present[(session, role)]
 
     async def remove(self, session: SessionId, role: ContainerRole) -> None:
+        self.calls.append(f"remove {role}")
         self._require(session, role)
         del self._present[(session, role)]
         self.running_names.discard(container_name(session, role))
@@ -67,6 +72,7 @@ class FakeEngine:
         return frozenset(names) & self.running_names
 
     async def run_maintenance(self, spec: ContainerSpec) -> int:
+        self.calls.append("run maintenance")
         self.maintenance.append(spec)
         return self.maintenance_exit_codes.pop(0) if self.maintenance_exit_codes else 0
 

@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from orchestrator.core.model.snapshot import PullRequest, PullRequestState
 from orchestrator.core.ports.codehost import CodeHost
 from orchestrator.core.ports.runtime import Clock, Heartbeat, Notifier
-from support.fakes import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier
+from support.fakes import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier, ManualTime
 
 BRANCH = "milestone-m1"
 OPEN = PullRequest(
@@ -73,3 +73,13 @@ def test_the_clock_reads_the_time_the_test_set() -> None:
     assert clock.now() == datetime(2026, 10, 15, 12, 5, tzinfo=UTC)
     clock.set(datetime(2027, 1, 1, tzinfo=UTC))
     assert clock.now() == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+async def test_a_sleep_moves_the_clock_by_what_was_asked_and_is_remembered() -> None:
+    time = ManualTime(datetime(2026, 10, 15, 12, 0, tzinfo=UTC))
+
+    await time.sleep(timedelta(seconds=1))
+    await time.sleep(timedelta(seconds=2))
+
+    assert time.now() == datetime(2026, 10, 15, 12, 0, 3, tzinfo=UTC)
+    assert time.slept == [timedelta(seconds=1), timedelta(seconds=2)]
