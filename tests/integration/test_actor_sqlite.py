@@ -14,6 +14,7 @@ from orchestrator.execution.actor import Actor
 from orchestrator.redaction import Redactor
 from support.fakes import CommentMade, FakeClock, FakeTracker, MoveMade
 from support.records import ALPHA, ALPHA_10, COMMENT, NOW, SESSION, SUBMIT, record
+from support.steps import a_steps
 
 
 async def test_two_notifications_of_one_event_and_subject_are_queued_in_the_real_outbox(
@@ -35,7 +36,9 @@ async def test_two_notifications_of_one_event_and_subject_are_queued_in_the_real
         one_time=False,
     )
 
-    await Actor(tracker=tracker, store=store, clock=clock).act(
+    await Actor(
+        tracker=tracker, store=store, clock=clock, sessions=a_steps(store=store, clock=clock)
+    ).act(
         ALPHA,
         Decision(
             actions=(

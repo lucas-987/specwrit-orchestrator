@@ -72,6 +72,7 @@ from support.records import (
     SUBMIT,
     record,
 )
+from support.steps import a_steps
 
 LATER = NOW + timedelta(hours=2)
 LATEST = NOW + timedelta(hours=5)
@@ -187,10 +188,13 @@ def an_actor(
     store: FakeStore | None = None,
     clock: FakeClock | None = None,
 ) -> Actor:
+    store = store or FakeStore()
+    clock = clock or FakeClock()
     return Actor(
         tracker=tracker or FakeTracker(),
-        store=store or FakeStore(),
-        clock=clock or FakeClock(),
+        store=store,
+        clock=clock,
+        sessions=a_steps(store=store, clock=clock),
     )
 
 
@@ -649,7 +653,7 @@ async def test_one_decision_made_is_logged_per_action_with_its_rule_and_reason(
     end = EndPause(rule="project.resume", reason="the pause has passed")
     told = notify("ticket.held", rule="ticket.held", reason="orphan")
 
-    await act(an_actor(), end, stop, told)
+    await act(an_actor(store=stored(collecting())), end, stop, told)
 
     assert [
         (r.levelno, fields(r, "project", "rule", "reason")) for r in logged(caplog, "decision.made")
@@ -658,23 +662,6 @@ async def test_one_decision_made_is_logged_per_action_with_its_rule_and_reason(
         (logging.INFO, ("alpha", "session.timeout", "ALPHA-10-a1 ran 3h")),
         (logging.INFO, ("alpha", "ticket.held", "orphan")),
     ]
-
-
-async def test_a_session_stop_is_left_to_the_session_steps() -> None:
-    store = stored(collecting())
-
-    await act(
-        an_actor(store=store),
-        StopSession(
-            rule="session.timeout",
-            reason="ran too long",
-            session=SESSION,
-            attempt=Attempt(1),
-            cause=StopCause.TIMEOUT,
-        ),
-    )
-
-    assert store.attempts(ALPHA) == (collecting(),)
 
 
 # --- holds and pauses

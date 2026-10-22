@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.errors import JiraError
-from orchestrator.core.model.attempts import AttemptRecord
 from orchestrator.core.model.decision import (
     Action,
     Decision,
@@ -18,14 +17,17 @@ from orchestrator.core.model.decision import (
     ReapplyStep,
     RecordOutcome,
     ReleaseHold,
+    StopSession,
 )
 from orchestrator.core.model.snapshot import Hold, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, Refused, TrackerAction
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.store import NoSuchAttempt, NotificationPayload, Store
+from orchestrator.core.ports.store import NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
+from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
+from orchestrator.execution.sessions import SessionSteps
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +38,7 @@ _ONE_TICK = timedelta(microseconds=1)
 
 
 class Actor:
-    """`act` executes the actions of a decision in order, except the starts and stops of
-    sessions.
+    """`act` executes the actions of a decision in order.
 
     An outcome is stored with the tracker actions it owes in one write, before the first is
     sent; each action is removed from the record once the tracker made it. A tracker action
@@ -50,13 +51,16 @@ class Actor:
     calls at the same clock instant are not guarded: the outbox, unique on event, subject and
     creation time, would refuse the second."""
 
-    def __init__(self, *, tracker: Tracker, store: Store, clock: Clock) -> None:
+    def __init__(
+        self, *, tracker: Tracker, store: Store, clock: Clock, sessions: SessionSteps
+    ) -> None:
         self._tracker = tracker
         self._store = store
         self._clock = clock
+        self._sessions = sessions
 
     async def act(self, project: ProjectId, decision: Decision) -> None:
-        run = _Run(self._tracker, self._store, self._clock, project)
+        run = _Run(self._tracker, self._store, self._clock, self._sessions, project)
         for action in decision.actions:
             logger.info(
                 "decision.made",
@@ -71,10 +75,18 @@ class Actor:
 
 
 class _Run:
-    def __init__(self, tracker: Tracker, store: Store, clock: Clock, project: ProjectId) -> None:
+    def __init__(
+        self,
+        tracker: Tracker,
+        store: Store,
+        clock: Clock,
+        sessions: SessionSteps,
+        project: ProjectId,
+    ) -> None:
         self._tracker = tracker
         self._store = store
         self._clock = clock
+        self._sessions = sessions
         self._project = project
         self._failed: set[_AttemptKey] = set()
         self._last_queued: datetime | None = None
@@ -85,6 +97,8 @@ class _Run:
                 await self._record(action)
             case ReapplyStep():
                 await self._reapply(action)
+            case StopSession():
+                await self._sessions.stop(self._project, action)
             case DropPending():
                 self._drop(action)
             case HoldTicket():
@@ -99,7 +113,7 @@ class _Run:
                 self._notify(action)
 
     async def _record(self, action: RecordOutcome) -> None:
-        stored = self._attempt(action.session, action.attempt)
+        stored = stored_attempt(self._store, self._project, action.session, action.attempt)
         self._store.save_attempt(
             self._project,
             dataclasses.replace(
@@ -202,12 +216,6 @@ class _Run:
             NotificationPayload(action.message or action.reason),
             now,
         )
-
-    def _attempt(self, session: SessionId, attempt: Attempt) -> AttemptRecord:
-        for stored in self._store.attempts(self._project):
-            if (stored.session, stored.attempt) == (session, attempt):
-                return stored
-        raise NoSuchAttempt(session, attempt)
 
     async def _make(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
         key = (session, attempt)
