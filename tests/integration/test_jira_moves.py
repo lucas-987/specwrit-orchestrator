@@ -7,6 +7,7 @@ import pytest
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.errors import (
     AnswerLost,
+    ConflictingUpdate,
     UnconfiguredProject,
     UnexpectedAnswer,
     UnrecognisedAnswer,
@@ -348,6 +349,25 @@ async def test_a_transition_the_tracker_does_not_accept_is_refused(
     )
 
 
+async def test_a_transition_answered_409_is_a_conflict_that_is_neither_a_refusal_nor_a_failure(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready"),
+        offered_exchange("TEST-10", ("11", "Start")),
+        transition_exchange("TEST-10", "11", status=409, body={"errorMessages": ["Conflict."]}),
+    )
+
+    with pytest.raises(ConflictingUpdate) as raised:
+        await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert (str(raised.value), c.replay.requests, c.sleeps) == (
+        'Jira answered 409 to the move "start" of "TEST-10": the update conflicts with another',
+        [read_issue(), read_transitions(), send_transition("11")],
+        [],
+    )
+
+
 @pytest.mark.parametrize("status", [200, 201, 204, 299], ids=str)
 async def test_a_transition_the_tracker_accepts_is_a_move(
     connect_project: Connect, status: int
@@ -615,6 +635,23 @@ async def test_a_comment_the_tracker_does_not_accept_is_refused(
     refused = await c.tracker.comment(TICKET, "Picked up")
 
     assert (refused, c.replay.requests) == (Refused(), [send_comment([text("Picked up")])])
+
+
+async def test_a_comment_answered_409_is_a_conflict_that_is_neither_a_refusal_nor_a_failure(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(
+        comment_exchange("TEST-10", adf("Picked up"), status=409, body={"errorMessages": ["No."]})
+    )
+
+    with pytest.raises(ConflictingUpdate) as raised:
+        await c.tracker.comment(TICKET, "Picked up")
+
+    assert (str(raised.value), c.replay.requests, c.sleeps) == (
+        'Jira answered 409 to the comment on "TEST-10": the update conflicts with another',
+        [send_comment([text("Picked up")])],
+        [],
+    )
 
 
 @pytest.mark.parametrize(

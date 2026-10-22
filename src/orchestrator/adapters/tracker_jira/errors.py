@@ -67,6 +67,15 @@ class AnswerLost(JiraError):
         self.reason = reason
 
 
+class ConflictingUpdate(JiraError):
+    """Jira answered 409 to a write: the issue was updated at the same time. It is neither a
+    refusal nor a failure of the peer; the caller keeps the write to make it again."""
+
+    def __init__(self, call: str) -> None:
+        super().__init__(f"Jira answered 409 to {call}: the update conflicts with another")
+        self.call = call
+
+
 class Unusable(Exception):
     """An answer that cannot be used; the reading turns it into `UnrecognisedAnswer`, naming the
     read. Internal to the adapter: it never reaches a caller."""

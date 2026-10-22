@@ -42,8 +42,11 @@ class Tracker(Protocol):
 
     `move` makes the transition configured under `transition` among those the issue offers,
     and sends nothing when the issue is already in a status of the target state; either way it
-    answers `Moved` with the entry time of the issue's current state. `Refused` is an issue
-    that does not offer the transition or that the tracker does not know.
+    answers `Moved` with the entry time of the issue's current state. `Refused` is a definitive
+    answer about the issue: it does not offer the transition, the tracker does not know it, or
+    it rejected the write (a 4xx other than a 401 or a 409). A tracker that does not answer, a
+    401 included, raises `PeerUnavailable`; a conflicting update (409) raises `ConflictingUpdate`.
+    Neither is a refusal.
 
     `state_of` reads one issue again, for the caller whose write got no answer: the issue's
     mapped state and the entry time of its current status, or `Refused` when the tracker does

@@ -11,12 +11,13 @@ from orchestrator.adapters.tracker_jira.changelog import (
     instant,
     status_changes,
 )
-from orchestrator.adapters.tracker_jira.errors import UnexpectedAnswer
+from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer
 from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
 NOT_FOUND = 404
+CONFLICT = 409
 LINE_BREAK = re.compile(r"\r\n|\r|\n")
 ISSUE_FIELDS = {"fields": "status,created", "expand": "changelog"}
 TARGETS = {move.name: move.target for move in MOVES}
@@ -55,12 +56,11 @@ async def move_issue(
         chosen = next((found for found in offered if normalise(found["name"]) == wanted), None)
         if chosen is None:
             return Refused()
+        call = f'the move "{transition.value}" of "{key}"'
         status = await write(
-            f"{_path(key)}/transitions",
-            {"transition": {"id": chosen["id"]}},
-            f'the move "{transition.value}" of "{key}"',
+            f"{_path(key)}/transitions", {"transition": {"id": chosen["id"]}}, call
         )
-        if not _accepted(status):
+        if not _accepted(status, call):
             return Refused()
         return Moved(entered_at=(await _state(read, key, mapping)).entered_at)
     except _IssueNotFound:
@@ -68,10 +68,9 @@ async def move_issue(
 
 
 async def post_comment(write: Writer, key: str, text: str) -> Posted | Refused:
-    status = await write(
-        f"{_path(key)}/comment", {"body": _document(text)}, f'the comment on "{key}"'
-    )
-    return Posted() if _accepted(status) else Refused()
+    call = f'the comment on "{key}"'
+    status = await write(f"{_path(key)}/comment", {"body": _document(text)}, call)
+    return Posted() if _accepted(status, call) else Refused()
 
 
 async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
@@ -101,7 +100,11 @@ def _path(key: str) -> str:
     return f"{API}/issue/{key}"
 
 
-def _accepted(status: int) -> bool:
+def _accepted(status: int, call: str) -> bool:
+    """Whether the write was made. Any other answer is a refusal, except a 409: a conflicting
+    update, to be made again, which is neither."""
+    if status == CONFLICT:
+        raise ConflictingUpdate(call)
     return 200 <= status < 300
 
 
