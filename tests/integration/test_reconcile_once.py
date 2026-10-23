@@ -563,3 +563,26 @@ def test_the_peers_are_connected_for_the_project_with_the_environment_and_the_cl
     main(["reconcile-once", "--project", "alpha", "--dry-run", "--config", str(config)], shell)
 
     assert seen == [("alpha", {"JIRA_TOKEN": "t"}, clock)]
+
+
+@pytest.mark.parametrize(
+    "xdg", [{}, {"XDG_CONFIG_HOME": "relative/dir"}], ids=["unset", "relative"]
+)
+def test_the_configuration_is_read_from_dot_config_in_the_home_directory_without_an_absolute_xdg(
+    tmp_path: Path,
+    minimal_toml: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    xdg: dict[str, str],
+) -> None:
+    directory = tmp_path / "home" / ".config" / "orchestrator"
+    directory.mkdir(parents=True)
+    written = config_file(tmp_path, minimal_toml)
+    (directory / "config.toml").write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    code = main(
+        ["reconcile-once", "--project", "alpha", "--dry-run"], a_shell(fake_peers(), environ=xdg)
+    )
+
+    assert (code, capsys.readouterr().out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
