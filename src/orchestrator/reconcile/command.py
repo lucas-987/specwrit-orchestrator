@@ -20,7 +20,7 @@ from orchestrator.core.model.values import ProjectId
 from orchestrator.core.ports.store import DecisionEntry, Store
 from orchestrator.core.rules.decide import decide
 from orchestrator.execution.actor import Actor
-from orchestrator.execution.sessions import SessionSettings, SessionSteps
+from orchestrator.execution.sessions import SessionSettings, SessionSteps, UnknownTicket
 from orchestrator.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 from orchestrator.observation.observer import ObservationFailed, ObservedProject, Observer
 from orchestrator.reconcile.digest import snapshot_digest
@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 # is journaled nothing is decided; while it is applied the decision stays journaled and what was
 # done stays done, for the next reconcile to carry on. `EngineUnavailable` is absent on purpose:
 # the observer and the session steps handle it themselves, so it does not reach this command.
+# `UnknownTicket` is listed: the tracker can forget a ticket between the observation and the start.
 _UNUSABLE = (
     PeerUnavailable,
     JiraError,
@@ -49,6 +50,7 @@ _UNUSABLE = (
     CommandFailed,
     UnrecognisedOutput,
     StoreError,
+    UnknownTicket,
 )
 
 

@@ -180,6 +180,36 @@ def test_a_peer_that_fails_while_the_decision_is_applied_leaves_it_journaled_and
     assert (tracker.written, engine.started) == ([], [])
 
 
+def test_a_ticket_the_tracker_forgets_before_the_session_starts_leaves_the_decision_journaled(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class ForgetsTheTicket(FakeTracker):
+        async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
+            return Refused()
+
+    tracker = ForgetsTheTicket()
+    with_ready_ticket(tracker)
+    engine = FakeEngine()
+    config = config_file(tmp_path, minimal_toml)
+
+    code = main(
+        ["reconcile-once", "--project", "alpha", "--config", str(config)],
+        a_shell(fake_peers(tracker, engine)),
+    )
+
+    captured = capsys.readouterr()
+    assert (code, captured.err) == (1, "the tracker does not know ALPHA-10\n")
+    assert captured.out == (
+        "decision d-1 for alpha\n"
+        "milestone M1: implementing\n"
+        "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
+        "action milestone.started: first session of M1\n"
+    )
+    [entry] = journal(tmp_path)
+    assert (entry.id, entry.dry_run) == ("d-1", False)
+    assert (tracker.written, engine.started) == ([], [])
+
+
 def test_a_dry_run_prints_every_milestone_in_the_order_of_the_decision_with_all_its_actions(
     tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
