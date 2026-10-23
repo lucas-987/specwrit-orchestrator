@@ -35,7 +35,10 @@ from orchestrator.sessions.starter import SessionStarter
 
 logger = logging.getLogger(__name__)
 
-# A peer or the store that cannot be used ends the command with its message: nothing is decided.
+# A peer or the store that cannot be used ends the command with its message. Before the decision
+# is journaled nothing is decided; while it is applied the decision stays journaled and what was
+# done stays done, for the next reconcile to carry on. `EngineUnavailable` is absent on purpose:
+# the observer and the session steps handle it themselves, so it does not reach this command.
 _UNUSABLE = (
     PeerUnavailable,
     JiraError,
@@ -83,7 +86,7 @@ async def _reconcile(config: Config, project: str, dry_run: bool, shell: Shell) 
             store = SqliteStore(conn, Redactor.from_config(config, shell.environ), shell.clock)
             await _decide_and_act(config, project, dry_run, shell, peers, store)
         finally:
-            await _abandon_followers()
+            await _abandon_session_followers()
             conn.close()
     return EXIT_OK
 
@@ -165,9 +168,11 @@ def session_steps(
     )
 
 
-async def _abandon_followers() -> None:
+async def _abandon_session_followers() -> None:
     """A session started by this command is followed to its end by the daemon, not here: the
-    tasks that follow it are cancelled before the store they write to is closed."""
+    tasks that follow it are cancelled before the store they write to is closed. Specific to the
+    one-shot command, whose event loop hosts nothing but the run and those tasks: every task
+    other than the current one is cancelled."""
     others = asyncio.all_tasks() - {asyncio.current_task()}
     for task in others:
         task.cancel()
