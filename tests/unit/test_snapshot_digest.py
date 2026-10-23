@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+
+from orchestrator.core.model.snapshot import HoldReason
 from orchestrator.reconcile.digest import snapshot_digest
 from support.snapshots import given
 
@@ -33,6 +38,59 @@ def test_the_digest_of_a_snapshot_is_the_same_in_every_process() -> None:
         snapshot_digest(snapshot)
         == "1e2e504fc7e8a606809a23915d6689ba8ddb33dc05d822c1e6af21378a6012d2"
     )
+
+
+def test_a_hold_changes_the_digest() -> None:
+    free = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    held = given().milestone("M1").ticket("ALPHA-10").ready().held(HoldReason.ORPHAN).build()
+
+    assert snapshot_digest(free) != snapshot_digest(held)
+
+
+def test_every_hold_changes_the_digest() -> None:
+    both = (
+        given()
+        .milestone("M1")
+        .ticket("ALPHA-10")
+        .held(HoldReason.ORPHAN)
+        .ticket("ALPHA-11")
+        .held(HoldReason.ORPHAN)
+        .build()
+    )
+    last = given().milestone("M1").ticket("ALPHA-10").ticket("ALPHA-11").held(HoldReason.ORPHAN)
+
+    assert snapshot_digest(both) != snapshot_digest(last.build())
+
+
+def test_the_reason_of_a_hold_changes_the_digest() -> None:
+    orphan = given().milestone("M1").ticket("ALPHA-10").held(HoldReason.ORPHAN).build()
+    timed_out = given().milestone("M1").ticket("ALPHA-10").held(HoldReason.TIMED_OUT).build()
+
+    assert snapshot_digest(orphan) != snapshot_digest(timed_out)
+
+
+def test_the_digest_is_the_same_whatever_order_the_process_iterates_its_containers_in() -> None:
+    program = (
+        "import sys; sys.path.insert(0, 'tests'); "
+        "from orchestrator.reconcile.digest import snapshot_digest; "
+        "from support.snapshots import given; "
+        "b = given().milestone('M1'); "
+        "[b.container(f'ALPHA-{n}') for n in range(40)]; "
+        "print(snapshot_digest(b.build()))"
+    )
+
+    digests = {
+        subprocess.run(
+            [sys.executable, "-c", program],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in ("1", "2", "3")
+    }
+
+    assert len(digests) == 1
 
 
 def test_the_digest_is_sixty_four_hexadecimal_characters() -> None:

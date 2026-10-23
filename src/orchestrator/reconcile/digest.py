@@ -4,7 +4,7 @@ import dataclasses
 import hashlib
 import json
 from collections.abc import Mapping, Set
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -31,16 +31,10 @@ def _plain(value: Any) -> Any:
         return value.value
     if isinstance(value, datetime):
         return value.isoformat()
-    if isinstance(value, timedelta):
-        return value.total_seconds()
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, Set):
-        return sorted((_plain(item) for item in value), key=_sort_key)
+        return sorted((_plain(item) for item in value), key=json.dumps)
     if isinstance(value, tuple | list):
         return [_plain(item) for item in value]
     return value
-
-
-def _sort_key(plain: Any) -> str:
-    return json.dumps(plain, sort_keys=True)
