@@ -15,9 +15,11 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.model.values import Attempt, SessionId, TicketKey
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
+from orchestrator.core.rules.refusals import comment_kind
+from orchestrator.core.session.outcome import ADDRESSED, publication_links
 from support.configs import a_project_config
 from support.histories import BEFORE_START
 from support.snapshots import ENTERED, SnapshotBuilder, given
@@ -61,9 +63,7 @@ def reapplied(action: MoveTicket | PostComment, what: str) -> ReapplyStep:
     )
 
 
-def drop(
-    comment: PostComment, times: int, limit: int, session: SessionId = SESSION
-) -> DropPending:
+def drop(comment: PostComment, times: int, limit: int, session: SessionId = SESSION) -> DropPending:
     return DropPending(
         rule="tracker.comment_refused",
         reason=(
@@ -132,6 +132,18 @@ def test_a_comment_refused_above_the_limit_is_dropped(times: int, limit: int) ->
     )
 
 
+def test_the_kind_of_a_comment_is_known_for_the_two_texts_the_code_leaves_pending() -> None:
+    """Any other text is told as the pull request links: the only two comments kept pending
+    are the replies to a review and the links of a publication."""
+    replies = PostComment(issue=TEN, text=ADDRESSED)
+    links = PostComment(issue=MILESTONE_ISSUE, text=publication_links(Milestone("M3"), ()))
+
+    assert (comment_kind(replies), comment_kind(links)) == (
+        "review replies",
+        "pull request links",
+    )
+
+
 def test_a_dropped_comment_whose_last_refusal_gave_no_status_says_so() -> None:
     comment = refused(REPLIES, 3, status=None)
 
@@ -141,9 +153,9 @@ def test_a_dropped_comment_whose_last_refusal_gave_no_status_says_so() -> None:
     )
 
 
-def test_a_refused_comment_on_the_milestone_issue_is_dropped_with_its_key_as_subject() -> None:
-    comment = refused(LINKS, 3, status=404)
-    builder = (
+def publishing(*owed: PostComment) -> SnapshotBuilder:
+    """The publication of M3, ended, owes `owed` on the milestone issue."""
+    return (
         given()
         .milestone("M3")
         .ticket("ALPHA-10")
@@ -152,15 +164,19 @@ def test_a_refused_comment_on_the_milestone_issue_is_dropped_with_its_key_as_sub
         .requested_in_state_entered_at(BEFORE_START)
         .moved_to_state_entered_at(ENTERED)
         .ended(AttemptState.DELIVERED)
-        .owing(comment)
+        .owing(*owed)
     )
 
-    actions = decided(builder)
 
-    assert [a for a in actions if a.rule == "tracker.comment_refused"] == [
+def test_a_refused_comment_on_the_milestone_issue_is_dropped_with_its_key_as_subject() -> None:
+    comment = refused(LINKS, 3, status=404)
+    without = decided(publishing())
+
+    assert decided(publishing(comment)) == (
         drop(comment, 3, 3, session=SessionId("alpha-m3-publish")),
         told(comment, 3, "pull request links", "HTTP 404"),
-    ]
+        *without,
+    )
 
 
 def test_a_refused_comment_dropped_does_not_stop_the_moves_pending_after_it() -> None:

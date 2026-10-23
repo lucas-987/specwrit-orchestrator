@@ -83,7 +83,8 @@ def _hold(snapshot: Snapshot, move: MoveTicket, since: datetime, limit: int) -> 
 
 def comment_kind(comment: PostComment) -> str:
     """What a comment owed after a session is: replies to a review, or the pull request links
-    of a published milestone."""
+    of a published milestone. Any text but the replies counts as the links: a new kind of
+    pending comment needs its own branch here."""
     return "review replies" if comment.text == ADDRESSED else "pull request links"
 
 

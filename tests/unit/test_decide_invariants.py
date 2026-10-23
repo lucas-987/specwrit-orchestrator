@@ -417,6 +417,15 @@ def test_a_pending_comment_is_dropped_only_when_refused_enough_and_made_again_on
         if isinstance(a, DropPending) and a.rule == "tracker.comment_refused"
         for comment in a.dropped
     ]
-    # A comment behind a move that is overtaken or of an unknown ticket is not looked at.
+    # A comment behind a move that is overtaken or of an unknown ticket is not looked at: the
+    # direction "every owed comment is dropped or made again" holds for the records that owe
+    # comments only.
+    comments_only = [
+        (attempt.session, attempt.attempt, action)
+        for attempt in snapshot.attempts
+        if all(isinstance(action, PostComment) for action in attempt.pending_tracker_actions)
+        for action in attempt.pending_tracker_actions
+    ]
     assert all(entry in owed and entry[2].refusals >= limit for entry in dropped)
     assert all(entry in owed and entry[2].refusals < limit for entry in made)
+    assert [e for e in comments_only if e not in made and e not in dropped] == []

@@ -75,6 +75,14 @@ def test_a_key_that_is_not_documented_as_restart_is_hot(running: Config) -> None
     assert (change.key, change.mode) == ("orchestrator.dry_run", Mode.HOT)
 
 
+def test_a_changed_number_of_refusals_before_a_comment_is_dropped_is_hot(running: Config) -> None:
+    candidate = with_value(running, "tracker", "comment_refusals_before_drop", 5)
+
+    assert diff(running, candidate) == (
+        Change("tracker.comment_refusals_before_drop", 3, 5, Mode.HOT),
+    )
+
+
 def test_a_changed_project_key_is_listed_under_its_project(running: Config) -> None:
     alpha = running.projects["alpha"]
     projects = {
