@@ -1,10 +1,13 @@
 """What running `reconcile-once` in the test process takes: a configuration file, the peers
 behind their ports and a shell with a manual clock."""
 
+import json
+import tomllib
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
@@ -24,14 +27,48 @@ ALPHA = ProjectId("alpha")
 READY_SINCE = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 
 
-def config_file(tmp_path: Path, minimal_toml: str, extra: str = "") -> Path:
-    """The minimal configuration with its state directory under `tmp_path/state`."""
-    path = tmp_path / "config.toml"
-    path.write_text(
-        f'{minimal_toml}\n[orchestrator]\nstate_dir = "{tmp_path / "state"}"\n{extra}',
-        encoding="utf-8",
-    )
+def config_file(
+    tmp_path: Path, minimal_toml: str, extra: str = "", *, at: Path | None = None
+) -> Path:
+    """The minimal configuration with the tables of `extra` merged in and its state directory
+    under `tmp_path/state`, written to `at` (`tmp_path/config.toml` by default)."""
+    merged = _merged(tomllib.loads(minimal_toml), tomllib.loads(extra))
+    merged["orchestrator"] = {
+        **merged.get("orchestrator", {}),
+        "state_dir": str(tmp_path / "state"),
+    }
+    path = at or tmp_path / "config.toml"
+    path.write_text(_toml(merged), encoding="utf-8")
     return path
+
+
+def _merged(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """`extra` over `base`, table by table: a key of `extra` replaces the same key of `base`."""
+    result = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merged(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _toml(table: dict[str, Any], path: str = "") -> str:
+    """TOML text of a table holding strings, booleans, lists of strings and sub-tables."""
+    scalars = [f"{key} = {_value(value)}\n" for key, value in table.items() if not _is_table(value)]
+    text = (f"[{path}]\n" if path and scalars else "") + "".join(scalars)
+    for key, value in table.items():
+        if _is_table(value):
+            text += _toml(value, f"{path}.{key}" if path else key)
+    return text
+
+
+def _is_table(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+def _value(value: Any) -> str:
+    return json.dumps(value)
 
 
 def state_dir(tmp_path: Path) -> Path:

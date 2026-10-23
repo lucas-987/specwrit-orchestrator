@@ -16,6 +16,7 @@ from orchestrator.cli import main
 from orchestrator.config import Config
 from orchestrator.core.model.attempts import AttemptState
 from orchestrator.core.model.decision import MilestonePhase, Notify, StartSession
+from orchestrator.core.model.tracker_actions import IssueState, Refused
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.ports.engine import Container
@@ -129,8 +130,14 @@ def test_a_reconcile_without_dry_run_starts_the_session_and_journals_a_real_deci
         a_shell(fake_peers(tracker, engine)),
     )
 
-    assert code == 0
-    assert capsys.readouterr().out.splitlines()[0] == "decision d-1 for alpha"
+    captured = capsys.readouterr()
+    assert (code, captured.err) == (0, "")
+    assert captured.out == (
+        "decision d-1 for alpha\n"
+        "milestone M1: implementing\n"
+        "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
+        "action milestone.started: first session of M1\n"
+    )
     [entry] = journal(tmp_path)
     assert (entry.id, entry.dry_run) == ("d-1", False)
     assert [started.container.session.text for started in engine.started] == ["ALPHA-10"]
@@ -141,6 +148,83 @@ def test_a_reconcile_without_dry_run_starts_the_session_and_journals_a_real_deci
     with opened_store(tmp_path) as store:
         [attempt] = store.attempts(ALPHA)
     assert (attempt.session.text, attempt.state) == ("ALPHA-10", AttemptState.RUNNING)
+
+
+def test_a_peer_that_fails_while_the_decision_is_applied_leaves_it_journaled_and_exits_one(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class DownWhenTheSessionStarts(FakeTracker):
+        async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
+            raise PeerUnavailable("tracker", "timeout")
+
+    tracker = DownWhenTheSessionStarts()
+    with_ready_ticket(tracker)
+    engine = FakeEngine()
+    config = config_file(tmp_path, minimal_toml)
+
+    code = main(
+        ["reconcile-once", "--project", "alpha", "--config", str(config)],
+        a_shell(fake_peers(tracker, engine)),
+    )
+
+    captured = capsys.readouterr()
+    assert (code, captured.err) == (1, "tracker did not answer: timeout\n")
+    assert captured.out == (
+        "decision d-1 for alpha\n"
+        "milestone M1: implementing\n"
+        "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
+        "action milestone.started: first session of M1\n"
+    )
+    [entry] = journal(tmp_path)
+    assert (entry.id, entry.dry_run) == ("d-1", False)
+    assert (tracker.written, engine.started) == ([], [])
+
+
+def test_a_dry_run_prints_every_milestone_in_the_order_of_the_decision_with_all_its_actions(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracker = FakeTracker()
+    with_two_milestones(tracker)
+    config = config_file(tmp_path, minimal_toml)
+
+    code = main(
+        ["reconcile-once", "--project", "alpha", "--dry-run", "--config", str(config)],
+        a_shell(fake_peers(tracker)),
+    )
+
+    captured = capsys.readouterr()
+    assert (code, captured.err) == (0, "")
+    assert captured.out == EXPECTED_TWO_MILESTONES
+
+
+def with_two_milestones(tracker: FakeTracker) -> None:
+    """M1 holds ALPHA-10, blocked and waiting for a human; M2 holds ALPHA-20, ready to pick."""
+    tracker.add_issue(TicketKey("ALPHA-10"), "Blocked", READY_SINCE)
+    tracker.add_issue(TicketKey("ALPHA-20"), "Ready", READY_SINCE)
+    tracker.milestones_of = {
+        "ALPHA": [
+            TrackedMilestone(
+                key=Milestone("M1"),
+                issue=TicketKey("ALPHA-900"),
+                tickets=(a_ticket("ALPHA-10", WorkflowState.NEEDS_HUMAN, "Blocked"),),
+            ),
+            TrackedMilestone(
+                key=Milestone("M2"),
+                issue=TicketKey("ALPHA-901"),
+                tickets=(a_ticket("ALPHA-20", WorkflowState.READY_TO_PICK, "Ready"),),
+            ),
+        ]
+    }
+
+
+EXPECTED_TWO_MILESTONES = (
+    "decision d-1 for alpha (dry run)\n"
+    "milestone M1: awaiting_human\n"
+    "milestone M2: implementing\n"
+    "action milestone.awaiting_human: M1 waits for the human: ALPHA-10 needs_human\n"
+    "action ticket.start: ALPHA-20 is the first eligible ticket of M2\n"
+    "action milestone.started: first session of M2\n"
+)
 
 
 def beta(enabled: bool = True) -> str:
@@ -208,8 +292,7 @@ def test_the_configuration_is_read_from_the_user_configuration_directory_by_defa
 ) -> None:
     directory = tmp_path / "xdg" / "orchestrator"
     directory.mkdir(parents=True)
-    written = config_file(tmp_path, minimal_toml)
-    (directory / "config.toml").write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
+    config_file(tmp_path, minimal_toml, at=directory / "config.toml")
 
     code = main(
         ["reconcile-once", "--project", "alpha", "--dry-run"],
@@ -249,15 +332,22 @@ def test_a_disabled_project_exits_two_and_names_it(
 
 
 def test_a_missing_project_argument_is_a_usage_error(
-    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    minimal_toml: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("COLUMNS", "200")  # argparse wraps its usage line at the terminal's width
     config = config_file(tmp_path, minimal_toml)
 
     with pytest.raises(SystemExit) as exited:
         main(["reconcile-once", "--config", str(config)], a_shell(fake_peers()))
 
     assert exited.value.code == 2
-    assert "the following arguments are required: --project" in capsys.readouterr().err
+    assert capsys.readouterr().err == (
+        "usage: orchestrator reconcile-once [-h] --project PROJECT [--dry-run] [--config PATH]\n"
+        "orchestrator reconcile-once: error: the following arguments are required: --project\n"
+    )
 
 
 def test_an_invalid_configuration_exits_one_and_lists_its_problems(
@@ -289,7 +379,9 @@ def test_a_missing_configuration_file_exits_two(
 
     captured = capsys.readouterr()
     assert (code, captured.out) == (2, "")
-    assert captured.err.startswith(f"(file): unreadable file: cannot read {absent}")
+    assert captured.err == (
+        f"(file): unreadable file: cannot read {absent}: No such file or directory\n"
+    )
 
 
 def test_a_tracker_that_does_not_answer_the_mapping_check_exits_one_and_names_it(
@@ -443,7 +535,10 @@ def test_a_store_that_cannot_be_opened_exits_one(
 
     captured = capsys.readouterr()
     assert (code, captured.out) == (1, "")
-    assert captured.err.startswith(f"cannot open the store {state_dir(tmp_path)}/orchestrator.db")
+    assert captured.err == (
+        f"cannot open the store {state_dir(tmp_path) / 'orchestrator.db'}: "
+        f"[Errno 17] File exists: '{state_dir(tmp_path)}'\n"
+    )
 
 
 def test_a_container_engine_that_fails_the_observation_exits_one_with_its_message(
@@ -577,8 +672,7 @@ def test_the_configuration_is_read_from_dot_config_in_the_home_directory_without
 ) -> None:
     directory = tmp_path / "home" / ".config" / "orchestrator"
     directory.mkdir(parents=True)
-    written = config_file(tmp_path, minimal_toml)
-    (directory / "config.toml").write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
+    config_file(tmp_path, minimal_toml, at=directory / "config.toml")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     code = main(
