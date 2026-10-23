@@ -70,7 +70,7 @@ async def move_issue(
 async def post_comment(write: Writer, key: str, text: str) -> Posted | Refused:
     call = f'the comment on "{key}"'
     status = await write(f"{_path(key)}/comment", {"body": _document(text)}, call)
-    return Posted() if _accepted(status, call) else Refused()
+    return Posted() if _accepted(status, call) else Refused(status=status)
 
 
 async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:

@@ -634,7 +634,10 @@ async def test_a_comment_the_tracker_does_not_accept_is_refused(
 
     refused = await c.tracker.comment(TICKET, "Picked up")
 
-    assert (refused, c.replay.requests) == (Refused(), [send_comment([text("Picked up")])])
+    assert (refused, c.replay.requests) == (
+        Refused(status=status),
+        [send_comment([text("Picked up")])],
+    )
 
 
 async def test_a_comment_answered_409_is_a_conflict_that_is_neither_a_refusal_nor_a_failure(
@@ -694,7 +697,10 @@ async def test_a_comment_answered_403_is_refused(connect_project: Connect) -> No
 
     refused = await c.tracker.comment(TICKET, "Picked up")
 
-    assert (refused, c.replay.requests) == (Refused(), [send_comment([text("Picked up")])])
+    assert (refused, c.replay.requests) == (
+        Refused(status=403),
+        [send_comment([text("Picked up")])],
+    )
 
 
 async def test_a_comment_on_an_issue_the_tracker_does_not_know_is_refused(
@@ -707,7 +713,7 @@ async def test_a_comment_on_an_issue_the_tracker_does_not_know_is_refused(
     refused = await c.tracker.comment(TicketKey("TEST-99"), "Picked up")
 
     assert (refused, c.replay.requests) == (
-        Refused(),
+        Refused(status=404),
         [send_comment([text("Picked up")], "TEST-99")],
     )
 

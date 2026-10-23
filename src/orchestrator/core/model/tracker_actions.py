@@ -48,7 +48,8 @@ class Posted:
 
 @dataclass(frozen=True, kw_only=True)
 class Refused:
-    """The tracker refused the call; `status` is the status of its answer when it gave one."""
+    """The tracker refused the call; `status` is the status of its answer to a comment, none
+    for any other call."""
 
     status: int | None = None
 
