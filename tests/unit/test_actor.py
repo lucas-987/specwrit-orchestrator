@@ -26,6 +26,7 @@ from orchestrator.core.model.decision import (
     RecordOutcome,
     ReleaseHold,
     Severity,
+    StartSession,
     StopSession,
 )
 from orchestrator.core.model.output import ParsedOutput
@@ -403,27 +404,27 @@ async def test_a_move_refused_then_made_leaves_nothing_pending() -> None:
     assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
 
 
-async def test_only_the_refusals_are_counted_when_they_alternate_with_failures() -> None:
-    tracker = tracker_with((ALPHA_10, "In Progress"))
-    store = stored(delivered((SUBMIT,)))
-    actor = an_actor(tracker, store)
-    pending = SUBMIT
-    expected = 0
-    steps: list[tuple[Failure, int]] = [
-        (Refused(), 1),
-        (PeerUnavailable("jira", "timeout"), 1),
-        (Refused(), 2),
-        (ConflictingUpdate("the move"), 2),
-        (AnswerLost("move", "timeout"), 2),
-        (Refused(), 3),
-    ]
+@pytest.mark.parametrize(
+    ("failure", "before", "after"),
+    [
+        pytest.param(Refused(), 0, 1, id="refused first"),
+        pytest.param(PeerUnavailable("jira", "timeout"), 1, 1, id="did not answer"),
+        pytest.param(Refused(), 1, 2, id="refused again"),
+        pytest.param(ConflictingUpdate("the move"), 2, 2, id="conflict"),
+        pytest.param(AnswerLost("move", "timeout"), 2, 2, id="answer lost"),
+        pytest.param(Refused(), 2, 3, id="refused after the others"),
+    ],
+)
+async def test_a_reapplied_move_adds_one_refusal_only_when_the_tracker_refuses_it(
+    failure: Failure, before: int, after: int
+) -> None:
+    move = replace(SUBMIT, refusals=before)
+    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: failure})
+    store = stored(delivered((move,)))
 
-    for failure, expected in steps:
-        tracker.move_fails = {ALPHA_10: failure}
-        await act(actor, reapply(pending))
-        pending = replace(SUBMIT, refusals=expected)
+    await act(an_actor(tracker, store), reapply(move))
 
-    assert store.attempts(ALPHA) == (delivered((replace(SUBMIT, refusals=expected),)),)
+    assert store.attempts(ALPHA) == (delivered((replace(SUBMIT, refusals=after),)),)
 
 
 async def test_the_refusals_of_two_pending_moves_of_two_attempts_are_counted_apart() -> None:
@@ -1069,12 +1070,18 @@ class Reconciles:
         snapshot = await self.observer.observe(self.project)
         await self.actor.act(ALPHA, decide(snapshot, self.project.config))
 
+    async def next_decision(self) -> Decision:
+        """What the next reconcile would decide, without acting."""
+        return decide(await self.observer.observe(self.project), self.project.config)
+
     async def times(self, count: int) -> None:
         for _ in range(count):
             await self.once()
 
 
-def reconciles_owing_a_refused_submit() -> Reconciles:
+def reconciles_owing_a_refused_submit(
+    failure: Failure | None = None, paused: bool = True
+) -> Reconciles:
     ended = replace(
         collecting(),
         exit_code=0,
@@ -1082,10 +1089,13 @@ def reconciles_owing_a_refused_submit() -> Reconciles:
         output=ParsedOutput(final_message="DONE: ALPHA-10 In Review"),
     )
     store = stored(ended)
-    # Paused, the project starts no session, so that a ticket in review is not published.
-    store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=NOW))
+    if paused:
+        # Paused, the project starts no session, so that a ticket in review is not published.
+        store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=NOW))
     clock = ManualTime()
-    tracker = tracker_with((ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused()})
+    tracker = tracker_with(
+        (ALPHA_10, "In Progress"), move_fails={ALPHA_10: Refused() if failure is None else failure}
+    )
     project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
     observer = Observer(
         tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock
@@ -1113,8 +1123,12 @@ HELD_MESSAGE = (
 )
 
 
-async def test_a_move_refused_at_the_limit_holds_its_ticket_and_tells_the_human_once() -> None:
-    run = reconciles_owing_a_refused_submit()
+@pytest.mark.scenario("M2-S10")
+async def test_a_move_the_tracker_keeps_refusing_holds_its_ticket_and_tells_the_human_once() -> (
+    None
+):
+    """A move the tracker keeps refusing holds its ticket and tells the human once."""
+    run = reconciles_owing_a_refused_submit(paused=False)
 
     await run.times(3)
 
@@ -1122,7 +1136,7 @@ async def test_a_move_refused_at_the_limit_holds_its_ticket_and_tells_the_human_
 
     await run.once()
 
-    assert run.store.holds(ALPHA) == (
+    held = (
         Hold(
             ticket=ALPHA_10,
             reason=HoldReason.ACTION_REFUSED,
@@ -1130,49 +1144,83 @@ async def test_a_move_refused_at_the_limit_holds_its_ticket_and_tells_the_human_
             held_state_entered_at=ENTERED,
         ),
     )
-    assert notified(run.store) == [
-        ("ticket.held", "alpha:ALPHA-10", Severity.WARNING, HELD_MESSAGE.format(times=3))
-    ]
+    told = [("ticket.held", "alpha:ALPHA-10", Severity.WARNING, HELD_MESSAGE.format(times=3))]
+    assert (run.store.holds(ALPHA), notified(run.store)) == (held, told)
 
     await run.times(2)
 
-    assert (refusals_of(run.store), len(run.store.holds(ALPHA)), len(notified(run.store))) == (
+    assert (refusals_of(run.store), run.store.holds(ALPHA), notified(run.store)) == (
         [6],
-        1,
-        1,
+        held,
+        told,
     )
+    assert run.tracker.status_of(ALPHA_10) == "In Progress"
+    assert [a for a in (await run.next_decision()).actions if isinstance(a, StartSession)] == []
+    [attempt] = run.store.attempts(ALPHA)
+    assert attempt.pending_tracker_actions == (replace(SUBMIT, refusals=6),)
 
 
-async def test_the_pending_move_of_a_held_ticket_is_still_made_and_its_success_releases_the_hold(
+@pytest.mark.scenario("M2-S11")
+async def test_a_held_ticket_is_released_when_its_refused_move_is_finally_made(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A held ticket is released when its refused move is finally made."""
     run = reconciles_owing_a_refused_submit()
     await run.times(5)
-    assert [h.reason for h in run.store.holds(ALPHA)] == [HoldReason.ACTION_REFUSED]
+    held = run.store.holds(ALPHA)
+    assert [h.reason for h in held] == [HoldReason.ACTION_REFUSED]
     run.tracker.move_fails = {}
 
     await run.once()
 
     assert run.tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
     assert (run.tracker.status_of(ALPHA_10), refusals_of(run.store)) == ("In Review", [])
-    assert len(run.store.holds(ALPHA)) == 1
+    assert run.store.holds(ALPHA) == held
 
     caplog.clear()
     await run.once()
 
     assert run.store.holds(ALPHA) == ()
     assert [fields(r, "ticket") for r in logged(caplog, "ticket.released")] == [("ALPHA-10",)]
+    assert run.tracker.status_of(ALPHA_10) == "In Review"
+    [attempt] = run.store.attempts(ALPHA)
+    assert attempt.pending_tracker_actions == ()
 
 
-async def test_a_human_move_of_the_held_ticket_releases_the_hold_and_the_move_is_not_made() -> None:
+@pytest.mark.scenario("M2-S12")
+async def test_a_held_ticket_is_released_when_a_human_moves_it() -> None:
+    """A held ticket is released when a human moves it."""
     run = reconciles_owing_a_refused_submit()
     await run.times(4)
-    assert len(run.store.holds(ALPHA)) == 1
+    assert [h.reason for h in run.store.holds(ALPHA)] == [HoldReason.ACTION_REFUSED]
     run.tracker.add_issue(ALPHA_10, "Blocked", LATER)
 
-    await run.once()
+    await run.times(2)
 
     assert run.tracker.written == []
+    assert run.tracker.status_of(ALPHA_10) == "Blocked"
     assert run.store.holds(ALPHA) == ()
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == ()
+
+
+@pytest.mark.scenario("M2-S13")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(PeerUnavailable("jira", "HTTP 401"), id="an authentication error"),
+        pytest.param(PeerUnavailable("jira", "timeout"), id="no answer within the time limit"),
+        pytest.param(ConflictingUpdate("the move"), id="a conflicting update"),
+    ],
+)
+async def test_a_tracker_that_does_not_answer_or_conflicts_never_holds_the_ticket(
+    failure: Failure,
+) -> None:
+    """A tracker that does not answer or conflicts never holds the ticket."""
+    run = reconciles_owing_a_refused_submit(failure)
+
+    await run.times(10)
+
+    assert (run.store.holds(ALPHA), notified(run.store), refusals_of(run.store)) == ((), [], [0])
+    [attempt] = run.store.attempts(ALPHA)
+    assert attempt.pending_tracker_actions == (SUBMIT,)

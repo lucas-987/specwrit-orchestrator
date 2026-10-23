@@ -15,12 +15,23 @@ from orchestrator.core.model.decision import (
     RecordOutcome,
     Severity,
 )
-from orchestrator.core.model.snapshot import Hold, HoldReason
-from orchestrator.core.model.values import Attempt
-from orchestrator.core.model.workflow import TransitionKey
+from orchestrator.core.model.snapshot import Hold, HoldReason, Ticket
+from orchestrator.core.model.values import Attempt, Milestone, TicketKey
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.core.rules.decide import decide
 from orchestrator.execution.actor import Actor
+from orchestrator.observation.observer import ObservedProject, Observer
 from orchestrator.redaction import Redactor
-from support.fakes import CommentMade, FakeTracker, ManualTime, MoveMade
+from support.configs import a_project_config
+from support.fakes import (
+    CommentMade,
+    FakeCodeHost,
+    FakeEngine,
+    FakeTracker,
+    ManualTime,
+    MoveMade,
+)
 from support.records import ALPHA, ALPHA_10, COMMENT, NOW, SESSION, SUBMIT, record
 from support.steps import a_steps
 
@@ -126,4 +137,54 @@ async def test_a_refused_move_is_counted_and_its_ticket_is_held_in_the_real_stor
             held_state_entered_at=NOW,
         ),
     )
+    conn.close()
+
+
+async def test_the_count_stored_by_the_real_store_is_read_back_by_the_next_decision(
+    tmp_path: Path,
+) -> None:
+    conn = open_store(tmp_path)
+    clock = ManualTime()
+    store = SqliteStore(conn, Redactor(frozenset(), ()), clock)
+    tracker = FakeTracker(
+        milestones_of={
+            "ALPHA": [
+                TrackedMilestone(
+                    key=Milestone("M1"),
+                    issue=TicketKey("ALPHA-1"),
+                    tickets=(
+                        Ticket(
+                            key=ALPHA_10,
+                            state=WorkflowState.BEING_WORKED,
+                            status="In Progress",
+                            dependencies=(),
+                            rank="0|a",
+                            state_entered_at=NOW,
+                        ),
+                    ),
+                )
+            ]
+        }
+    )
+    tracker.add_issue(ALPHA_10, "In Progress", NOW)
+    delivered = record(state=AttemptState.DELIVERED, pending=(replace(SUBMIT, refusals=2),))
+    store.save_attempt(ALPHA, delivered)
+    store.record_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=2))
+    project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
+    observer = Observer(
+        tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock
+    )
+
+    decision = decide(await observer.observe(project), project.config)
+
+    assert [a for a in decision.actions if isinstance(a, HoldTicket)] == [
+        HoldTicket(
+            rule="tracker.action_refused",
+            reason='the tracker refused the transition "submit" of ALPHA-10 at 3 consecutive '
+            "reconciles, the limit being 3",
+            ticket=ALPHA_10,
+            hold=HoldReason.ACTION_REFUSED,
+            state_entered_at=NOW,
+        )
+    ]
     conn.close()

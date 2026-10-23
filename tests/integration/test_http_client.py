@@ -525,7 +525,7 @@ async def test_a_401_counts_as_a_failed_reconcile_for_the_breaker(
     )
 
 
-@pytest.mark.parametrize("status", [404, 409])
+@pytest.mark.parametrize("status", [400, 403, 404, 409])
 async def test_a_4xx_answer_does_not_count_as_a_failure_for_the_breaker(
     serve: Serve, harness: Build, status: int
 ) -> None:

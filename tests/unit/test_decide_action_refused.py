@@ -72,16 +72,18 @@ def reapplied(move: MoveTicket) -> ReapplyStep:
     )
 
 
-def hold_for(transition: str, times: int, limit: int) -> tuple[HoldTicket, Notify]:
+def hold_for(
+    transition: str, times: int, limit: int, key: str = "ALPHA-10"
+) -> tuple[HoldTicket, Notify]:
     reason = (
-        f'the tracker refused the transition "{transition}" of ALPHA-10 at {times} '
+        f'the tracker refused the transition "{transition}" of {key} at {times} '
         f"consecutive reconciles, the limit being {limit}"
     )
     return (
         HoldTicket(
             rule="tracker.action_refused",
             reason=reason,
-            ticket=TEN,
+            ticket=TicketKey(key),
             hold=HoldReason.ACTION_REFUSED,
             state_entered_at=ENTERED,
         ),
@@ -90,10 +92,10 @@ def hold_for(transition: str, times: int, limit: int) -> tuple[HoldTicket, Notif
             reason="action_refused",
             event="ticket.held",
             severity=Severity.WARNING,
-            subject="alpha:ALPHA-10",
+            subject=f"alpha:{key}",
             one_time=False,
             message=(
-                f'ALPHA-10 is held: the tracker refused the transition "{transition}" at '
+                f'{key} is held: the tracker refused the transition "{transition}" at '
                 f"{times} consecutive reconciles. Check the permissions of the service account "
                 "and the workflow of the board, which must offer this transition from the "
                 "status of the ticket."
@@ -156,9 +158,7 @@ def test_a_held_ticket_has_its_pending_move_made_again() -> None:
     move = refused(SUBMIT, 3)
     builder = owing("being_worked", move).held(HoldReason.ACTION_REFUSED)
 
-    actions = decided(builder)
-
-    assert [a for a in actions if isinstance(a, ReapplyStep)] == [reapplied(move)]
+    assert decided(builder) == (reapplied(move),)
 
 
 def test_a_move_that_succeeded_creates_a_state_entry_that_releases_the_hold() -> None:
@@ -194,9 +194,21 @@ def test_a_human_move_of_the_held_ticket_releases_the_hold_and_supersedes_the_mo
     actions = decided(builder)
 
     assert [a for a in actions if isinstance(a, ReapplyStep | HoldTicket)] == []
-    assert [a.rule for a in actions if isinstance(a, DropPending | ReleaseHold)] == [
-        "tracker.action_superseded",
-        "ticket.release",
+    assert [a for a in actions if isinstance(a, DropPending | ReleaseHold)] == [
+        DropPending(
+            rule="tracker.action_superseded",
+            reason='the transition "submit" of ALPHA-10 is overtaken: the ticket is '
+            "needs_human, not being_worked",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(refused(SUBMIT, 3),),
+        ),
+        ReleaseHold(
+            rule="ticket.release",
+            reason="ALPHA-10 left the state entry it was held in (action_refused)",
+            ticket=TEN,
+            hold=HoldReason.ACTION_REFUSED,
+        ),
     ]
 
 
@@ -239,7 +251,7 @@ def test_the_move_that_reached_the_limit_holds_even_after_a_comment_and_a_move_b
 
     actions = decided(owing("being_worked", comment, early, late))
 
-    assert [a for a in actions if isinstance(a, HoldTicket)] == [hold_for("submit", 3, 3)[0]]
+    assert of_the_rule(actions) == list(hold_for("submit", 3, 3))
 
 
 def test_two_moves_of_one_ticket_at_the_limit_hold_it_once_for_the_first() -> None:
@@ -269,10 +281,9 @@ def test_two_tickets_whose_moves_reached_the_limit_are_each_held() -> None:
 
     actions = decided(builder)
 
-    assert [a.ticket for a in actions if isinstance(a, HoldTicket)] == [TEN, ELEVEN]
-    assert [a.subject for a in actions if isinstance(a, Notify)] == [
-        "alpha:ALPHA-10",
-        "alpha:ALPHA-11",
+    assert of_the_rule(actions) == [
+        *hold_for("submit", 3, 3),
+        *hold_for("submit", 3, 3, "ALPHA-11"),
     ]
 
 
@@ -283,7 +294,7 @@ def test_a_ticket_already_held_does_not_keep_another_from_being_held() -> None:
 
     actions = decided(builder)
 
-    assert [a.ticket for a in actions if isinstance(a, HoldTicket)] == [ELEVEN]
+    assert of_the_rule(actions) == list(hold_for("submit", 3, 3, "ALPHA-11"))
 
 
 def test_a_move_dropped_before_does_not_keep_a_refused_move_from_holding_its_ticket() -> None:
@@ -292,7 +303,7 @@ def test_a_move_dropped_before_does_not_keep_a_refused_move_from_holding_its_tic
 
     actions = decided(builder)
 
-    assert [a.ticket for a in actions if isinstance(a, HoldTicket)] == [ELEVEN]
+    assert of_the_rule(actions) == list(hold_for("submit", 3, 3, "ALPHA-11"))
 
 
 def test_a_hold_of_an_earlier_state_entry_is_released_before_the_ticket_is_held_again() -> None:
@@ -302,7 +313,15 @@ def test_a_hold_of_an_earlier_state_entry_is_released_before_the_ticket_is_held_
 
     actions = holds_of(decided(builder))
 
-    assert [type(a) for a in actions] == [ReleaseHold, HoldTicket]
+    assert actions == [
+        ReleaseHold(
+            rule="ticket.release",
+            reason="ALPHA-10 left the state entry it was held in (orphan)",
+            ticket=TEN,
+            hold=HoldReason.ORPHAN,
+        ),
+        hold_for("submit", 3, 3)[0],
+    ]
 
 
 @generated(
