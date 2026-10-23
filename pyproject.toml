@@ -84,6 +84,7 @@ skip_covered = true
 "src/orchestrator/sessions/" = 97
 "src/orchestrator/observation/" = 97
 "src/orchestrator/execution/" = 97
+"src/orchestrator/reconcile/" = 97
 
 # Mutation testing of the decision core, the configuration and the session starter. mutmut only
 # copies the paths it mutates, so everything they import must be listed in also_copy.
@@ -94,6 +95,7 @@ source_paths = [
     "src/orchestrator/sessions",
     "src/orchestrator/observation",
     "src/orchestrator/execution",
+    "src/orchestrator/reconcile",
 ]
 also_copy = [
     "docs-example.toml",
@@ -101,6 +103,7 @@ also_copy = [
     "src/orchestrator/__init__.py",
     "src/orchestrator/adapters",
     "src/orchestrator/cli.py",
+    "src/orchestrator/exit_codes.py",
     "src/orchestrator/redaction.py",
     "src/orchestrator/__main__.py",
 ]
