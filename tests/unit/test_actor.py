@@ -343,10 +343,57 @@ async def test_a_comment_the_tracker_refuses_stays_pending_alone(
     await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
 
     assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
-    assert store.attempts(ALPHA) == (delivered((COMMENT,)),)
+    assert store.attempts(ALPHA) == (delivered((replace(COMMENT, refusals=1),)),)
     assert [
         (r.levelno, fields(r, "ticket", "error")) for r in logged(caplog, "tracker.action_pending")
     ] == [(logging.WARNING, ("ALPHA-10", "the tracker refused the call"))]
+
+
+async def test_a_comment_refused_keeps_the_status_of_the_refusal() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused(status=403)})
+    store = stored(collecting())
+
+    await act(an_actor(tracker, store), outcome((SUBMIT, COMMENT)))
+
+    assert store.attempts(ALPHA) == (delivered((replace(COMMENT, refusals=1, last_refusal=403),)),)
+
+
+async def test_a_reapplied_comment_refused_again_adds_one_refusal_and_takes_the_new_status() -> (
+    None
+):
+    before = replace(COMMENT, refusals=2, last_refusal=403)
+    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused(status=404)})
+    store = stored(delivered((before,)))
+
+    await act(an_actor(tracker, store), reapply(before))
+
+    assert store.attempts(ALPHA) == (delivered((replace(COMMENT, refusals=3, last_refusal=404),)),)
+
+
+@pytest.mark.parametrize(("failure", "error"), FAILURES)
+async def test_a_comment_the_tracker_does_not_answer_is_never_counted_as_refused(
+    failure: Failure, error: str
+) -> None:
+    before = replace(COMMENT, refusals=2, last_refusal=403)
+    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: failure})
+    store = stored(delivered((before,)))
+
+    await act(an_actor(tracker, store), reapply(before))
+
+    assert store.attempts(ALPHA) == (delivered((before,)),)
+
+
+async def test_a_comment_refused_then_posted_is_removed_and_tells_nobody() -> None:
+    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused()})
+    store = stored(delivered((COMMENT,)))
+    actor = an_actor(tracker, store)
+    await act(actor, reapply(COMMENT))
+
+    tracker.comment_fails = {}
+    await act(actor, reapply(replace(COMMENT, refusals=1)))
+
+    assert (store.attempts(ALPHA), store.unsent()) == ((delivered(()),), ())
+    assert tracker.written == [CommentMade(ALPHA_10, "Changes addressed")]
 
 
 @pytest.mark.parametrize(("failure", "error"), FAILURES)
@@ -640,6 +687,66 @@ async def test_a_dropped_action_made_already_is_removed_alone_without_a_warning(
     assert tracker.written == []
     assert store.attempts(ALPHA) == (delivered((COMMENT,)),)
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+async def test_a_comment_dropped_for_its_refusals_is_removed_and_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    refused = PostComment(
+        issue=ALPHA_10,
+        text="Changes addressed — see the pull request replies",
+        refusals=3,
+        last_refusal=403,
+    )
+    other = PostComment(issue=ALPHA_11, text="Other")
+    store = stored(delivered((refused, other)))
+
+    await act(
+        an_actor(store=store),
+        DropPending(
+            rule="tracker.comment_refused",
+            reason="the tracker refused the comment",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(refused,),
+        ),
+    )
+
+    assert store.attempts(ALPHA) == (delivered((other,)),)
+    assert [
+        (r.levelno, fields(r, "project", "issue", "kind", "refusals", "last_refusal"))
+        for r in logged(caplog, "tracker.action_dropped")
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "review replies", 3, 403))]
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("Changes addressed — see the pull request replies", "review replies"),
+        ("Pull requests of M1:\n- alpha: https://x/pull/1", "pull request links"),
+    ],
+    ids=["review replies", "pull request links"],
+)
+async def test_the_log_of_a_dropped_comment_names_its_kind(
+    text: str, kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    refused = PostComment(issue=ALPHA_10, text=text, refusals=3)
+    store = stored(delivered((refused,)))
+
+    await act(
+        an_actor(store=store),
+        DropPending(
+            rule="tracker.comment_refused",
+            reason="the tracker refused the comment",
+            session=SESSION,
+            attempt=Attempt(1),
+            dropped=(refused,),
+        ),
+    )
+
+    assert [
+        fields(r, "kind", "last_refusal") for r in logged(caplog, "tracker.action_dropped")
+    ] == [(kind, None)]
 
 
 async def test_a_superseded_drop_of_nothing_removes_and_warns_of_nothing(
@@ -1102,6 +1209,80 @@ def reconciles_owing_a_refused_submit(
         tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock
     )
     return Reconciles(tracker, store, clock, observer, an_actor(tracker, store, clock), project)
+
+
+def reconciles_owing_a_refused_comment(issue: TicketKey, text: str) -> Reconciles:
+    """ALPHA-10 is in review; its delivered attempt owes a comment on `issue` that the tracker
+    refuses. The project is paused, so that nothing else happens."""
+    comment = PostComment(issue=issue, text=text)
+    owing = replace(delivered((comment,)), request_state_entered_at=ENTERED)
+    store = stored(owing)
+    store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=NOW))
+    clock = ManualTime()
+    tracker = tracker_with(
+        (ALPHA_10, "In Review"), (issue, "In Progress"), comment_fails={issue: Refused(status=403)}
+    )
+    project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
+    observer = Observer(
+        tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock
+    )
+    return Reconciles(tracker, store, clock, observer, an_actor(tracker, store, clock), project)
+
+
+def comment_dropped_alert(run: Reconciles, issue: str, kind: str, text: str) -> OutboxEntry:
+    return OutboxEntry(
+        id=1,
+        event="tracker.comment_dropped",
+        subject=f"alpha:{issue}",
+        severity=Severity.WARNING,
+        payload=NotificationPayload(
+            f"The {kind} comment on {issue} was dropped: the tracker refused it at 3 "
+            "consecutive reconciles, the last refusal being HTTP 403. Text of the comment, to "
+            f'post by hand: "{text}". Check the permissions of the service account on the '
+            "board: its moves will be refused next."
+        ),
+        created_at=run.clock.now(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("issue", "text", "kind"),
+    [
+        (ALPHA_10, "Changes addressed — see the pull request replies", "review replies"),
+        (
+            TicketKey("ALPHA-1"),
+            "Pull requests of M1:\n- alpha: https://x/pull/1",
+            "pull request links",
+        ),
+    ],
+    ids=["a ticket", "the milestone issue"],
+)
+async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_told_once(
+    issue: TicketKey, text: str, kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    run = reconciles_owing_a_refused_comment(issue, text)
+
+    await run.times(3)
+
+    [attempt] = run.store.attempts(ALPHA)
+    assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
+        (PostComment(issue=issue, text=text, refusals=3, last_refusal=403),),
+        (),
+        (),
+    )
+
+    await run.times(3)
+
+    [attempt] = run.store.attempts(ALPHA)
+    assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
+        (),
+        (comment_dropped_alert(run, str(issue), kind, text),),
+        (),
+    )
+    assert [fields(r, "issue", "refusals") for r in logged(caplog, "tracker.action_dropped")] == [
+        (str(issue), 3)
+    ]
+    assert run.tracker.written == []
 
 
 def refusals_of(store: FakeStore) -> list[int]:

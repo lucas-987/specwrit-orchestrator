@@ -26,6 +26,7 @@ from orchestrator.core.model.values import Attempt, ProjectId, SessionId, Ticket
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
+from orchestrator.core.rules.refusals import COMMENT_RULE, comment_kind
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
 from orchestrator.execution.sessions import SessionSteps
@@ -44,8 +45,9 @@ class Actor:
     An outcome is stored with the tracker actions it owes in one write, before the first is
     sent; each action is removed from the record once the tracker made it. A tracker action
     that fails (refused, or the tracker does not answer, or its answer is lost, or the update
-    conflicts) is logged and stays in its record; a move the tracker refused also adds one to
-    its count of refusals, which no other failure does; the tracker actions of the same attempt
+    conflicts) is logged and stays in its record; an action the tracker refused also adds one to
+    its count of refusals (a comment keeps the status of the answer), which no other failure
+    does; a dropped comment is logged; the tracker actions of the same attempt
     after it, whether they come from the outcome or from re-applied steps, are not sent, so a
     comment never precedes a move that did not happen. Everything else goes on. An error of the
     store propagates.
@@ -134,6 +136,8 @@ class _Run:
     def _drop(self, action: DropPending) -> None:
         for dropped in action.dropped:
             self._store.remove_pending(action.session, action.attempt, dropped)
+        if action.rule == COMMENT_RULE:
+            self._log_dropped_comments(action)
         if action.rule == "tracker.action_superseded" and action.dropped:
             first = action.dropped[0]
             logger.warning(
@@ -148,6 +152,21 @@ class _Run:
                     "reason": action.reason,
                 },
             )
+
+    def _log_dropped_comments(self, action: DropPending) -> None:
+        for comment in action.dropped:
+            if isinstance(comment, PostComment):
+                logger.warning(
+                    "tracker.action_dropped",
+                    extra={
+                        "event": "tracker.action_dropped",
+                        "project": str(self._project),
+                        "issue": str(comment.issue),
+                        "kind": comment_kind(comment),
+                        "refusals": comment.refusals,
+                        "last_refusal": comment.last_refusal,
+                    },
+                )
 
     def _hold(self, action: HoldTicket) -> None:
         self._store.put_hold(
@@ -227,24 +246,26 @@ class _Run:
         if key in self._failed:
             return
         try:
-            made = await self._send(action)
+            refused = await self._send(action)
         except (PeerUnavailable, JiraError) as error:
             self._pending(session, attempt, action, str(error))
             return
-        if not made:
-            if isinstance(action, MoveTicket):
-                self._store.record_refusal(session, attempt, action)
+        if refused is not None:
+            self._store.record_refusal(session, attempt, action, refused.status)
             self._pending(session, attempt, action, _REFUSED)
             return
         self._store.remove_pending(session, attempt, action)
 
-    async def _send(self, action: TrackerAction) -> bool:
+    async def _send(self, action: TrackerAction) -> Refused | None:
+        """The refusal of the tracker, none when the action was made."""
         if isinstance(action, PostComment):
-            return not isinstance(await self._tracker.comment(action.issue, action.text), Refused)
-        if isinstance(await self._tracker.move(action.ticket, action.transition), Refused):
-            return False
+            answer = await self._tracker.comment(action.issue, action.text)
+            return answer if isinstance(answer, Refused) else None
+        moved = await self._tracker.move(action.ticket, action.transition)
+        if isinstance(moved, Refused):
+            return moved
         log_move_made(self._project, action)
-        return True
+        return None
 
     def _pending(
         self, session: SessionId, attempt: Attempt, action: TrackerAction, error: str
