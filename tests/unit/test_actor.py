@@ -18,15 +18,16 @@ from orchestrator.core.model.decision import (
     Action,
     Decision,
     DropPending,
+    EligibilityRule,
     EndPause,
     HoldTicket,
+    MilestonePhase,
     Notify,
     PauseProject,
     ReapplyStep,
     RecordOutcome,
     ReleaseHold,
     Severity,
-    StartSession,
     StopSession,
 )
 from orchestrator.core.model.output import ParsedOutput
@@ -1108,12 +1109,64 @@ def refusals_of(store: FakeStore) -> list[int]:
     return [a.refusals for a in attempt.pending_tracker_actions if isinstance(a, MoveTicket)]
 
 
-def notified(store: FakeStore) -> list[tuple[str, str, Severity, str]]:
-    return [
-        (e.event, e.subject, e.severity, e.payload.message)
-        for e in store.unsent()
-        if e.event == "ticket.held"
-    ]
+def delivered_alert(run: Reconciles) -> OutboxEntry:
+    """The notification of the delivery, queued by the first reconcile and the only one a
+    ticket that is never held has."""
+    return OutboxEntry(
+        id=1,
+        event="ticket.delivered",
+        subject="alpha:ALPHA-10-a1",
+        severity=Severity.INFO,
+        payload=NotificationPayload("ALPHA-10 is in review"),
+        created_at=run.clock.now(),
+    )
+
+
+def held_alert(run: Reconciles) -> OutboxEntry:
+    """The notification the hold of ALPHA-10 queues, after the one of the delivery."""
+    return OutboxEntry(
+        id=2,
+        event="ticket.held",
+        subject="alpha:ALPHA-10",
+        severity=Severity.WARNING,
+        payload=NotificationPayload(HELD_MESSAGE.format(times=3)),
+        created_at=run.clock.now(),
+    )
+
+
+def held_by_refusals(run: Reconciles) -> tuple[Hold, ...]:
+    return (
+        Hold(
+            ticket=ALPHA_10,
+            reason=HoldReason.ACTION_REFUSED,
+            held_at=run.clock.now(),
+            held_state_entered_at=ENTERED,
+        ),
+    )
+
+
+def reapplying_the_submit(refusals: int) -> Decision:
+    """The decision of a reconcile where the submit of ALPHA-10 is owed and refused `refusals`
+    times: it is made again, and the ticket stays out of the milestone's way."""
+    return Decision(
+        actions=(
+            ReapplyStep(
+                rule="tracker.reapply",
+                reason='ALPHA-10-a1 still owes the transition "submit" of ALPHA-10',
+                action=replace(SUBMIT, refusals=refusals),
+                session=SESSION,
+                attempt=Attempt(1),
+            ),
+        ),
+        phases={M1: MilestonePhase.IMPLEMENTING},
+        failing_rules={
+            ALPHA_10: (
+                EligibilityRule.STATE,
+                EligibilityRule.MILESTONE_FREE,
+                EligibilityRule.NOT_HELD,
+            )
+        },
+    )
 
 
 HELD_MESSAGE = (
@@ -1132,30 +1185,27 @@ async def test_a_move_the_tracker_keeps_refusing_holds_its_ticket_and_tells_the_
 
     await run.times(3)
 
-    assert (refusals_of(run.store), run.store.holds(ALPHA), notified(run.store)) == ([3], (), [])
+    assert (refusals_of(run.store), run.store.holds(ALPHA), run.store.unsent()) == (
+        [3],
+        (),
+        (delivered_alert(run),),
+    )
 
     await run.once()
 
-    held = (
-        Hold(
-            ticket=ALPHA_10,
-            reason=HoldReason.ACTION_REFUSED,
-            held_at=run.clock.now(),
-            held_state_entered_at=ENTERED,
-        ),
-    )
-    told = [("ticket.held", "alpha:ALPHA-10", Severity.WARNING, HELD_MESSAGE.format(times=3))]
-    assert (run.store.holds(ALPHA), notified(run.store)) == (held, told)
+    held = held_by_refusals(run)
+    told = (delivered_alert(run), held_alert(run))
+    assert (run.store.holds(ALPHA), run.store.unsent()) == (held, told)
 
     await run.times(2)
 
-    assert (refusals_of(run.store), run.store.holds(ALPHA), notified(run.store)) == (
+    assert (refusals_of(run.store), run.store.holds(ALPHA), run.store.unsent()) == (
         [6],
         held,
         told,
     )
     assert run.tracker.status_of(ALPHA_10) == "In Progress"
-    assert [a for a in (await run.next_decision()).actions if isinstance(a, StartSession)] == []
+    assert await run.next_decision() == reapplying_the_submit(refusals=6)
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == (replace(SUBMIT, refusals=6),)
 
@@ -1167,8 +1217,8 @@ async def test_a_held_ticket_is_released_when_its_refused_move_is_finally_made(
     """A held ticket is released when its refused move is finally made."""
     run = reconciles_owing_a_refused_submit()
     await run.times(5)
-    held = run.store.holds(ALPHA)
-    assert [h.reason for h in held] == [HoldReason.ACTION_REFUSED]
+    held = held_by_refusals(run)
+    assert run.store.holds(ALPHA) == held
     run.tracker.move_fails = {}
 
     await run.once()
@@ -1192,7 +1242,7 @@ async def test_a_held_ticket_is_released_when_a_human_moves_it() -> None:
     """A held ticket is released when a human moves it."""
     run = reconciles_owing_a_refused_submit()
     await run.times(4)
-    assert [h.reason for h in run.store.holds(ALPHA)] == [HoldReason.ACTION_REFUSED]
+    assert run.store.holds(ALPHA) == held_by_refusals(run)
     run.tracker.add_issue(ALPHA_10, "Blocked", LATER)
 
     await run.times(2)
@@ -1221,6 +1271,10 @@ async def test_a_tracker_that_does_not_answer_or_conflicts_never_holds_the_ticke
 
     await run.times(10)
 
-    assert (run.store.holds(ALPHA), notified(run.store), refusals_of(run.store)) == ((), [], [0])
+    assert (run.store.holds(ALPHA), run.store.unsent(), refusals_of(run.store)) == (
+        (),
+        (delivered_alert(run),),
+        [0],
+    )
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == (SUBMIT,)
