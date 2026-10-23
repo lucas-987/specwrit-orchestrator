@@ -30,6 +30,7 @@ def project_config(config: Config, project_id: str) -> ProjectConfig:
         retry_backoff=settings[("sessions", "retry_backoff")].value,
         default_pause=settings[("usage_limit", "default_pause")].value,
         move_refusals_before_hold=settings[("tracker", "move_refusals_before_hold")].value,
+        comment_refusals_before_drop=settings[("tracker", "comment_refusals_before_drop")].value,
         repositories=settings[("project", "repositories")].value,
         branch_pattern=settings[("project", "branch_pattern")].value,
         situations=situations,

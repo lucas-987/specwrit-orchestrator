@@ -170,6 +170,7 @@ class Tracker:
     timeout: timedelta = timedelta(seconds=15)
     retries: int = 2
     move_refusals_before_hold: int = 3
+    comment_refusals_before_drop: int = 3
     breaker: Breaker = field(default_factory=Breaker)
     states: Mapping[str, tuple[str, ...]]
     transitions: Mapping[str, str]

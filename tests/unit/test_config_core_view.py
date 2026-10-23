@@ -27,6 +27,7 @@ def test_the_view_of_the_minimal_configuration_has_the_documented_defaults(
         retry_backoff=timedelta(minutes=10),
         default_pause=timedelta(hours=1),
         move_refusals_before_hold=3,
+        comment_refusals_before_drop=3,
         repositories=("alpha",),
         branch_pattern="milestone-{milestone_lower}",
         situations={
@@ -102,6 +103,14 @@ def test_the_refusals_before_a_hold_are_the_global_value_of_the_view(
     minimal_config["tracker"]["move_refusals_before_hold"] = 7
 
     assert view_of(minimal_config).move_refusals_before_hold == 7
+
+
+def test_the_refusals_before_a_drop_are_the_global_value_of_the_view(
+    minimal_config: dict[str, Any],
+) -> None:
+    minimal_config["tracker"]["comment_refusals_before_drop"] = 9
+
+    assert view_of(minimal_config).comment_refusals_before_drop == 9
 
 
 def test_the_repositories_and_the_branch_pattern_of_the_project_are_in_its_view(

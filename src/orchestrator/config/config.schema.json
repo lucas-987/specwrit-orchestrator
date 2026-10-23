@@ -283,6 +283,13 @@
           "description": "Consecutive reconciles at which the tracker refuses the same pending move before its ticket is held.",
           "default": 3
         },
+        "comment_refusals_before_drop": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Consecutive reconciles at which the tracker refuses the same pending comment before it is dropped.",
+          "default": 3
+        },
         "breaker": {
           "type": "object",
           "properties": {

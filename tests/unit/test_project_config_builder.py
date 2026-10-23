@@ -14,6 +14,7 @@ def test_the_default_project_config_is_that_of_the_minimal_configuration() -> No
         retry_backoff=timedelta(minutes=10),
         default_pause=timedelta(hours=1),
         move_refusals_before_hold=3,
+        comment_refusals_before_drop=3,
         repositories=("alpha",),
         branch_pattern="milestone-{milestone_lower}",
         situations={
