@@ -370,6 +370,7 @@ async def test_a_reapplied_comment_refused_again_adds_one_refusal_and_takes_the_
     assert store.attempts(ALPHA) == (delivered((replace(COMMENT, refusals=3, last_refusal=404),)),)
 
 
+@pytest.mark.scenario("M2-S17")
 @pytest.mark.parametrize(("failure", "error"), FAILURES)
 async def test_a_comment_the_tracker_does_not_answer_is_never_counted_as_refused(
     failure: Failure, error: str
@@ -383,6 +384,7 @@ async def test_a_comment_the_tracker_does_not_answer_is_never_counted_as_refused
     assert store.attempts(ALPHA) == (delivered((before,)),)
 
 
+@pytest.mark.scenario("M2-S15")
 async def test_a_comment_refused_then_posted_is_removed_and_tells_nobody() -> None:
     tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused()})
     store = stored(delivered((COMMENT,)))
@@ -390,7 +392,8 @@ async def test_a_comment_refused_then_posted_is_removed_and_tells_nobody() -> No
     await act(actor, reapply(COMMENT))
 
     tracker.comment_fails = {}
-    await act(actor, reapply(replace(COMMENT, refusals=1)))
+    [refused_once] = store.attempts(ALPHA)[0].pending_tracker_actions
+    await act(actor, reapply(refused_once))
 
     assert (store.attempts(ALPHA), store.unsent()) == ((delivered(()),), ())
     assert tracker.written == [CommentMade(ALPHA_10, "Changes addressed")]
@@ -1248,14 +1251,21 @@ def comment_dropped_alert(run: Reconciles, issue: str, kind: str, text: str) -> 
 @pytest.mark.parametrize(
     ("issue", "text", "kind"),
     [
-        (ALPHA_10, "Changes addressed — see the pull request replies", "review replies"),
-        (
+        pytest.param(
+            ALPHA_10,
+            "Changes addressed — see the pull request replies",
+            "review replies",
+            id="a ticket",
+            marks=pytest.mark.scenario("M2-S14"),
+        ),
+        pytest.param(
             TicketKey("ALPHA-1"),
             "Pull requests of M1:\n- alpha: https://x/pull/1",
             "pull request links",
+            id="the milestone issue",
+            marks=pytest.mark.scenario("M2-S16"),
         ),
     ],
-    ids=["a ticket", "the milestone issue"],
 )
 async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_told_once(
     issue: TicketKey, text: str, kind: str, caplog: pytest.LogCaptureFixture
