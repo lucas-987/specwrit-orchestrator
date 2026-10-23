@@ -91,11 +91,13 @@ type Failure = Exception | Refused
 @dataclass
 class ScriptedTracker(FakeTracker):
     """`move_fails` and `comment_fails` make a move or a comment fail the way they say;
-    `before_call` runs when a call arrives, before it is answered."""
+    `before_call` runs when a call arrives, before it is answered; `comment_calls` lists every
+    comment asked, answered or not."""
 
     move_fails: dict[TicketKey, Failure] = field(default_factory=dict)
     comment_fails: dict[TicketKey, Failure] = field(default_factory=dict)
     before_call: Callable[[], None] = lambda: None
+    comment_calls: list[tuple[TicketKey, str]] = field(default_factory=list)
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         self.before_call()
@@ -108,6 +110,7 @@ class ScriptedTracker(FakeTracker):
 
     async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
         self.before_call()
+        self.comment_calls.append((issue, text))
         failure = self.comment_fails.get(issue)
         if failure is None:
             return await super().comment(issue, text)
@@ -127,6 +130,16 @@ FAILURES = [
         ConflictingUpdate("the move"),
         "Jira answered 409 to the move: the update conflicts with another",
         id="conflict",
+    ),
+]
+
+
+COMMENT_FAILURES = [
+    *FAILURES,
+    pytest.param(
+        PeerUnavailable("jira", "HTTP 401"),
+        "jira did not answer: HTTP 401",
+        id="authentication error",
     ),
 ]
 
@@ -368,35 +381,6 @@ async def test_a_reapplied_comment_refused_again_adds_one_refusal_and_takes_the_
     await act(an_actor(tracker, store), reapply(before))
 
     assert store.attempts(ALPHA) == (delivered((replace(COMMENT, refusals=3, last_refusal=404),)),)
-
-
-@pytest.mark.scenario("M2-S17")
-@pytest.mark.parametrize(("failure", "error"), FAILURES)
-async def test_a_comment_the_tracker_does_not_answer_is_never_counted_as_refused(
-    failure: Failure, error: str
-) -> None:
-    before = replace(COMMENT, refusals=2, last_refusal=403)
-    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: failure})
-    store = stored(delivered((before,)))
-
-    await act(an_actor(tracker, store), reapply(before))
-
-    assert store.attempts(ALPHA) == (delivered((before,)),)
-
-
-@pytest.mark.scenario("M2-S15")
-async def test_a_comment_refused_then_posted_is_removed_and_tells_nobody() -> None:
-    tracker = tracker_with((ALPHA_10, "In Progress"), comment_fails={ALPHA_10: Refused()})
-    store = stored(delivered((COMMENT,)))
-    actor = an_actor(tracker, store)
-    await act(actor, reapply(COMMENT))
-
-    tracker.comment_fails = {}
-    [refused_once] = store.attempts(ALPHA)[0].pending_tracker_actions
-    await act(actor, reapply(refused_once))
-
-    assert (store.attempts(ALPHA), store.unsent()) == ((delivered(()),), ())
-    assert tracker.written == [CommentMade(ALPHA_10, "Changes addressed")]
 
 
 @pytest.mark.parametrize(("failure", "error"), FAILURES)
@@ -1214,16 +1198,21 @@ def reconciles_owing_a_refused_submit(
     return Reconciles(tracker, store, clock, observer, an_actor(tracker, store, clock), project)
 
 
-def reconciles_owing_a_refused_comment(issue: TicketKey, text: str) -> Reconciles:
+def reconciles_owing_a_refused_comment(
+    issue: TicketKey, text: str, failure: Failure | None = None
+) -> Reconciles:
     """ALPHA-10 is in review; its delivered attempt owes a comment on `issue` that the tracker
-    refuses. The project is paused, so that nothing else happens."""
+    refuses (with HTTP 403 unless `failure` says otherwise). The project is paused, so that
+    nothing else happens."""
     comment = PostComment(issue=issue, text=text)
     owing = replace(delivered((comment,)), request_state_entered_at=ENTERED)
     store = stored(owing)
     store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=NOW))
     clock = ManualTime()
     tracker = tracker_with(
-        (ALPHA_10, "In Review"), (issue, "In Progress"), comment_fails={issue: Refused(status=403)}
+        (ALPHA_10, "In Review"),
+        (issue, "In Progress"),
+        comment_fails={issue: Refused(status=403) if failure is None else failure},
     )
     project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
     observer = Observer(
@@ -1248,37 +1237,30 @@ def comment_dropped_alert(run: Reconciles, issue: str, kind: str, text: str) -> 
     )
 
 
-@pytest.mark.parametrize(
-    ("issue", "text", "kind"),
-    [
-        pytest.param(
-            ALPHA_10,
-            "Changes addressed — see the pull request replies",
-            "review replies",
-            id="a ticket",
-            marks=pytest.mark.scenario("M2-S14"),
-        ),
-        pytest.param(
-            TicketKey("ALPHA-1"),
-            "Pull requests of M1:\n- alpha: https://x/pull/1",
-            "pull request links",
-            id="the milestone issue",
-            marks=pytest.mark.scenario("M2-S16"),
-        ),
-    ],
-)
-async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_told_once(
-    issue: TicketKey, text: str, kind: str, caplog: pytest.LogCaptureFixture
+REPLIES = "Changes addressed — see the pull request replies"
+LINKS = "Pull requests of M1:\n- alpha: https://x/pull/1"
+
+
+async def posted_without_trouble() -> Reconciles:
+    """The same ticket, whose comment the tracker accepted at once: nothing is owed."""
+    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
+    run.tracker.comment_fails = {}
+    await run.once()
+    return run
+
+
+@pytest.mark.scenario("M2-S14")
+async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_the_human_gets_its_text_once(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    run = reconciles_owing_a_refused_comment(issue, text)
+    """A comment the tracker keeps refusing is dropped and the human gets its text once."""
+    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
 
     await run.times(3)
 
     [attempt] = run.store.attempts(ALPHA)
-    assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
-        (PostComment(issue=issue, text=text, refusals=3, last_refusal=403),),
-        (),
-        (),
+    assert attempt.pending_tracker_actions == (
+        PostComment(issue=ALPHA_10, text=REPLIES, refusals=3, last_refusal=403),
     )
 
     await run.times(3)
@@ -1286,13 +1268,68 @@ async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_told_once(
     [attempt] = run.store.attempts(ALPHA)
     assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
         (),
-        (comment_dropped_alert(run, str(issue), kind, text),),
+        (comment_dropped_alert(run, "ALPHA-10", "review replies", REPLIES),),
         (),
     )
     assert [fields(r, "issue", "refusals") for r in logged(caplog, "tracker.action_dropped")] == [
-        (str(issue), 3)
+        ("ALPHA-10", 3)
     ]
-    assert run.tracker.written == []
+    assert run.tracker.comment_calls == [(ALPHA_10, REPLIES)] * 3
+    assert await run.next_decision() == await (await posted_without_trouble()).next_decision()
+
+
+@pytest.mark.scenario("M2-S16")
+async def test_a_publishing_comment_on_the_milestone_issue_is_dropped_under_its_own_key() -> None:
+    """A publishing comment on the milestone issue is dropped under its own key."""
+    issue = TicketKey("ALPHA-1")
+    run = reconciles_owing_a_refused_comment(issue, LINKS)
+
+    await run.times(3)
+    await run.times(3)
+
+    [attempt] = run.store.attempts(ALPHA)
+    assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
+        (),
+        (comment_dropped_alert(run, "ALPHA-1", "pull request links", LINKS),),
+        (),
+    )
+
+
+@pytest.mark.scenario("M2-S15")
+@pytest.mark.parametrize("times", [1, 2], ids=["1 refusal", "2 refusals"])
+async def test_a_comment_refused_fewer_times_than_the_limit_is_sent_again(times: int) -> None:
+    """A comment refused fewer times than the limit is sent again."""
+    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
+    await run.times(times)
+    run.tracker.comment_fails = {}
+
+    await run.times(2)
+
+    [attempt] = run.store.attempts(ALPHA)
+    assert (
+        run.tracker.written,
+        attempt.pending_tracker_actions,
+        run.store.unsent(),
+        run.store.holds(ALPHA),
+    ) == ([CommentMade(ALPHA_10, REPLIES)], (), (), ())
+
+
+@pytest.mark.scenario("M2-S17")
+@pytest.mark.parametrize(("failure", "error"), COMMENT_FAILURES)
+async def test_a_tracker_that_does_not_answer_or_conflicts_never_drops_a_comment(
+    failure: Failure, error: str
+) -> None:
+    """A tracker that does not answer or conflicts never drops a comment."""
+    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES, failure)
+
+    await run.times(10)
+
+    [attempt] = run.store.attempts(ALPHA)
+    assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
+        (PostComment(issue=ALPHA_10, text=REPLIES),),
+        (),
+        (),
+    )
 
 
 def refusals_of(store: FakeStore) -> list[int]:
