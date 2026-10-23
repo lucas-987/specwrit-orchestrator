@@ -310,6 +310,49 @@ def test_the_refusals_of_two_pending_moves_are_counted_apart(store: Store) -> No
     )
 
 
+def test_each_refusal_of_a_comment_adds_one_to_its_count_and_keeps_the_last_status(
+    store: Store,
+) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
+
+    store.record_refusal(SESSION, Attempt(1), COMMENT, 403)
+    store.record_refusal(SESSION, Attempt(1), replace(COMMENT, refusals=1, last_refusal=403), 404)
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (
+        SUBMIT,
+        replace(COMMENT, refusals=2, last_refusal=404),
+    )
+
+
+def test_a_refusal_of_a_comment_without_a_status_keeps_none(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(COMMENT,)))
+
+    store.record_refusal(SESSION, Attempt(1), COMMENT)
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (replace(COMMENT, refusals=1),)
+
+
+def test_a_refusal_of_a_comment_that_is_not_pending_changes_nothing(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
+
+    store.record_refusal(SESSION, Attempt(1), COMMENT, 403)
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (SUBMIT,)
+
+
+def test_a_comment_removed_once_made_takes_its_count_with_it(store: Store) -> None:
+    store.save_attempt(ALPHA, record(pending=(COMMENT, SUBMIT)))
+    store.record_refusal(SESSION, Attempt(1), COMMENT, 403)
+
+    store.remove_pending(SESSION, Attempt(1), replace(COMMENT, refusals=1, last_refusal=403))
+
+    [stored] = store.attempts(ALPHA)
+    assert stored.pending_tracker_actions == (SUBMIT,)
+
+
 def test_a_refusal_of_a_move_that_is_not_pending_changes_nothing(store: Store) -> None:
     store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
 

@@ -33,7 +33,7 @@ from orchestrator.core.model.attempts import (
 from orchestrator.core.model.decision import Decision, MilestonePhase, Severity
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.model.tracker_actions import MoveTicket, TrackerAction
+from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import (
@@ -210,13 +210,18 @@ class SqliteStore:
                 del pending[at]
                 self._store_pending(session, attempt, pending)
 
-    def record_refusal(self, session: SessionId, attempt: Attempt, move: MoveTicket) -> None:
-        wanted = self._stored_form(move)
+    def record_refusal(
+        self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
+    ) -> None:
+        wanted = self._stored_form(action)
         with self._write():
             pending = self._pending(session, attempt)
             at = _index_of(pending, wanted)
             if at is not None:
-                pending[at] = wanted | {"refusals": move.refusals + 1}
+                counted = wanted | {"refusals": action.refusals + 1}
+                if isinstance(action, PostComment):
+                    counted["last_refusal"] = status
+                pending[at] = counted
                 self._store_pending(session, attempt, pending)
 
     def _stored_form(self, action: TrackerAction) -> dict[str, Any]:
@@ -516,12 +521,16 @@ def _outbox_entry(row: tuple[Any, ...]) -> OutboxEntry:
     )
 
 
+_NO_REFUSAL: dict[str, dict[str, Any]] = {
+    "transition": {"refusals": 0},
+    "comment": {"refusals": 0, "last_refusal": None},
+}
+
+
 def _index_of(pending: list[Any], wanted: dict[str, Any]) -> int | None:
-    """Where `wanted` is pending. A move stored before the count existed has no `refusals`:
-    it reads as 0."""
+    """Where `wanted` is pending. An action stored before the count existed has no `refusals`
+    (nor, for a comment, `last_refusal`): they read as 0 and none."""
     for at, stored in enumerate(pending):
-        if stored == wanted or (
-            stored.get("kind") == "transition" and {"refusals": 0} | stored == wanted
-        ):
+        if _NO_REFUSAL.get(stored.get("kind"), {}) | stored == wanted:
             return at
     return None

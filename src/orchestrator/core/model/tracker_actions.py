@@ -20,10 +20,15 @@ class MoveTicket:
 
 @dataclass(frozen=True, kw_only=True)
 class PostComment:
-    """A comment with a fixed text on an issue: a ticket or the milestone issue."""
+    """A comment with a fixed text on an issue: a ticket or the milestone issue.
+
+    `refusals` counts the reconciles at which the tracker refused it while it was pending;
+    `last_refusal` is the status of the last refusal, none when the tracker gave none."""
 
     issue: TicketKey
     text: str
+    refusals: int = 0
+    last_refusal: int | None = None
 
 
 type TrackerAction = MoveTicket | PostComment
@@ -41,9 +46,11 @@ class Posted:
     """The comment was posted."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Refused:
-    """The tracker refused the call."""
+    """The tracker refused the call; `status` is the status of its answer when it gave one."""
+
+    status: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

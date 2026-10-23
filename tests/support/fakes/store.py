@@ -7,7 +7,7 @@ from datetime import datetime
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
 from orchestrator.core.model.decision import Severity
 from orchestrator.core.model.snapshot import Hold, Pause
-from orchestrator.core.model.tracker_actions import MoveTicket, TrackerAction
+from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.store import (
     AttemptRefused,
@@ -71,11 +71,16 @@ class FakeStore:
             dataclasses.replace(record, pending_tracker_actions=tuple(pending)),
         )
 
-    def record_refusal(self, session: SessionId, attempt: Attempt, move: MoveTicket) -> None:
+    def record_refusal(
+        self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
+    ) -> None:
         project, record = self._attempt(session, attempt)
         pending = list(record.pending_tracker_actions)
-        if move in pending:
-            pending[pending.index(move)] = dataclasses.replace(move, refusals=move.refusals + 1)
+        if action in pending:
+            counted = dataclasses.replace(action, refusals=action.refusals + 1)
+            if isinstance(counted, PostComment):
+                counted = dataclasses.replace(counted, last_refusal=status)
+            pending[pending.index(action)] = counted
         self._attempts[(session, attempt)] = (
             project,
             dataclasses.replace(record, pending_tracker_actions=tuple(pending)),

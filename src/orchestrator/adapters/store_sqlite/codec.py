@@ -53,7 +53,13 @@ def tracker_action_json(action: TrackerAction) -> Json:
             "transition": action.transition.value,
             "refusals": action.refusals,
         }
-    return {"kind": "comment", "issue": str(action.issue), "text": action.text}
+    return {
+        "kind": "comment",
+        "issue": str(action.issue),
+        "text": action.text,
+        "refusals": action.refusals,
+        "last_refusal": action.last_refusal,
+    }
 
 
 def tracker_action_from_json(data: Mapping[str, Any]) -> TrackerAction:
@@ -63,7 +69,12 @@ def tracker_action_from_json(data: Mapping[str, Any]) -> TrackerAction:
             transition=TransitionKey(data["transition"]),
             refusals=data.get("refusals", 0),
         )
-    return PostComment(issue=TicketKey(data["issue"]), text=data["text"])
+    return PostComment(
+        issue=TicketKey(data["issue"]),
+        text=data["text"],
+        refusals=data.get("refusals", 0),
+        last_refusal=data.get("last_refusal"),
+    )
 
 
 def _optional_ticket(data: Mapping[str, Any]) -> TicketKey | None:

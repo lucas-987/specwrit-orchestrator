@@ -41,6 +41,13 @@ from support.records import (
 
 SECRET = "hunter2-token"
 NO_REDACTION = Redactor(frozenset(), ())
+COMMENT_STORED = {
+    "kind": "comment",
+    "issue": "ALPHA-10",
+    "text": "Changes addressed",
+    "refusals": 0,
+    "last_refusal": None,
+}
 
 
 class InterruptedConnection(sqlite3.Connection):
@@ -197,7 +204,7 @@ def test_the_pending_actions_of_an_attempt_are_stored_in_order_with_their_kind(
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
-        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        COMMENT_STORED,
     ]
 
 
@@ -209,7 +216,7 @@ def test_the_refusals_of_a_pending_move_are_stored_with_it(conn: sqlite3.Connect
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
-        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        COMMENT_STORED,
     ]
 
 
@@ -269,6 +276,56 @@ def test_a_move_stored_without_a_count_is_removed_by_the_move_with_none(
     ]
 
 
+def test_the_refusals_of_a_pending_comment_and_the_last_status_are_stored_with_it(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
+
+    store.record_refusal(SESSION, Attempt(1), COMMENT, 403)
+    store.record_refusal(SESSION, Attempt(1), replace(COMMENT, refusals=1, last_refusal=403), 404)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
+        COMMENT_STORED | {"refusals": 2, "last_refusal": 404},
+    ]
+
+
+def test_a_comment_stored_without_a_count_is_found_by_the_comment_with_none_and_counted(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(COMMENT,)))
+    legacy = json.dumps([{"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"}])
+    conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
+
+    store.record_refusal(SESSION, Attempt(1), COMMENT, 410)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        COMMENT_STORED | {"refusals": 1, "last_refusal": 410}
+    ]
+
+
+def test_a_comment_stored_without_a_count_is_removed_by_the_comment_with_none(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(COMMENT, SUBMIT)))
+    legacy = json.dumps(
+        [
+            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+            {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
+        ]
+    )
+    conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
+
+    store.remove_pending(SESSION, Attempt(1), COMMENT)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0}
+    ]
+
+
 def test_a_secret_in_an_attempt_is_stored_redacted(
     conn: sqlite3.Connection, secret_store: SqliteStore
 ) -> None:
@@ -296,7 +353,8 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
             "crashed with [redacted]",
             '["claude","--token=[redacted]"]',
             "STOPPED: [redacted] expired",
-            '[{"kind":"comment","issue":"ALPHA-10","text":"see [redacted]"}]',
+            '[{"kind":"comment","issue":"ALPHA-10","text":"see [redacted]",'
+            '"refusals":0,"last_refusal":null}]',
         )
     ]
 

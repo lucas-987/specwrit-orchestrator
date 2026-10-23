@@ -1,5 +1,5 @@
 from orchestrator.adapters.store_sqlite.codec import tracker_action_from_json, tracker_action_json
-from orchestrator.core.model.tracker_actions import MoveTicket
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -22,3 +22,26 @@ def test_a_move_is_stored_and_read_back_with_its_refusals() -> None:
         "refusals": 4,
     }
     assert tracker_action_from_json(tracker_action_json(move)) == move
+
+
+def test_a_comment_stored_without_a_count_has_no_refusal() -> None:
+    stored = {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"}
+
+    assert tracker_action_from_json(stored) == PostComment(
+        issue=TicketKey("ALPHA-10"), text="Changes addressed"
+    )
+
+
+def test_a_comment_is_stored_and_read_back_with_its_refusals_and_the_last_status() -> None:
+    comment = PostComment(
+        issue=TicketKey("ALPHA-10"), text="Changes addressed", refusals=2, last_refusal=403
+    )
+
+    assert tracker_action_json(comment) == {
+        "kind": "comment",
+        "issue": "ALPHA-10",
+        "text": "Changes addressed",
+        "refusals": 2,
+        "last_refusal": 403,
+    }
+    assert tracker_action_from_json(tracker_action_json(comment)) == comment
