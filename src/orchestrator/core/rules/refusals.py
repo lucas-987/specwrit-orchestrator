@@ -115,9 +115,7 @@ def tell_dropped_comments(snapshot: Snapshot, decided: list[Action]) -> list[Act
     for action in decided:
         if not isinstance(action, DropPending) or action.rule != COMMENT_RULE:
             continue
-        for comment in action.dropped:
-            if isinstance(comment, PostComment):
-                notices.append(_dropped(snapshot, comment))
+        notices += [_dropped(snapshot, c) for c in action.dropped if isinstance(c, PostComment)]
     return notices
 
 

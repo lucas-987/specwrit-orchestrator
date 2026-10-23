@@ -154,19 +154,18 @@ class _Run:
             )
 
     def _log_dropped_comments(self, action: DropPending) -> None:
-        for comment in action.dropped:
-            if isinstance(comment, PostComment):
-                logger.warning(
-                    "tracker.action_dropped",
-                    extra={
-                        "event": "tracker.action_dropped",
-                        "project": str(self._project),
-                        "issue": str(comment.issue),
-                        "kind": comment_kind(comment),
-                        "refusals": comment.refusals,
-                        "last_refusal": comment.last_refusal,
-                    },
-                )
+        for comment in [c for c in action.dropped if isinstance(c, PostComment)]:
+            logger.warning(
+                "tracker.action_dropped",
+                extra={
+                    "event": "tracker.action_dropped",
+                    "project": str(self._project),
+                    "issue": str(comment.issue),
+                    "kind": comment_kind(comment),
+                    "refusals": comment.refusals,
+                    "last_refusal": comment.last_refusal,
+                },
+            )
 
     def _hold(self, action: HoldTicket) -> None:
         self._store.put_hold(

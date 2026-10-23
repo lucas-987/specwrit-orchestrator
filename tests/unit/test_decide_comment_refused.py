@@ -173,6 +173,16 @@ def test_a_refused_comment_dropped_does_not_stop_the_moves_pending_after_it() ->
     )
 
 
+def test_a_refused_comment_is_dropped_after_a_move_made_again_before_it() -> None:
+    comment = refused(REPLIES, 3)
+
+    assert decided(owing("being_worked", SUBMIT, comment)) == (
+        reapplied(SUBMIT, 'the transition "submit" of ALPHA-10'),
+        drop(comment, 3, 3),
+        told(comment, 3, "review replies", "HTTP 403"),
+    )
+
+
 def test_a_refused_comment_dropped_leaves_the_actions_of_its_milestone_as_they_are() -> None:
     comment = refused(REPLIES, 3)
     without = decided(owing("ready"))
