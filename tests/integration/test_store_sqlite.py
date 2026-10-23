@@ -228,6 +228,47 @@ def test_the_refusals_of_a_pending_move_survive_a_reopen_of_the_store(tmp_path: 
     assert stored.pending_tracker_actions == (replace(SUBMIT, refusals=2),)
 
 
+def test_a_move_stored_without_a_count_is_found_by_the_move_with_none_and_counted(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
+    legacy = json.dumps(
+        [
+            {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit"},
+            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        ]
+    )
+    conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
+
+    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
+        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+    ]
+
+
+def test_a_move_stored_without_a_count_is_removed_by_the_move_with_none(
+    conn: sqlite3.Connection,
+) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
+    legacy = json.dumps(
+        [
+            {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit"},
+            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        ]
+    )
+    conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
+
+    store.remove_pending(SESSION, Attempt(1), SUBMIT)
+
+    assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
+        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+    ]
+
+
 def test_a_secret_in_an_attempt_is_stored_redacted(
     conn: sqlite3.Connection, secret_store: SqliteStore
 ) -> None:

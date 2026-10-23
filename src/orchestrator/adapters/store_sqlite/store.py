@@ -202,20 +202,27 @@ class SqliteStore:
         }
 
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
-        wanted = self._redactor.redact_value(tracker_action_json(action))
+        wanted = self._stored_form(action)
         with self._write():
             pending = self._pending(session, attempt)
-            if wanted in pending:
-                pending.remove(wanted)
+            at = _index_of(pending, wanted)
+            if at is not None:
+                del pending[at]
                 self._store_pending(session, attempt, pending)
 
     def record_refusal(self, session: SessionId, attempt: Attempt, move: MoveTicket) -> None:
-        wanted = tracker_action_json(move)
+        wanted = self._stored_form(move)
         with self._write():
             pending = self._pending(session, attempt)
-            if wanted in pending:
-                pending[pending.index(wanted)] = wanted | {"refusals": move.refusals + 1}
+            at = _index_of(pending, wanted)
+            if at is not None:
+                pending[at] = wanted | {"refusals": move.refusals + 1}
                 self._store_pending(session, attempt, pending)
+
+    def _stored_form(self, action: TrackerAction) -> dict[str, Any]:
+        """The action as `_attempt_values` writes it: secrets redacted."""
+        form: dict[str, Any] = self._redactor.redact_value(tracker_action_json(action))
+        return form
 
     def _pending(self, session: SessionId, attempt: Attempt) -> list[Any]:
         row = self._conn.execute(
@@ -507,3 +514,14 @@ def _outbox_entry(row: tuple[Any, ...]) -> OutboxEntry:
         attempts=attempts,
         last_error=error,
     )
+
+
+def _index_of(pending: list[Any], wanted: dict[str, Any]) -> int | None:
+    """Where `wanted` is pending. A move stored before the count existed has no `refusals`:
+    it reads as 0."""
+    for at, stored in enumerate(pending):
+        if stored == wanted or (
+            stored.get("kind") == "transition" and {"refusals": 0} | stored == wanted
+        ):
+            return at
+    return None

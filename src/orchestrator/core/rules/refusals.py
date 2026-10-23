@@ -33,7 +33,7 @@ def hold_refused_moves(
         move = step.action
         if not isinstance(move, MoveTicket) or move.refusals < limit or move.ticket in handled:
             continue
-        since = entered[move.ticket]
+        since = entered[move.ticket]  # a move made again belongs to a ticket of the snapshot
         if is_held(snapshot, move.ticket, since):
             continue
         handled.add(move.ticket)
