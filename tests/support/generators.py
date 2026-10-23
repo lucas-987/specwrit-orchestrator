@@ -154,7 +154,14 @@ def _owed(rng: Random, keys: tuple[str, ...], calm: bool) -> tuple[TrackerAction
                 )
             )
         else:
-            actions.append(PostComment(issue=issue, text=rng.choice(_COMMENTS)))
+            actions.append(
+                PostComment(
+                    issue=issue,
+                    text=rng.choice(_COMMENTS),
+                    refusals=rng.choice((0, 0, 1, 2, 3, 4)),
+                    last_refusal=rng.choice((None, 403, 404)),
+                )
+            )
     return tuple(actions)
 
 
