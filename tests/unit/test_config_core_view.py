@@ -1,11 +1,13 @@
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from orchestrator.config import from_mapping
-from orchestrator.config.core_view import project_config
+from orchestrator.config.core_view import project_config, required_containers, session_runner
 from orchestrator.config.effective import UnknownProject
+from orchestrator.config.model import Maintenance, Profile
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.values import ProjectId
@@ -216,3 +218,59 @@ def test_the_view_of_an_unknown_project_is_refused(minimal_config: dict[str, Any
 
     assert refused.value.project == "gamma"
     assert str(refused.value) == "no project 'gamma' in the configuration"
+
+
+def test_the_runner_of_a_project_is_the_global_one_when_the_project_overrides_nothing(
+    minimal_config: dict[str, Any],
+) -> None:
+    global_runner_config = minimal_config
+    global_runner_config["runner"] |= global_runner_config["projects"]["alpha"].pop("runner")
+    config = from_mapping(global_runner_config)
+
+    assert session_runner(config, "alpha") == config.runner
+
+
+def test_the_runner_of_a_project_takes_its_workspace_network_and_profiles(
+    minimal_config: dict[str, Any],
+) -> None:
+    alpha = minimal_config["projects"]["alpha"]
+    alpha["runner"]["workspace"] = "/srv/alpha"
+    alpha["runner"]["network"] = "alpha-net"
+    alpha["runner"]["profiles"]["review"] = {"image": "reviewer", "cpus": "2"}
+    alpha["runner"]["maintenance"] = {"clone": {"image": "git", "argv": ["clone"]}}
+    minimal_config["runner"]["profiles"] = {"shared": {"image": "shared-runner"}}
+
+    runner = session_runner(from_mapping(minimal_config), "alpha")
+
+    assert (runner.workspace, runner.network) == (Path("/srv/alpha"), "alpha-net")
+    assert runner.profiles == {
+        "shared": Profile(image="shared-runner"),
+        "work": Profile(image="agent-runner"),
+        "review": Profile(image="reviewer", cpus="2"),
+    }
+    assert runner.maintenance == {"clone": Maintenance(image="git", argv=("clone",))}
+
+
+def test_the_session_runner_of_an_unknown_project_is_refused(
+    minimal_config: dict[str, Any],
+) -> None:
+    with pytest.raises(UnknownProject):
+        session_runner(from_mapping(minimal_config), "gamma")
+
+
+def test_a_project_requires_no_container_by_default(minimal_config: dict[str, Any]) -> None:
+    assert required_containers(from_mapping(minimal_config), "alpha") == ()
+
+
+def test_a_project_requires_the_containers_of_its_own_list_else_the_global_one(
+    minimal_config: dict[str, Any],
+) -> None:
+    minimal_config["preconditions"] = {"containers": ["registry"]}
+    minimal_config["projects"]["beta"] = BETA | {
+        "runner": minimal_config["projects"]["alpha"]["runner"]
+    }
+    minimal_config["projects"]["alpha"]["preconditions"] = {"containers": ["cache", "db"]}
+    config = from_mapping(minimal_config)
+
+    assert required_containers(config, "alpha") == ("cache", "db")
+    assert required_containers(config, "beta") == ("registry",)

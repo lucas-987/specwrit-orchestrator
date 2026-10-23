@@ -1,7 +1,10 @@
 """The configuration of one project as the decision core reads it."""
 
+import dataclasses
+from typing import Any
+
 from orchestrator.config.effective import effective, resolve
-from orchestrator.config.model import Config
+from orchestrator.config.model import Config, Runner
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.values import ProjectId
@@ -35,3 +38,31 @@ def project_config(config: Config, project_id: str) -> ProjectConfig:
         branch_pattern=settings[("project", "branch_pattern")].value,
         situations=situations,
     )
+
+
+def session_runner(config: Config, project_id: str) -> Runner:
+    """The runner settings the project's sessions start with. Raises `UnknownProject`."""
+    settings = effective(config, project_id).settings
+
+    def table(name: str) -> dict[str, Any]:
+        return {
+            path[2]: setting.value
+            for path, setting in settings.items()
+            if path[1] == name and len(path) == 3 and path[0] == "runner"
+        }
+
+    return dataclasses.replace(
+        config.runner,
+        workspace=settings[("runner", "workspace")].value,
+        network=settings[("runner", "network")].value,
+        profiles=table("profiles"),
+        maintenance=table("maintenance"),
+    )
+
+
+def required_containers(config: Config, project_id: str) -> tuple[str, ...]:
+    """The containers that must be running before the project starts a session."""
+    containers: tuple[str, ...] = (
+        effective(config, project_id).settings[("preconditions", "containers")].value
+    )
+    return containers
