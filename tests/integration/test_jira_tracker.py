@@ -196,7 +196,13 @@ def workflows_exchange(
         WORKFLOWS,
         method="POST",
         request_body={"workflowNames": names},
-        body={"statuses": statuses, "workflows": workflows},
+        # Jira names every workflow it answers; the tests that do not care leave the name out.
+        body={
+            "statuses": statuses,
+            "workflows": [
+                {"name": name, **workflow} for name, workflow in zip(names, workflows, strict=False)
+            ],
+        },
     )
 
 

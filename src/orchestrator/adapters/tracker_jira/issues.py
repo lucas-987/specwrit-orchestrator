@@ -3,16 +3,27 @@ a comment."""
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+
+from pydantic import BaseModel
 
 from orchestrator.adapters.tracker_jira.changelog import (
     Changelog,
     complete_changelog,
-    instant,
     status_changes,
 )
 from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer
 from orchestrator.adapters.tracker_jira.reads import API, Reader
+from orchestrator.adapters.tracker_jira.wire import (
+    CommentRequest,
+    Document,
+    HardBreak,
+    OfferedTransitions,
+    Paragraph,
+    StateIssue,
+    Text,
+    TransitionId,
+    TransitionRequest,
+)
 from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
@@ -24,7 +35,7 @@ TARGETS = {move.name: move.target for move in MOVES}
 
 # Sends a body to a path and gives the status of the answer; the `str` names the call in the
 # error of a lost answer.
-Writer = Callable[[str, Any, str], Awaitable[int]]
+Writer = Callable[[str, BaseModel, str], Awaitable[int]]
 
 
 class _IssueNotFound(Exception):
@@ -52,13 +63,17 @@ async def move_issue(
         if current.state is TARGETS[transition]:
             return Moved(entered_at=current.entered_at)
         wanted = normalise(mapping.transitions[transition])
-        offered = (await _get(read, f"{_path(key)}/transitions"))["transitions"]
-        chosen = next((found for found in offered if normalise(found["name"]) == wanted), None)
+        offered = await _get(read, f"{_path(key)}/transitions", OfferedTransitions)
+        chosen = next(
+            (found for found in offered.transitions if normalise(found.name) == wanted), None
+        )
         if chosen is None:
             return Refused()
         call = f'the move "{transition.value}" of "{key}"'
         status = await write(
-            f"{_path(key)}/transitions", {"transition": {"id": chosen["id"]}}, call
+            f"{_path(key)}/transitions",
+            TransitionRequest(transition=TransitionId(id=chosen.id)),
+            call,
         )
         if not _accepted(status, call):
             return Refused()
@@ -69,27 +84,28 @@ async def move_issue(
 
 async def post_comment(write: Writer, key: str, text: str) -> Posted | Refused:
     call = f'the comment on "{key}"'
-    status = await write(f"{_path(key)}/comment", {"body": _document(text)}, call)
+    status = await write(f"{_path(key)}/comment", CommentRequest(body=_document(text)), call)
     return Posted() if _accepted(status, call) else Refused(status=status)
 
 
 async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
-    issue = await _get(read, _path(key), ISSUE_FIELDS)
-    fields = issue["fields"]
-    status = fields["status"]["name"]
-    created = instant(fields["created"])
-    changelog = issue["changelog"]
-    histories = changelog["histories"]
+    issue = await _get(read, _path(key), StateIssue, ISSUE_FIELDS)
+    histories = issue.changelog.histories
     log = Changelog(
-        key, status_changes(histories), recorded=len(histories), total=changelog["total"]
+        key, status_changes(histories), recorded=len(histories), total=issue.changelog.total
     )
     await complete_changelog(read, log)
-    return IssueState(state=mapping.translate(status), entered_at=max(log.changes, default=created))
+    return IssueState(
+        state=mapping.translate(issue.fields.status.name),
+        entered_at=max(log.changes, default=issue.fields.created),
+    )
 
 
-async def _get(read: Reader, path: str, params: Mapping[str, str] | None = None) -> Any:
+async def _get[T](
+    read: Reader, path: str, shape: type[T], params: Mapping[str, str] | None = None
+) -> T:
     try:
-        return await read(path, params=params)
+        return await read(path, shape, params=params)
     except UnexpectedAnswer as refused:
         if refused.status == NOT_FOUND:
             raise _IssueNotFound from refused
@@ -108,20 +124,17 @@ def _accepted(status: int, call: str) -> bool:
     return 200 <= status < 300
 
 
-def _document(text: str) -> dict[str, Any]:
+def _document(text: str) -> Document:
     """The text as an Atlassian document of one paragraph: every character is text, and a line
     break (CRLF, CR or LF, no other separator) is a hard break; a break ending the text
     adds nothing."""
     lines = LINE_BREAK.split(text)
     if lines[-1] == "":
         lines.pop()
-    content: list[dict[str, Any]] = []
+    content: list[Text | HardBreak] = []
     for number, line in enumerate(lines):
         if number:
-            content.append({"type": "hardBreak"})
+            content.append(HardBreak())
         if line:
-            content.append({"type": "text", "text": line})
-    paragraph: dict[str, Any] = {"type": "paragraph"}
-    if content:
-        paragraph["content"] = content
-    return {"type": "doc", "version": 1, "content": [paragraph]}
+            content.append(Text(text=line))
+    return Document(content=[Paragraph(content=content or None)])

@@ -314,6 +314,41 @@ async def test_a_blocker_that_belongs_to_no_milestone_is_reported(
     )
 
 
+@pytest.mark.parametrize(
+    ("answer", "detail"),
+    [
+        pytest.param(
+            {"key": "TEST-3", "fields": {"parent": {"key": "TEST-1"}}},
+            'no "status"',
+            id="without-a-status",
+        ),
+        pytest.param(
+            {"key": "TEST-3", "fields": {"status": {"name": 5}, "parent": {"key": "TEST-1"}}},
+            "unexpected structure",
+            id="with-a-status-name-that-is-not-text",
+        ),
+    ],
+)
+async def test_a_blocker_not_in_the_expected_shape_is_reported(
+    connect_project: Connect, answer: dict[str, Any], detail: str
+) -> None:
+    blocked = task("TEST-12", "Ready", parent="TEST-10", links=[link("Blocks", inward="TEST-3")])
+    c = await connect_project(
+        epics_exchange(epic("TEST-1", "M1"), epic("TEST-10", "M2")),
+        rank_field_exchange(),
+        tickets_exchange(["TEST-10"], [blocked]),
+        blockers_exchange(["TEST-3"], [answer]),
+        milestones=["M2"],
+    )
+
+    with pytest.raises(UnrecognisedAnswer) as raised:
+        await c.tracker.milestones("TEST")
+
+    assert str(raised.value) == (
+        f'Jira\'s answer to milestones of "TEST" was not recognised: {detail}'
+    )
+
+
 async def test_a_ticket_whose_current_status_was_entered_twice_gets_the_last_entry(
     connect_project: Connect,
 ) -> None:

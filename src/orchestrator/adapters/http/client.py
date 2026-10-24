@@ -8,9 +8,9 @@ import random
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Any
 
 import aiohttp
+from pydantic import JsonValue
 
 from orchestrator.adapters.http.breaker import CircuitBreaker
 from orchestrator.adapters.http.delays import backoff_delay, retry_after_delay
@@ -31,7 +31,7 @@ class Answer:
     is empty or not JSON."""
 
     status: int
-    body: Any
+    body: JsonValue
 
 
 @dataclass(frozen=True)
@@ -83,16 +83,21 @@ class PeerClient:
         path: str,
         *,
         params: Mapping[str, str] | None = None,
-        body: Any = None,
+        body: JsonValue = None,
         method: str = "GET",
     ) -> Answer:
         return await self._call(method, path, params, body, self._retries)
 
-    async def write(self, path: str, *, body: Any = None, method: str = "POST") -> Answer:
+    async def write(self, path: str, *, body: JsonValue = None, method: str = "POST") -> Answer:
         return await self._call(method, path, None, body, 0)
 
     async def _call(
-        self, method: str, path: str, params: Mapping[str, str] | None, body: Any, retries: int
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, str] | None,
+        body: JsonValue,
+        retries: int,
     ) -> Answer:
         self._breaker.before_call()
         attempt = 0
@@ -110,7 +115,7 @@ class PeerClient:
             await self._sleep(self._delay(attempt, failure))
 
     async def _attempt(
-        self, method: str, path: str, params: Mapping[str, str] | None, body: Any
+        self, method: str, path: str, params: Mapping[str, str] | None, body: JsonValue
     ) -> Answer | _Failure:
         try:
             async with self._session.request(
@@ -148,8 +153,9 @@ class PeerClient:
         )
 
 
-def _document(raw: bytes) -> Any:
+def _document(raw: bytes) -> JsonValue:
     try:
-        return json.loads(raw)
+        document: JsonValue = json.loads(raw)
     except ValueError:
         return None
+    return document

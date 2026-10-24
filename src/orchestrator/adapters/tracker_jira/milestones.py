@@ -10,18 +10,26 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
 from orchestrator.adapters.tracker_jira.changelog import (
     PAGE,
     Changelog,
     complete_changelog,
-    instant,
     status_changes,
 )
 from orchestrator.adapters.tracker_jira.errors import BlockerWithoutMilestone, Unusable
 from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.adapters.tracker_jira.scopes import AUTO, ProjectScope
+from orchestrator.adapters.tracker_jira.wire import (
+    BlockerPage,
+    EpicPage,
+    IssueLink,
+    SearchPage,
+    SearchRequest,
+    SiteField,
+    Task,
+    TaskPage,
+)
 from orchestrator.core.model.snapshot import Dependency, Ticket
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, WorkflowState, normalise
@@ -63,15 +71,14 @@ async def read_milestones(
     if not chosen:
         return []
     rank_field = await _rank_field(read)
-    tasks = [
-        _task(issue, rank_field, mapping)
-        for issue in await _search(
-            read,
-            _tasks_jql(project_key, mapping, list(chosen)),
-            [*TICKET_FIELDS, rank_field],
-            expand="changelog",
-        )
-    ]
+    pages = await _search(
+        read,
+        _tasks_jql(project_key, mapping, list(chosen)),
+        [*TICKET_FIELDS, rank_field],
+        TaskPage,
+        expand="changelog",
+    )
+    tasks = [_task(issue, rank_field, mapping) for page in pages for issue in page.issues]
     by_epic = {key: [task for task in tasks if task.epic == key] for key in chosen}
     active = {
         key: found
@@ -97,10 +104,11 @@ async def read_milestones(
 async def _epics(read: Reader, project_key: str, mapping: TrackerMapping) -> dict[str, Milestone]:
     jql = f"project = {_quote(project_key)} AND issuetype = {_quote(mapping.milestone_issue_type)}"
     epics: dict[str, Milestone] = {}
-    for issue in await _search(read, jql, ["labels"]):
-        milestone = _milestone(issue["fields"]["labels"], mapping.milestone_label)
-        if milestone is not None:
-            epics[issue["key"]] = milestone
+    for page in await _search(read, jql, ["labels"], EpicPage):
+        for issue in page.issues:
+            milestone = _milestone(issue.fields.labels, mapping.milestone_label)
+            if milestone is not None:
+                epics[issue.key] = milestone
     return epics
 
 
@@ -115,9 +123,9 @@ def _milestone(labels: Iterable[str], template: str) -> Milestone | None:
 
 
 async def _rank_field(read: Reader) -> str:
-    for known in await read(f"{API}/field"):
-        if known.get("schema", {}).get("custom") == LEXORANK:
-            return str(known["id"])
+    for known in await read(f"{API}/field", list[SiteField]):
+        if known.schema_ is not None and known.schema_.custom == LEXORANK:
+            return known.id
     raise Unusable("no rank field")
 
 
@@ -128,61 +136,57 @@ def _tasks_jql(project_key: str, mapping: TrackerMapping, epics: Sequence[str]) 
     )
 
 
-async def _search(
-    read: Reader, jql: str, fields: list[str], *, expand: str | None = None
-) -> list[Any]:
-    issues: list[Any] = []
+async def _search[P: SearchPage](
+    read: Reader, jql: str, fields: list[str], page: type[P], *, expand: str | None = None
+) -> list[P]:
+    pages: list[P] = []
     token = None
     while True:
-        body = {
-            "jql": jql,
-            "fields": fields,
-            "maxResults": PAGE,
-            **({"expand": expand} if expand else {}),
-            **({"nextPageToken": token} if token else {}),
-        }
-        answer = await read(f"{API}/search/jql", method="POST", body=body)
-        issues += answer["issues"]
-        token = answer.get("nextPageToken")
+        request = SearchRequest(
+            jql=jql, fields=fields, maxResults=PAGE, expand=expand, nextPageToken=token
+        )
+        answer = await read(f"{API}/search/jql", page, method="POST", body=request)
+        pages.append(answer)
+        token = answer.next_page_token
         if not token:
-            return issues
+            return pages
 
 
-def _task(issue: Any, rank_field: str, mapping: TrackerMapping) -> _Read:
-    fields = issue["fields"]
-    status = fields["status"]["name"]
-    changelog = issue["changelog"]
-    histories = changelog["histories"]
-    links = fields["issuelinks"]
-    rank = fields[rank_field]
+def _task(issue: Task, rank_field: str, mapping: TrackerMapping) -> _Read:
+    fields = issue.fields
+    # The rank is not a listed field: its name is the site's.
+    if rank_field not in (fields.model_extra or {}):
+        raise Unusable(f'no "{rank_field}"')
+    rank = (fields.model_extra or {})[rank_field]
     if not isinstance(rank, str):
         raise Unusable(f'no rank in "{rank_field}"')
+    histories = issue.changelog.histories
     return _Read(
-        key=issue["key"],
-        epic=fields["parent"]["key"],
-        status=status,
-        state=mapping.translate(status),
-        created=instant(fields["created"]),
+        key=issue.key,
+        epic=fields.parent.key,
+        status=fields.status.name,
+        state=mapping.translate(fields.status.name),
+        created=fields.created,
         rank=rank,
-        blockers=_blockers_of(links, mapping.dependency_link),
+        blockers=_blockers_of(fields.issuelinks, mapping.dependency_link),
         log=Changelog(
-            issue["key"],
+            issue.key,
             status_changes(histories),
             recorded=len(histories),
-            total=changelog["total"],
+            total=issue.changelog.total,
         ),
     )
 
 
-def _blockers_of(links: Iterable[Any], link_type: str) -> list[str]:
+def _blockers_of(links: Iterable[IssueLink], link_type: str) -> list[str]:
     """On an issue, the `Blocks` link whose other end is the inward issue says "is blocked by":
     that end is the blocker. The outward end is blocked by this issue. A blocker linked twice
     counts once."""
     return list(
         dict.fromkeys(
-            link["inwardIssue"]["key"]
+            link.inward_issue.key
             for link in links
-            if normalise(link["type"]["name"]) == normalise(link_type) and "inwardIssue" in link
+            if link.inward_issue is not None and normalise(link.type.name) == normalise(link_type)
         )
     )
 
@@ -214,17 +218,16 @@ async def _blockers(
     )
     if not wanted:
         return {}
-    answered = {
-        issue["key"]: issue["fields"]
-        for issue in await _search(read, f"key in ({', '.join(wanted)})", BLOCKER_FIELDS)
-    }
+    pages = await _search(read, f"key in ({', '.join(wanted)})", BLOCKER_FIELDS, BlockerPage)
+    answered = {issue.key: issue.fields for page in pages for issue in page.issues}
     outside: dict[str, tuple[Milestone, WorkflowState]] = {}
     for key in wanted:
-        fields = answered.get(key, {})
-        epic = fields.get("parent", {}).get("key")
-        if epic not in epics:
+        fields = answered.get(key)
+        if fields is None or fields.parent is None or fields.parent.key not in epics:
             raise BlockerWithoutMilestone(key)
-        outside[key] = (epics[epic], mapping.translate(fields["status"]["name"]))
+        if fields.status is None:
+            raise Unusable('no "status"')
+        outside[key] = (epics[fields.parent.key], mapping.translate(fields.status.name))
     return outside
 
 
