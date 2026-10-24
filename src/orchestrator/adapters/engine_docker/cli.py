@@ -31,7 +31,7 @@ class Cli(Protocol):
     def stream(self, args: Sequence[str]) -> AsyncGenerator[str]: ...
 
 
-class DockerCli:
+class DockerCli(Cli):
     """Runs `binary` with an argument list, never through a shell. Without `environ` the
     process environment is inherited, `DOCKER_HOST` included. The argument list is logged with
     the value of each `-e NAME=VALUE` hidden, so a secret handed over by mistake in `env` is

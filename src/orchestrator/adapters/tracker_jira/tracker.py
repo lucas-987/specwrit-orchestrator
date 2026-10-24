@@ -39,14 +39,14 @@ from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, R
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, TransitionKey
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.tracker import TrackedMilestone, Transition
+from orchestrator.core.ports.tracker import TrackedMilestone, Tracker, Transition
 
 API = "/rest/api/3"
 OK = 200
 NOT_FOUND = 404
 
 
-class JiraTracker:
+class JiraTracker(Tracker):
     """The workflow of one Jira project. The statuses and issue types come from the project, the
     transitions from the workflows its scheme assigns, the link types from the site. The
     milestones are those of the projects in `scopes`, by tracker project key.

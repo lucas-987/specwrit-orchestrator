@@ -12,7 +12,7 @@ from orchestrator.reconcile.peers import Connect, open_peers
 from orchestrator.sessions.starter import Sleep
 
 
-class SystemClock:
+class SystemClock(Clock):
     def now(self) -> datetime:
         return datetime.now(UTC)
 

@@ -13,6 +13,7 @@ from orchestrator.adapters.engine_docker.listing import read_containers
 from orchestrator.core.model.values import SessionId
 from orchestrator.core.ports.engine import (
     Container,
+    ContainerEngine,
     ContainerExists,
     ContainerRole,
     ContainerSpec,
@@ -31,7 +32,7 @@ _NAME_IN_USE = "is already in use by container"
 _ABSENT = "No such container"
 
 
-class DockerEngine:
+class DockerEngine(ContainerEngine):
     """Every call waits `call_timeout`, except `start` and `run_maintenance`, which may pull an
     image and wait `start_timeout`, `stop`, which waits its grace plus `call_timeout`, and
     `follow` and `wait`, which wait for the container to end."""

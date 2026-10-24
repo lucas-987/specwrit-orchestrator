@@ -21,6 +21,7 @@ from orchestrator.adapters.http.client import PeerClient
 from orchestrator.config.model import Breaker
 from orchestrator.config.model import Codehost as CodehostConfig
 from orchestrator.core.model.snapshot import PullRequest
+from orchestrator.core.ports.codehost import CodeHost
 from orchestrator.core.ports.runtime import Clock
 
 OK = 200
@@ -29,7 +30,7 @@ PAGE_SIZE = 100
 MAX_PAGES = 50
 
 
-class GithubCodeHost:
+class GithubCodeHost(CodeHost):
     """The pull requests of the repositories of one owner."""
 
     def __init__(self, client: PeerClient, owner: str) -> None:

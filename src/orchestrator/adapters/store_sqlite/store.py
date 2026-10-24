@@ -44,6 +44,7 @@ from orchestrator.core.ports.store import (
     NoSuchNotification,
     NotificationPayload,
     OutboxEntry,
+    Store,
 )
 from orchestrator.redaction import Redactor
 
@@ -95,7 +96,7 @@ _OUTBOX_COLUMNS = (
 )
 
 
-class SqliteStore:
+class SqliteStore(Store):
     """Writes are small, local and from one writer: the connection is the daemon's own.
 
     The connection is in autocommit mode (as `open_store` returns it); a write that takes
