@@ -285,19 +285,15 @@ async def test_a_refusal_on_a_later_page_is_reported(connect_host: Connect) -> N
     [
         pytest.param({"pulls": []}, "a list of pull requests was expected", id="not-a-list"),
         pytest.param(None, "a list of pull requests was expected", id="no-body"),
-        pytest.param(["pull"], "a pull request is not an object", id="entry-not-an-object"),
+        pytest.param(["pull"], "unexpected structure", id="entry-not-an-object"),
         pytest.param([{"state": "open"}], 'no "head"', id="no-head"),
-        pytest.param([{"head": "milestone-m2"}], '"head" has an unexpected type', id="head-text"),
+        pytest.param([{"head": "milestone-m2"}], "unexpected structure", id="head-text"),
         pytest.param([{"head": {"ref": "milestone-m2"}}], 'no "repo"', id="no-head-repo"),
         pytest.param(
             [{"head": {"ref": "milestone-m2", "repo": {}}}], 'no "full_name"', id="no-full-name"
         ),
-        pytest.param(
-            [{**pull(3), "number": "3"}], '"number" has an unexpected type', id="number-text"
-        ),
-        pytest.param(
-            [{**pull(3), "number": True}], '"number" has an unexpected type', id="number-boolean"
-        ),
+        pytest.param([{**pull(3), "number": "3"}], "unexpected structure", id="number-text"),
+        pytest.param([{**pull(3), "number": True}], "unexpected structure", id="number-boolean"),
         pytest.param(
             [{k: v for k, v in pull(3, state="closed").items() if k != "merged_at"}],
             'no "merged_at"',
@@ -306,6 +302,7 @@ async def test_a_refusal_on_a_later_page_is_reported(connect_host: Connect) -> N
         pytest.param(
             [{**pull(3), "created_at": "yesterday"}], "no valid time in 'yesterday'", id="bad-time"
         ),
+        pytest.param([{**pull(3), "created_at": 3}], "no valid time in 3", id="time-not-text"),
         pytest.param(
             [{**pull(3), "created_at": "2026-10-01T08:00:00"}],
             "no valid time in '2026-10-01T08:00:00'",

@@ -43,10 +43,9 @@ from orchestrator.adapters.tracker_jira.wire import (
     Workflow,
     Workflows,
     WorkflowsRequest,
-    describe,
     dump,
-    parse,
 )
+from orchestrator.adapters.validation import describe, parse
 from orchestrator.config.model import Tracker as TrackerConfig
 from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.values import TicketKey

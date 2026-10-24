@@ -4,20 +4,21 @@ import asyncio
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+from pydantic import JsonValue, ValidationError
 
 from orchestrator.adapters.codehost_github.errors import (
     RepositoryNotFound,
     UnexpectedAnswer,
     UnrecognisedAnswer,
 )
-from orchestrator.adapters.codehost_github.pulls import UnreadablePull, milestone_pull_request
+from orchestrator.adapters.codehost_github.pulls import milestone_pull_request
 from orchestrator.adapters.codehost_github.token import read_token
 from orchestrator.adapters.http.breaker import CircuitBreaker
 from orchestrator.adapters.http.client import PeerClient
+from orchestrator.adapters.validation import Wire, describe, parse
 from orchestrator.config.model import Breaker
 from orchestrator.config.model import Codehost as CodehostConfig
 from orchestrator.core.model.snapshot import PullRequest
@@ -41,7 +42,7 @@ class GithubCodeHost(CodeHost):
         """Lists, page by page, the pull requests of any state whose head is `branch` of the
         owner, and picks the milestone's among them."""
         call = f'the pull requests of "{repository}"'
-        listed: list[Any] = []
+        listed: list[JsonValue] = []
         page = 1
         while True:
             found = await self._page(repository, branch, page)
@@ -55,10 +56,10 @@ class GithubCodeHost(CodeHost):
             page += 1
         try:
             return milestone_pull_request(repository, self._owner, branch, listed)
-        except UnreadablePull as bad:
-            raise UnrecognisedAnswer(call, str(bad)) from bad
+        except ValidationError as bad:
+            raise UnrecognisedAnswer(call, describe(bad)) from bad
 
-    async def _page(self, repository: str, branch: str, page: int) -> Any:
+    async def _page(self, repository: str, branch: str, page: int) -> JsonValue:
         params = {
             "state": "all",
             "head": f"{self._owner}:{branch}",
@@ -110,6 +111,12 @@ async def open_codehost(
         yield GithubCodeHost(client, owner)
 
 
-def _message(body: Any) -> str | None:
-    message = body.get("message") if isinstance(body, dict) else None
-    return message if isinstance(message, str) else None
+class _Refusal(Wire):
+    message: str | None = None
+
+
+def _message(body: JsonValue) -> str | None:
+    try:
+        return parse(_Refusal, body).message
+    except ValidationError:
+        return None
