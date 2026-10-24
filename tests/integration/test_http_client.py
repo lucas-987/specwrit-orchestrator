@@ -196,6 +196,24 @@ async def test_a_read_that_fails_then_succeeds_returns_the_answer(
     assert await h.client.read("/issues") == Answer(200, {"issues": []})
 
 
+@pytest.mark.parametrize(
+    ("headers", "more"),
+    [
+        ({}, False),
+        ({"Link": '<https://peer.example/issues?page=1>; rel="prev"'}, False),
+        ({"Link": '<https://peer.example/issues?page=1>; rel="prev", <?page=3>; rel="next"'}, True),
+    ],
+    ids=["no-link", "no-next", "next"],
+)
+async def test_an_answer_tells_whether_the_peer_announced_a_next_page(
+    serve: Serve, harness: Build, headers: dict[str, str], more: bool
+) -> None:
+    peer = await serve(Reply(200, body={"issues": []}, headers=headers))
+    h = harness(peer)
+
+    assert await h.client.read("/issues") == Answer(200, {"issues": []}, more)
+
+
 async def test_retries_zero_sends_a_single_call(serve: Serve, harness: Build) -> None:
     peer = await serve(Reply(503))
     h = harness(peer, retries=0)

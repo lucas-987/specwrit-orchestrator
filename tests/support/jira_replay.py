@@ -28,6 +28,7 @@ class Exchange:
     times: int | None = None
     hang: bool = False
     drop: bool = False
+    link: str | None = None
 
     @staticmethod
     def recorded(name: str, folder: Path = FIXTURES) -> "Exchange":
@@ -110,5 +111,6 @@ class JiraReplay:
                 if exchange.hang:
                     await self._release.wait()
                     return web.Response(status=500)
-                return web.json_response(exchange.body, status=exchange.status)
+                headers = {} if exchange.link is None else {"Link": exchange.link}
+                return web.json_response(exchange.body, status=exchange.status, headers=headers)
         return web.Response(status=501, text=f"no exchange for {request.method} {path}")

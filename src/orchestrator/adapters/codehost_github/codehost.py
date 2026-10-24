@@ -17,7 +17,7 @@ from orchestrator.adapters.codehost_github.errors import (
 from orchestrator.adapters.codehost_github.pulls import milestone_pull_request
 from orchestrator.adapters.codehost_github.token import read_token
 from orchestrator.adapters.http.breaker import CircuitBreaker
-from orchestrator.adapters.http.client import PeerClient
+from orchestrator.adapters.http.client import Answer, PeerClient
 from orchestrator.adapters.validation import Wire, describe, parse
 from orchestrator.config.model import Breaker
 from orchestrator.config.model import Codehost as CodehostConfig
@@ -28,7 +28,6 @@ from orchestrator.core.ports.runtime import Clock
 OK = 200
 NOT_FOUND = 404
 PAGE_SIZE = 100
-MAX_PAGES = 50
 
 
 class GithubCodeHost(CodeHost):
@@ -40,26 +39,25 @@ class GithubCodeHost(CodeHost):
 
     async def pull_request(self, repository: str, branch: str) -> PullRequest:
         """Lists, page by page, the pull requests of any state whose head is `branch` of the
-        owner, and picks the milestone's among them."""
+        owner, as long as the code host announces a next page, and picks the milestone's among
+        them."""
         call = f'the pull requests of "{repository}"'
         listed: list[JsonValue] = []
         page = 1
-        while True:
-            found = await self._page(repository, branch, page)
-            if not isinstance(found, list):
+        more = True
+        while more:
+            answer = await self._page(repository, branch, page)
+            if not isinstance(answer.body, list):
                 raise UnrecognisedAnswer(call, "a list of pull requests was expected")
-            listed.extend(found)
-            if len(found) < PAGE_SIZE:
-                break
-            if page == MAX_PAGES:
-                raise UnrecognisedAnswer(call, f"more than {MAX_PAGES} pages")
+            listed.extend(answer.body)
+            more = answer.more
             page += 1
         try:
             return milestone_pull_request(repository, self._owner, branch, listed)
         except ValidationError as bad:
             raise UnrecognisedAnswer(call, describe(bad)) from bad
 
-    async def _page(self, repository: str, branch: str, page: int) -> JsonValue:
+    async def _page(self, repository: str, branch: str, page: int) -> Answer:
         params = {
             "state": "all",
             "head": f"{self._owner}:{branch}",
@@ -72,7 +70,7 @@ class GithubCodeHost(CodeHost):
             raise RepositoryNotFound(f"{self._owner}/{repository}")
         if answer.status != OK:
             raise UnexpectedAnswer(answer.status, _message(answer.body))
-        return answer.body
+        return answer
 
 
 @asynccontextmanager

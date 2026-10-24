@@ -3,7 +3,6 @@ from typing import Any
 
 import pytest
 
-from orchestrator.adapters.codehost_github import codehost
 from orchestrator.adapters.codehost_github.codehost import open_codehost
 from orchestrator.adapters.codehost_github.errors import (
     GithubError,
@@ -25,6 +24,9 @@ GITHUB = FIXTURES.parent / "github"
 
 def recorded(name: str) -> Exchange:
     return Exchange.recorded(name, GITHUB)
+
+
+NEXT_PAGE = '<https://api.github.com/repositories/1/pulls?page=2>; rel="next"'
 
 
 def url(number: int) -> str:
@@ -88,7 +90,12 @@ async def test_the_pull_request_of_the_branch_is_read_from_the_code_host(
 async def test_the_matching_pull_request_on_the_second_page_is_found(connect_host: Connect) -> None:
     first_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
     connected = await connect_host(
-        Exchange("/repos/example-org/alpha/pulls", body=first_page, query=pulls_of("alpha").query),
+        Exchange(
+            "/repos/example-org/alpha/pulls",
+            body=first_page,
+            query=pulls_of("alpha").query,
+            link=NEXT_PAGE,
+        ),
         recorded("pulls-page-2-open"),
     )
 
@@ -106,7 +113,12 @@ async def test_an_open_pull_request_on_a_later_page_wins_over_a_merged_one_on_th
         *(pull(number, ref="milestone-m1") for number in range(100, 199)),
     ]
     connected = await connect_host(
-        Exchange("/repos/example-org/alpha/pulls", body=first_page, query=pulls_of("alpha").query),
+        Exchange(
+            "/repos/example-org/alpha/pulls",
+            body=first_page,
+            query=pulls_of("alpha").query,
+            link=NEXT_PAGE,
+        ),
         recorded("pulls-page-2-open"),
     )
 
@@ -115,19 +127,16 @@ async def test_an_open_pull_request_on_a_later_page_wins_over_a_merged_one_on_th
     assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(21))
 
 
-async def test_a_full_last_page_is_followed_by_one_more_read_that_ends_the_list(
-    connect_host: Connect,
-) -> None:
+async def test_a_full_page_without_a_next_link_ends_the_list(connect_host: Connect) -> None:
     full_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
     connected = await connect_host(
         Exchange("/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha").query),
-        Exchange("/repos/example-org/alpha/pulls", body=[], query=pulls_of("alpha", 2).query),
     )
 
     answer = await connected.host.pull_request("alpha", "milestone-m2")
 
     assert answer == PullRequest(repository="alpha", state=PullRequestState.NONE)
-    assert connected.replay.requests == [pulls_of("alpha", 1), pulls_of("alpha", 2)]
+    assert connected.replay.requests == [pulls_of("alpha", 1)]
 
 
 async def test_a_repository_the_token_cannot_see_is_reported_naming_it(
@@ -237,34 +246,15 @@ async def test_a_call_that_exceeds_the_configured_timeout_is_a_failure_of_the_co
     assert connected.replay.requests == [pulls_of("alpha")]
 
 
-async def test_a_pull_request_listing_that_never_ends_is_refused_after_the_page_cap(
-    connect_host: Connect, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(codehost, "MAX_PAGES", 2)
-    full_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
-    connected = await connect_host(
-        Exchange(
-            "/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha", 1).query
-        ),
-        Exchange(
-            "/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha", 2).query
-        ),
-    )
-
-    with pytest.raises(UnrecognisedAnswer) as raised:
-        await connected.host.pull_request("alpha", "milestone-m2")
-
-    assert str(raised.value) == (
-        'the answer of the code host to the pull requests of "alpha" was not recognised: '
-        "more than 2 pages"
-    )
-    assert connected.replay.requests == [pulls_of("alpha", 1), pulls_of("alpha", 2)]
-
-
 async def test_a_refusal_on_a_later_page_is_reported(connect_host: Connect) -> None:
     full_page = [pull(number, ref="milestone-m1") for number in range(100, 200)]
     connected = await connect_host(
-        Exchange("/repos/example-org/alpha/pulls", body=full_page, query=pulls_of("alpha").query),
+        Exchange(
+            "/repos/example-org/alpha/pulls",
+            body=full_page,
+            query=pulls_of("alpha").query,
+            link=NEXT_PAGE,
+        ),
         Exchange(
             "/repos/example-org/alpha/pulls",
             status=403,

@@ -28,10 +28,11 @@ SERVER_ERROR = 500
 @dataclass(frozen=True)
 class Answer:
     """An HTTP answer the caller handles: its status and its JSON document, `None` when the body
-    is empty or not JSON."""
+    is empty or not JSON. `more` tells that the peer announced a further page of a listing."""
 
     status: int
     body: JsonValue
+    more: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class PeerClient:
                 raw = await response.read()
                 status = response.status
                 retry_after = response.headers.get("Retry-After")
+                more = "next" in response.links
         except TimeoutError:
             return _Failure(TIMEOUT)
         except aiohttp.ClientError:
@@ -132,7 +134,7 @@ class PeerClient:
             return _Failure("credentials refused (HTTP 401)", status)
         if status == TOO_MANY_REQUESTS or status >= SERVER_ERROR:
             return _Failure(f"HTTP {status}", status, retry_after)
-        return Answer(status, _document(raw))
+        return Answer(status, _document(raw), more)
 
     def _delay(self, attempt: int, failure: _Failure) -> float:
         asked = retry_after_delay(failure.retry_after, self._clock.now())
