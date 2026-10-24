@@ -181,7 +181,11 @@ def test_a_container_with_a_missing_or_malformed_label_is_left_out_and_logged(
     ]
 
 
-@pytest.mark.parametrize("text", ["not json", "[1, 2]"], ids=["not json", "not an object"])
+@pytest.mark.parametrize(
+    "text",
+    ["not json", "[1, 2]", '{"Labels": 3}'],
+    ids=["not json", "not an object", "labels not text"],
+)
 def test_an_output_line_that_is_not_a_json_object_is_refused(text: str) -> None:
     with pytest.raises(UnrecognisedOutput) as caught:
         read_containers(text + "\n")

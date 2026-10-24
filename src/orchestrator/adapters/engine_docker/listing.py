@@ -3,10 +3,12 @@
 import json
 import logging
 from collections.abc import Callable, Mapping
-from typing import Any
+
+from pydantic import Field, ValidationError
 
 from orchestrator.adapters.engine_docker import labels
 from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
+from orchestrator.adapters.validation import Wire, parse
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 from orchestrator.core.ports.engine import Container, ContainerRole
@@ -22,13 +24,13 @@ def read_containers(output: str) -> list[Container]:
         if not line.strip():
             continue
         row = _row(line)
-        container_labels = _labels(row.get("Labels", ""))
+        container_labels = _labels(row.labels)
         if labels.SESSION not in container_labels:
             continue
         try:
             containers.append(_container(container_labels))
         except _Unreadable as error:
-            logger.warning("container %s left out: %s", row.get("Names", ""), error)
+            logger.warning("container %s left out: %s", row.names, error)
     return containers
 
 
@@ -36,14 +38,17 @@ class _Unreadable(Exception):
     pass
 
 
-def _row(line: str) -> dict[str, Any]:
+class _Row(Wire):
+    # A row without them is not one of ours.
+    names: str = Field("", alias="Names")
+    labels: str = Field("", alias="Labels")
+
+
+def _row(line: str) -> _Row:
     try:
-        row = json.loads(line)
-    except json.JSONDecodeError:
+        return parse(_Row, json.loads(line))
+    except (json.JSONDecodeError, ValidationError):
         raise UnrecognisedOutput(line) from None
-    if not isinstance(row, dict):
-        raise UnrecognisedOutput(line)
-    return row
 
 
 def _labels(text: str) -> dict[str, str]:
