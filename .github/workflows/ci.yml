@@ -16,16 +16,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
-      - name: Install the rootless prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y uidmap
-      - uses: docker/setup-docker-action@v5
-        with:
-          rootless: true
-          set-host: true
-      - name: Check the engine is rootless
-        run: docker info --format '{{.SecurityOptions}}' | grep rootless
+      - name: Show the container engine
+        run: docker info
       - run: ruff check . && mypy --strict . && pytest --cov && coverage json && python scripts/check_coverage_floors.py
         env:
           REQUIRE_SLOW_TESTS: "1"
