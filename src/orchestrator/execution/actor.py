@@ -99,27 +99,27 @@ class _Run:
     async def execute(self, action: Action) -> None:
         match action:
             case RecordOutcome():
-                await self._record(action)
+                await self._record_outcome(action)
             case ReapplyStep():
-                await self._reapply(action)
+                await self._resend_pending_tracker_action(action)
             case StartSession():
                 await self._sessions.start(self._project, action)
             case StopSession():
                 await self._sessions.stop(self._project, action)
             case DropPending():
-                self._drop(action)
+                self._drop_pending_tracker_actions(action)
             case HoldTicket():
-                self._hold(action)
+                self._hold_ticket(action)
             case ReleaseHold():
-                self._release(action)
+                self._release_ticket(action)
             case PauseProject():
-                self._pause(action)
+                self._pause_project(action)
             case EndPause():
-                self._end_pause()
+                self._resume_project()
             case Notify():
-                self._notify(action)
+                self._queue_notification(action)
 
-    async def _record(self, action: RecordOutcome) -> None:
+    async def _record_outcome(self, action: RecordOutcome) -> None:
         stored = stored_attempt(self._store, self._project, action.session, action.attempt)
         self._store.save_attempt(
             self._project,
@@ -128,12 +128,16 @@ class _Run:
             ),
         )
         for tracker_action in action.tracker_actions:
-            await self._make(action.session, action.attempt, tracker_action)
+            await self._send_tracker_action_or_keep_pending(
+                action.session, action.attempt, tracker_action
+            )
 
-    async def _reapply(self, action: ReapplyStep) -> None:
-        await self._make(action.session, action.attempt, action.action)
+    async def _resend_pending_tracker_action(self, action: ReapplyStep) -> None:
+        await self._send_tracker_action_or_keep_pending(
+            action.session, action.attempt, action.action
+        )
 
-    def _drop(self, action: DropPending) -> None:
+    def _drop_pending_tracker_actions(self, action: DropPending) -> None:
         for dropped in action.dropped:
             self._store.remove_pending(action.session, action.attempt, dropped)
         if action.rule == COMMENT_RULE:
@@ -167,7 +171,7 @@ class _Run:
                 },
             )
 
-    def _hold(self, action: HoldTicket) -> None:
+    def _hold_ticket(self, action: HoldTicket) -> None:
         self._store.put_hold(
             self._project,
             Hold(
@@ -187,7 +191,7 @@ class _Run:
             },
         )
 
-    def _release(self, action: ReleaseHold) -> None:
+    def _release_ticket(self, action: ReleaseHold) -> None:
         self._store.release_hold(action.ticket)
         logger.info(
             "ticket.released",
@@ -198,7 +202,7 @@ class _Run:
             },
         )
 
-    def _pause(self, action: PauseProject) -> None:
+    def _pause_project(self, action: PauseProject) -> None:
         current = self._store.pause(self._project)
         if current is not None and (current.until is None or current.until >= action.until):
             return
@@ -220,14 +224,14 @@ class _Run:
             },
         )
 
-    def _end_pause(self) -> None:
+    def _resume_project(self) -> None:
         self._store.clear_pause(self._project)
         logger.info(
             "project.resumed",
             extra={"event": "project.resumed", "project": str(self._project)},
         )
 
-    def _notify(self, action: Notify) -> None:
+    def _queue_notification(self, action: Notify) -> None:
         now = self._clock.now()
         if self._last_queued is not None and now <= self._last_queued:
             now = self._last_queued + _ONE_TICK
@@ -240,22 +244,24 @@ class _Run:
             now,
         )
 
-    async def _make(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
+    async def _send_tracker_action_or_keep_pending(
+        self, session: SessionId, attempt: Attempt, action: TrackerAction
+    ) -> None:
         key = (session, attempt)
         if key in self._failed:
             return
         try:
-            refused = await self._send(action)
+            refused = await self._send_tracker_action(action)
         except (PeerUnavailable, JiraError) as error:
-            self._pending(session, attempt, action, str(error))
+            self._mark_attempt_failed(session, attempt, action, str(error))
             return
         if refused is not None:
             self._store.record_refusal(session, attempt, action, refused.status)
-            self._pending(session, attempt, action, _REFUSED)
+            self._mark_attempt_failed(session, attempt, action, _REFUSED)
             return
         self._store.remove_pending(session, attempt, action)
 
-    async def _send(self, action: TrackerAction) -> Refused | None:
+    async def _send_tracker_action(self, action: TrackerAction) -> Refused | None:
         """The refusal of the tracker, none when the action was made."""
         if isinstance(action, PostComment):
             answer = await self._tracker.comment(action.issue, action.text)
@@ -266,7 +272,7 @@ class _Run:
         log_move_made(self._project, action)
         return None
 
-    def _pending(
+    def _mark_attempt_failed(
         self, session: SessionId, attempt: Attempt, action: TrackerAction, error: str
     ) -> None:
         self._failed.add((session, attempt))
