@@ -19,10 +19,11 @@ class Transition:
 
 @dataclass(frozen=True, kw_only=True)
 class Workflow:
-    """What one tracker project defines, read once; names are the tracker's own."""
+    """What one tracker project defines, read once; names are the tracker's own. `transitions`
+    is `None` when the tracker does not let the service account read the workflow definition."""
 
     statuses: Sequence[str]
-    transitions: Sequence[Transition]
+    transitions: Sequence[Transition] | None
     issue_types: Sequence[str]
     link_types: Sequence[str]
 
@@ -55,7 +56,7 @@ class Tracker(Protocol):
 
     async def statuses(self, project_key: str) -> Sequence[str]: ...
 
-    async def transitions(self, project_key: str) -> Sequence[Transition]: ...
+    async def transitions(self, project_key: str) -> Sequence[Transition] | None: ...
 
     async def issue_types(self, project_key: str) -> Sequence[str]: ...
 

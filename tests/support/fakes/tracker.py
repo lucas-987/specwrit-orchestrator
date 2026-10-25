@@ -49,7 +49,7 @@ BOARD = (
 def workflow(
     *,
     statuses: Sequence[str] = STATUSES,
-    transitions: Sequence[Transition] = BOARD,
+    transitions: Sequence[Transition] | None = BOARD,
     issue_types: Sequence[str] = ("Epic", "Task"),
     link_types: Sequence[str] = ("Blocks",),
 ) -> Workflow:
@@ -114,7 +114,7 @@ class FakeTracker:
         self.read.append(project_key)
         return self.projects[project_key].statuses
 
-    async def transitions(self, project_key: str) -> Sequence[Transition]:
+    async def transitions(self, project_key: str) -> Sequence[Transition] | None:
         return self.projects[project_key].transitions
 
     async def issue_types(self, project_key: str) -> Sequence[str]:
@@ -140,7 +140,7 @@ class FakeTracker:
         if issue is None:
             return Refused()
         name = normalise(TRANSITION_NAMES[transition])
-        board = self.projects[ticket.project].transitions
+        board = self.projects[ticket.project].transitions or ()
         named = [t for t in board if normalise(t.name) == name]
         status = normalise(issue.status)
         if any(normalise(t.target) == status for t in named):

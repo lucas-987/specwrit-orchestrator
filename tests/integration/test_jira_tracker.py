@@ -361,6 +361,31 @@ async def test_a_scheme_without_any_workflow_is_reported_as_no_scheme(
     assert str(raised.value) == 'project "TEST" has no workflow scheme'
 
 
+@pytest.mark.parametrize("stage", ["scheme", "workflows"])
+async def test_transitions_are_unknown_when_jira_reserves_the_workflow_to_administrators(
+    connect: Connect, stage: str
+) -> None:
+    exchanges = two_workflows()
+    refused = {"scheme": 1, "workflows": 2}[stage]
+    exchanges[refused].status = 403
+    exchanges[refused].body = {"errorMessages": ["Only Jira administrators."]}
+    c = await connect(*exchanges)
+
+    assert await c.tracker.transitions("TEST") is None
+
+
+async def test_a_refusal_of_the_project_read_is_not_taken_for_unknown_transitions(
+    connect: Connect,
+) -> None:
+    exchange = project_exchange()
+    exchange.status = 403
+    exchange.body = {"errorMessages": ["No permission."]}
+    c = await connect(exchange)
+
+    with pytest.raises(UnexpectedAnswer):
+        await c.tracker.transitions("TEST")
+
+
 async def test_a_project_without_a_workflow_scheme_is_reported_naming_the_key(
     connect: Connect,
 ) -> None:
@@ -539,7 +564,7 @@ async def test_a_project_key_with_a_reserved_character_is_percent_encoded_in_the
     assert [request.path for request in c.replay.requests] == ["/rest/api/3/project/A%2FB/statuses"]
 
 
-@pytest.mark.parametrize("status_code", [403, 404])
+@pytest.mark.parametrize("status_code", [404])
 @pytest.mark.parametrize("stage", ["scheme", "workflows"])
 async def test_a_refusal_of_a_later_read_of_the_workflow_is_not_an_unknown_project(
     connect: Connect, stage: str, status_code: int

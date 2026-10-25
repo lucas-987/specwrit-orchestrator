@@ -56,6 +56,7 @@ from orchestrator.core.ports.tracker import TrackedMilestone, Tracker, Transitio
 API = "/rest/api/3"
 OK = 200
 NOT_FOUND = 404
+FORBIDDEN = 403
 
 
 class JiraTracker(Tracker):
@@ -88,36 +89,47 @@ class JiraTracker(Tracker):
             links = await self._read(f"{API}/issueLinkType", LinkTypes)
             return _unique(kind.name for kind in links.issue_link_types)
 
-    async def transitions(self, project_key: str) -> Sequence[Transition]:
+    async def transitions(self, project_key: str) -> Sequence[Transition] | None:
+        """`None` when Jira answers 403 to the workflow definition: it is reserved to Jira
+        administrators, which the service account is not meant to be. `move` still reads the
+        transitions the issue offers."""
         with _recognised("transitions", project_key):
             project = await self._project(project_key, Project)
-            schemes = await self._read(
-                f"{API}/workflowscheme/project", SchemesOfProject, params={"projectId": project.id}
+            try:
+                return await self._workflow_transitions(project_key, project.id)
+            except UnexpectedAnswer as refused:
+                if refused.status == FORBIDDEN:
+                    return None
+                raise
+
+    async def _workflow_transitions(self, project_key: str, project_id: str) -> list[Transition]:
+        schemes = await self._read(
+            f"{API}/workflowscheme/project", SchemesOfProject, params={"projectId": project_id}
+        )
+        if not schemes.values:
+            raise NoWorkflowScheme(project_key)
+        scheme = schemes.values[0].workflow_scheme
+        names = _unique(
+            name
+            for name in [scheme.default_workflow, *scheme.issue_type_mappings.values()]
+            if name is not None
+        )
+        if not names:
+            raise NoWorkflowScheme(project_key)
+        found = await self._read(
+            f"{API}/workflows",
+            Workflows,
+            method="POST",
+            body=WorkflowsRequest(workflowNames=names),
+        )
+        status_names = {status.status_reference: status.name for status in found.statuses}
+        return list(
+            dict.fromkeys(
+                transition
+                for workflow in found.workflows
+                for transition in _workflow_transitions(workflow, status_names)
             )
-            if not schemes.values:
-                raise NoWorkflowScheme(project_key)
-            scheme = schemes.values[0].workflow_scheme
-            names = _unique(
-                name
-                for name in [scheme.default_workflow, *scheme.issue_type_mappings.values()]
-                if name is not None
-            )
-            if not names:
-                raise NoWorkflowScheme(project_key)
-            found = await self._read(
-                f"{API}/workflows",
-                Workflows,
-                method="POST",
-                body=WorkflowsRequest(workflowNames=names),
-            )
-            status_names = {status.status_reference: status.name for status in found.statuses}
-            return list(
-                dict.fromkeys(
-                    transition
-                    for workflow in found.workflows
-                    for transition in _workflow_transitions(workflow, status_names)
-                )
-            )
+        )
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
         scope = self._scopes.get(project_key)

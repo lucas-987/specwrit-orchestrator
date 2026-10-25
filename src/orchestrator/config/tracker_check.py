@@ -144,7 +144,8 @@ def _against(
             for name in names
             if normalise(name) not in existing
         ]
-    problems += _transitions(mapping, paths["transitions"], workflow.transitions, absent)
+    if workflow.transitions is not None:
+        problems += _transitions(mapping, paths["transitions"], workflow.transitions, absent)
     for field, known in (
         ("milestone_issue_type", workflow.issue_types),
         ("ticket_issue_type", workflow.issue_types),

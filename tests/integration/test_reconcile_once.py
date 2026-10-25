@@ -452,6 +452,24 @@ def test_a_tracker_that_does_not_know_the_project_exits_one_with_its_message(
     )
 
 
+def test_transitions_the_tracker_withholds_are_reported_on_stderr_and_the_run_goes_on(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracker = FakeTracker(projects={"ALPHA": workflow(transitions=None)})
+    config = config_file(tmp_path, minimal_toml)
+
+    code = main(
+        ["reconcile-once", "--project", "alpha", "--dry-run", "--config", str(config)],
+        a_shell(fake_peers(tracker)),
+    )
+
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
+    assert captured.err == (
+        "transitions of alpha not checked: the service account cannot read the workflow\n"
+    )
+
+
 def test_a_mapping_the_tracker_refuses_exits_one_and_prints_every_problem(
     tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
 ) -> None:

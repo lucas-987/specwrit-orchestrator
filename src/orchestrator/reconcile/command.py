@@ -96,6 +96,11 @@ async def _reconcile(config: Config, project: str, dry_run: bool, shell: Shell) 
 async def _mapping_problems(config: Config, project: str, peers: Peers) -> list[Problem]:
     alone = dataclasses.replace(config, projects={project: config.projects[project]})
     workflows = await read_workflows(alone, peers.tracker)
+    if workflows[project].transitions is None:
+        print(
+            f"transitions of {project} not checked: the service account cannot read the workflow",
+            file=sys.stderr,
+        )
     return validate_against_workflows(alone, workflows)
 
 
