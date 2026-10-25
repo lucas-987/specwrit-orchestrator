@@ -70,10 +70,7 @@ def dependency_order(milestone: MilestoneSnapshot) -> DependencyOrder:
     }
     ordered: list[TicketKey] = []
     waiting = {key: set(needed) for key, needed in blockers.items()}
-    while True:
-        ready = [key for key, needed in waiting.items() if not needed]
-        if not ready:
-            break
+    while ready := [key for key, needed in waiting.items() if not needed]:
         first = min(ready, key=sort_key.__getitem__)
         ordered.append(first)
         del waiting[first]
