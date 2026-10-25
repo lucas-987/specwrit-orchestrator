@@ -8,6 +8,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from pydantic import JsonValue
+
 from orchestrator.core.model.snapshot import Snapshot
 
 
@@ -16,7 +18,7 @@ def snapshot_digest(snapshot: Snapshot) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: Any) -> JsonValue:
     """The value as JSON data; a type name keeps two kinds of record with the same fields apart,
     and a set is sorted since its iteration order differs between processes."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -28,7 +30,7 @@ def _plain(value: Any) -> Any:
             },
         }
     if isinstance(value, Enum):
-        return value.value
+        return _plain(value.value)
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Mapping):
@@ -37,4 +39,6 @@ def _plain(value: Any) -> Any:
         return sorted((_plain(item) for item in value), key=json.dumps)
     if isinstance(value, tuple | list):
         return [_plain(item) for item in value]
-    return value
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    raise TypeError(f"{type(value).__name__} has no JSON form in a snapshot digest")

@@ -1,6 +1,9 @@
+import dataclasses
 import os
 import subprocess
 import sys
+
+import pytest
 
 from orchestrator.core.model.snapshot import HoldReason
 from orchestrator.reconcile.digest import snapshot_digest
@@ -98,3 +101,11 @@ def test_the_digest_is_sixty_four_hexadecimal_characters() -> None:
 
     assert len(digest) == 64
     assert set(digest) <= set("0123456789abcdef")
+
+
+def test_a_value_with_no_json_form_is_refused_rather_than_digested() -> None:
+    snapshot = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    unsupported = dataclasses.replace(snapshot, project=object())  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="object has no JSON form"):
+        snapshot_digest(unsupported)
