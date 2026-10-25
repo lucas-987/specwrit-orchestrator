@@ -26,7 +26,7 @@ from orchestrator.core.model.values import Attempt, ProjectId, SessionId, Ticket
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
-from orchestrator.core.rules.refusals import COMMENT_RULE, comment_kind
+from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE, comment_kind
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
 from orchestrator.execution.sessions import SessionSteps
@@ -140,7 +140,7 @@ class _Run:
     def _drop_pending_tracker_actions(self, action: DropPending) -> None:
         for dropped in action.dropped:
             self._store.remove_pending(action.session, action.attempt, dropped)
-        if action.rule == COMMENT_RULE:
+        if action.rule == COMMENT_REFUSED_RULE:
             self._log_dropped_comments(action)
         if action.rule == "tracker.action_superseded" and action.dropped:
             first = action.dropped[0]

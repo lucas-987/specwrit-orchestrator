@@ -18,8 +18,8 @@ from orchestrator.core.model.values import TicketKey
 from orchestrator.core.rules.history import is_held
 from orchestrator.core.session.outcome import ADDRESSED
 
-RULE = "tracker.action_refused"
-COMMENT_RULE = "tracker.comment_refused"
+MOVE_REFUSED_RULE = "tracker.action_refused"
+COMMENT_REFUSED_RULE = "tracker.comment_refused"
 
 
 def hold_refused_moves(
@@ -55,7 +55,7 @@ def _hold(snapshot: Snapshot, move: MoveTicket, since: datetime, limit: int) -> 
     transition = move.transition.value
     return [
         HoldTicket(
-            rule=RULE,
+            rule=MOVE_REFUSED_RULE,
             reason=(
                 f'the tracker refused the transition "{transition}" of {move.ticket} at '
                 f"{move.refusals} consecutive reconciles, the limit being {limit}"
@@ -65,7 +65,7 @@ def _hold(snapshot: Snapshot, move: MoveTicket, since: datetime, limit: int) -> 
             state_entered_at=since,
         ),
         Notify(
-            rule=RULE,
+            rule=MOVE_REFUSED_RULE,
             reason=HoldReason.ACTION_REFUSED.value,
             event="ticket.held",
             severity=Severity.WARNING,
@@ -98,7 +98,7 @@ def drop_refused_comment(
     if comment.refusals < limit:
         return None
     return DropPending(
-        rule=COMMENT_RULE,
+        rule=COMMENT_REFUSED_RULE,
         reason=(
             f"the tracker refused the comment on {comment.issue} at {comment.refusals} "
             f"consecutive reconciles, the limit being {limit}"
@@ -114,7 +114,7 @@ def tell_dropped_comments(snapshot: Snapshot, decided: list[Action]) -> list[Act
     of the rule `tracker.reapply`), which tells the human what the comment said."""
     notices: list[Action] = []
     for action in decided:
-        if not isinstance(action, DropPending) or action.rule != COMMENT_RULE:
+        if not isinstance(action, DropPending) or action.rule != COMMENT_REFUSED_RULE:
             continue
         notices += [_dropped(snapshot, c) for c in action.dropped if isinstance(c, PostComment)]
     return notices
@@ -123,7 +123,7 @@ def tell_dropped_comments(snapshot: Snapshot, decided: list[Action]) -> list[Act
 def _dropped(snapshot: Snapshot, comment: PostComment) -> Notify:
     last = "no status" if comment.last_refusal is None else f"HTTP {comment.last_refusal}"
     return Notify(
-        rule=COMMENT_RULE,
+        rule=COMMENT_REFUSED_RULE,
         reason="comment_refused",
         event="tracker.comment_dropped",
         severity=Severity.WARNING,
