@@ -23,7 +23,7 @@ from orchestrator.core.ports.engine import Container
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.tracker import TrackedMilestone
 from orchestrator.reconcile.digest import snapshot_digest
-from orchestrator.reconcile.peers import Peers, open_peers
+from orchestrator.runtime.peers import Peers, open_peers
 from support.fakes import (
     BOARD,
     STATUSES,

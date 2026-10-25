@@ -1,4 +1,4 @@
-"""The peers one reconcile talks to, connected for a project."""
+"""The peers the orchestrator talks to, connected for a project."""
 
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
@@ -31,9 +31,9 @@ type Connect = Callable[[Config, str, Mapping[str, str], Clock], AbstractAsyncCo
 async def open_peers(
     config: Config, project: str, environ: Mapping[str, str], clock: Clock
 ) -> AsyncIterator[Peers]:
-    """The tracker, the code host and the container engine of `project`, opened for one
-    reconcile. Credentials come from `environ`; the container engine is reached the way the
-    `docker` command line reaches it."""
+    """The tracker, the code host and the container engine of `project`, opened for as
+    long as the caller keeps the context. Credentials come from `environ`; the container
+    engine is reached the way the `docker` command line reaches it."""
     owner = effective(config, project).settings[("codehost", "owner")].value
     async with AsyncExitStack() as stack:
         tracker = await stack.enter_async_context(

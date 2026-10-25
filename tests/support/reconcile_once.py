@@ -18,9 +18,9 @@ from orchestrator.core.model.workflow import WorkflowState
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import DecisionEntry
 from orchestrator.core.ports.tracker import TrackedMilestone
-from orchestrator.reconcile.peers import Peers
-from orchestrator.reconcile.shell import Shell
 from orchestrator.redaction import Redactor
+from orchestrator.runtime.peers import Peers
+from orchestrator.runtime.shell import Shell
 from support.fakes import FakeCodeHost, FakeEngine, FakeTracker, ManualTime
 
 ALPHA = ProjectId("alpha")

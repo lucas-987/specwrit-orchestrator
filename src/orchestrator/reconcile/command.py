@@ -24,10 +24,10 @@ from orchestrator.execution.sessions import SessionSettings, SessionSteps, Unkno
 from orchestrator.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 from orchestrator.observation.observer import ObservationFailed, ObservedProject, Observer
 from orchestrator.reconcile.digest import snapshot_digest
-from orchestrator.reconcile.peers import Peers
 from orchestrator.reconcile.report import decision_report
-from orchestrator.reconcile.shell import Shell
 from orchestrator.redaction import Redactor
+from orchestrator.runtime.peers import Peers
+from orchestrator.runtime.shell import Shell
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.files import SessionFiles
 from orchestrator.sessions.maintenance import MaintenanceRunner

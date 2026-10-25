@@ -8,7 +8,7 @@ from pathlib import Path
 from orchestrator.config import Config, ConfigError, Kind, load
 from orchestrator.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 from orchestrator.reconcile.command import reconcile_once
-from orchestrator.reconcile.shell import Shell, system_shell
+from orchestrator.runtime.shell import Shell, system_shell
 
 
 def _parser() -> argparse.ArgumentParser:

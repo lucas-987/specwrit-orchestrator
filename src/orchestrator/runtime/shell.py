@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.reconcile.peers import Connect, open_peers
+from orchestrator.runtime.peers import Connect, open_peers
 from orchestrator.sessions.starter import Sleep
 
 

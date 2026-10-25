@@ -6,8 +6,8 @@ from orchestrator.adapters.codehost_github.codehost import GithubCodeHost
 from orchestrator.adapters.engine_docker.engine import DockerEngine
 from orchestrator.adapters.tracker_jira.tracker import JiraTracker
 from orchestrator.config import from_mapping
-from orchestrator.reconcile.peers import open_peers
-from orchestrator.reconcile.shell import SystemClock, system_shell
+from orchestrator.runtime.peers import open_peers
+from orchestrator.runtime.shell import SystemClock, system_shell
 from support.fakes import FakeClock
 
 
