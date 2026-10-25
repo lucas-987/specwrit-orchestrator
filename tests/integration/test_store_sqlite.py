@@ -23,7 +23,7 @@ from orchestrator.core.model.decision import (
 )
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.model.tracker_actions import PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, Milestone
 from orchestrator.core.ports.store import DecisionEntry, NotificationPayload
 from orchestrator.redaction import Redactor
@@ -41,9 +41,16 @@ from support.records import (
 
 SECRET = "hunter2-token"
 NO_REDACTION = Redactor(frozenset(), ())
+COMMENT_LEGACY = {
+    "kind": "comment",
+    "issue": "ALPHA-10",
+    "comment_kind": "review_replies",
+    "text": "Changes addressed",
+}
 COMMENT_STORED = {
     "kind": "comment",
     "issue": "ALPHA-10",
+    "comment_kind": "review_replies",
     "text": "Changes addressed",
     "refusals": 0,
     "last_refusal": None,
@@ -243,7 +250,12 @@ def test_a_move_stored_without_a_count_is_found_by_the_move_with_none_and_counte
     legacy = json.dumps(
         [
             {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit"},
-            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+            {
+                "kind": "comment",
+                "issue": "ALPHA-10",
+                "comment_kind": "review_replies",
+                "text": "Changes addressed",
+            },
         ]
     )
     conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
@@ -252,7 +264,12 @@ def test_a_move_stored_without_a_count_is_found_by_the_move_with_none_and_counte
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
-        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        {
+            "kind": "comment",
+            "issue": "ALPHA-10",
+            "comment_kind": "review_replies",
+            "text": "Changes addressed",
+        },
     ]
 
 
@@ -264,7 +281,12 @@ def test_a_move_stored_without_a_count_is_removed_by_the_move_with_none(
     legacy = json.dumps(
         [
             {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit"},
-            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+            {
+                "kind": "comment",
+                "issue": "ALPHA-10",
+                "comment_kind": "review_replies",
+                "text": "Changes addressed",
+            },
         ]
     )
     conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
@@ -272,7 +294,12 @@ def test_a_move_stored_without_a_count_is_removed_by_the_move_with_none(
     store.remove_pending(SESSION, Attempt(1), SUBMIT)
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
-        {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+        {
+            "kind": "comment",
+            "issue": "ALPHA-10",
+            "comment_kind": "review_replies",
+            "text": "Changes addressed",
+        },
     ]
 
 
@@ -298,7 +325,16 @@ def test_a_comment_stored_without_a_count_is_found_by_the_comment_with_none_and_
 ) -> None:
     store = SqliteStore(conn, NO_REDACTION, FakeClock())
     store.save_attempt(ALPHA, record(pending=(COMMENT,)))
-    legacy = json.dumps([{"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"}])
+    legacy = json.dumps(
+        [
+            {
+                "kind": "comment",
+                "issue": "ALPHA-10",
+                "comment_kind": "review_replies",
+                "text": "Changes addressed",
+            }
+        ]
+    )
     conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
 
     store.record_tracker_refusal(SESSION, Attempt(1), COMMENT, 410)
@@ -315,7 +351,12 @@ def test_a_comment_stored_without_a_count_is_removed_by_the_comment_with_none(
     store.save_attempt(ALPHA, record(pending=(COMMENT, SUBMIT)))
     legacy = json.dumps(
         [
-            {"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"},
+            {
+                "kind": "comment",
+                "issue": "ALPHA-10",
+                "comment_kind": "review_replies",
+                "text": "Changes addressed",
+            },
             {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
         ]
     )
@@ -335,7 +376,7 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
         record(
             state=AttemptState.FAILED,
             outcome_reason=f"crashed with {SECRET}",
-            pending=(PostComment(issue=ALPHA_10, text=f"see {SECRET}"),),
+            pending=(PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text=f"see {SECRET}"),),
         ),
         profile=f"p-{SECRET}",
         image=f"img-{SECRET}",
@@ -355,8 +396,8 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
             "crashed with [redacted]",
             '["claude","--token=[redacted]"]',
             "STOPPED: [redacted] expired",
-            '[{"kind":"comment","issue":"ALPHA-10","text":"see [redacted]",'
-            '"refusals":0,"last_refusal":null}]',
+            '[{"kind":"comment","issue":"ALPHA-10","comment_kind":"resumed",'
+            '"text":"see [redacted]","refusals":0,"last_refusal":null}]',
         )
     ]
 
@@ -364,7 +405,7 @@ def test_a_secret_in_an_attempt_is_stored_redacted(
 def test_a_redacted_pending_action_is_removed_by_the_action_as_given(
     secret_store: SqliteStore,
 ) -> None:
-    leaky = PostComment(issue=ALPHA_10, text=f"see {SECRET}")
+    leaky = PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text=f"see {SECRET}")
     secret_store.save_attempt(ALPHA, record(pending=(leaky, SUBMIT)))
 
     secret_store.remove_pending(SESSION, Attempt(1), leaky)

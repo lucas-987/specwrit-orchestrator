@@ -3,6 +3,7 @@ tracker answered."""
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
@@ -18,6 +19,16 @@ class MoveTicket:
     refusals: int = 0
 
 
+class CommentKind(StrEnum):
+    """What a comment owed to the tracker says, whatever its text."""
+
+    PICKED_UP = "picked_up"
+    RESUMED = "resumed"
+    ADDRESSING_REVIEW = "addressing_review"
+    REVIEW_REPLIES = "review_replies"
+    PULL_REQUEST_LINKS = "pull_request_links"
+
+
 @dataclass(frozen=True, kw_only=True)
 class PostComment:
     """A comment with a fixed text on an issue: a ticket or the milestone issue.
@@ -26,6 +37,7 @@ class PostComment:
     `last_refusal` is the status of the last refusal, none when the tracker gave none."""
 
     issue: TicketKey
+    kind: CommentKind
     text: str
     refusals: int = 0
     last_refusal: int | None = None

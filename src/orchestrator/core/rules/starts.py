@@ -10,7 +10,12 @@ from orchestrator.core.model.attempts import (
 from orchestrator.core.model.decision import Action, Notify, Severity, StartSession
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import MilestoneSnapshot, Snapshot, Ticket
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.rules.history import (
@@ -60,7 +65,7 @@ def start(
             reason=f"{ticket} is the first eligible ticket of {milestone}",
             tracker_actions=(
                 MoveTicket(ticket=ticket, transition=TransitionKey.START),
-                PostComment(issue=ticket, text="Picked up"),
+                PostComment(issue=ticket, kind=CommentKind.PICKED_UP, text="Picked up"),
             ),
         )
     ]
@@ -94,7 +99,7 @@ def resume(
         Situation.RESUME_TICKET,
         rule="ticket.resume",
         reason=f"{ticket} can be resumed: attempt {attempt} ended and the backoff passed",
-        tracker_actions=(PostComment(issue=ticket, text="Resumed"),),
+        tracker_actions=(PostComment(issue=ticket, kind=CommentKind.RESUMED, text="Resumed"),),
         counts_against_budget=after is not AttemptState.USAGE_LIMITED,
     )
 
@@ -210,7 +215,7 @@ def _address_next(
         reason=f"{ticket} has changes to address and comes first in {milestone}",
         tracker_actions=(
             MoveTicket(ticket=ticket, transition=TransitionKey.RESUME),
-            PostComment(issue=ticket, text="Addressing review"),
+            PostComment(issue=ticket, kind=CommentKind.ADDRESSING_REVIEW, text="Addressing review"),
         ),
     )
 

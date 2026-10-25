@@ -15,7 +15,7 @@ from orchestrator.core.model.decision import (
 )
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -59,7 +59,7 @@ def resumption(attempt: int) -> StartSession:
         argv=("--resume", "ALPHA-10", "--tag", f"ALPHA-10-a{attempt}"),
         prepare=("save-partial-state",),
         timeout=timedelta(hours=1),
-        tracker_actions=(PostComment(issue=ALPHA_10, text="Resumed"),),
+        tracker_actions=(PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text="Resumed"),),
     )
 
 
@@ -147,7 +147,9 @@ def test_the_resumption_carries_the_comment_resumed_and_no_transition() -> None:
     (start,) = actions_of(worked(STOPPED_A_WHILE_AGO))
 
     assert isinstance(start, StartSession)
-    assert start.tracker_actions == (PostComment(issue=ALPHA_10, text="Resumed"),)
+    assert start.tracker_actions == (
+        PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text="Resumed"),
+    )
     assert start.attempt_id == "ALPHA-10-a2"
 
 
@@ -350,7 +352,7 @@ def start_of_alpha_20() -> StartSession:
         timeout=timedelta(hours=3),
         tracker_actions=(
             MoveTicket(ticket=key, transition=TransitionKey.START),
-            PostComment(issue=key, text="Picked up"),
+            PostComment(issue=key, kind=CommentKind.PICKED_UP, text="Picked up"),
         ),
     )
 

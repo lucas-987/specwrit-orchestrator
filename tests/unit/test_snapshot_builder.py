@@ -23,7 +23,7 @@ from orchestrator.core.model.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import (
     Attempt,
     InvalidValue,
@@ -660,7 +660,7 @@ def test_an_attempt_has_the_entry_times_of_the_states_it_was_requested_and_moved
 def test_an_attempt_may_owe_the_tracker_moves_and_comments() -> None:
     owed = (
         MoveTicket(ticket=key("ALPHA-10"), transition=TransitionKey.SUBMIT),
-        PostComment(issue=key("ALPHA-10"), text="Picked up"),
+        PostComment(issue=key("ALPHA-10"), kind=CommentKind.PICKED_UP, text="Picked up"),
     )
     snapshot = (
         given().milestone("M3").ticket("ALPHA-10").attempt_of("ALPHA-10").owing(*owed).build()

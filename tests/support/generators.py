@@ -24,7 +24,12 @@ from hypothesis import strategies as st
 from orchestrator.core.model.attempts import AttemptState, Situation, StopCause
 from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.snapshot import HoldReason, PullRequestState, Snapshot
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config
@@ -54,7 +59,11 @@ _PENDING_TRANSITIONS = (
     TransitionKey.SUBMIT,
     TransitionKey.BLOCK,
 )
-_COMMENTS = ("Picked up", "Resumed", "Addressing review")
+_COMMENTS = (
+    (CommentKind.PICKED_UP, "Picked up"),
+    (CommentKind.RESUMED, "Resumed"),
+    (CommentKind.ADDRESSING_REVIEW, "Addressing review"),
+)
 _PLACEHOLDERS = ("{project}", "{milestone}", "{milestone_lower}", "{session}", "{attempt}")
 _LITERALS = ("--model", "opus", "-p", "run", "x y")
 
@@ -154,10 +163,12 @@ def _owed(rng: Random, keys: tuple[str, ...], calm: bool) -> tuple[TrackerAction
                 )
             )
         else:
+            kind, text = rng.choice(_COMMENTS)
             actions.append(
                 PostComment(
                     issue=issue,
-                    text=rng.choice(_COMMENTS),
+                    kind=kind,
+                    text=text,
                     refusals=rng.choice((0, 0, 1, 2, 3, 4)),
                     last_refusal=rng.choice((None, 403, 404)),
                 )

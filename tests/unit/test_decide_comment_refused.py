@@ -14,12 +14,10 @@ from orchestrator.core.model.decision import (
     Severity,
     StartSession,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
-from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
+from orchestrator.core.model.values import Attempt, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
-from orchestrator.core.rules.refusals import comment_kind
-from orchestrator.core.session.outcome import ADDRESSED, publication_links
 from support.configs import a_project_config
 from support.histories import BEFORE_START
 from support.snapshots import ENTERED, SnapshotBuilder, given
@@ -27,8 +25,16 @@ from support.snapshots import ENTERED, SnapshotBuilder, given
 TEN = TicketKey("ALPHA-10")
 MILESTONE_ISSUE = TicketKey("ALPHA-903")
 SUBMIT = MoveTicket(ticket=TEN, transition=TransitionKey.SUBMIT)
-REPLIES = PostComment(issue=TEN, text="Changes addressed — see the pull request replies")
-LINKS = PostComment(issue=MILESTONE_ISSUE, text="Pull requests of M3:\n- alpha: https://x/pull/1")
+REPLIES = PostComment(
+    issue=TEN,
+    kind=CommentKind.REVIEW_REPLIES,
+    text="Changes addressed — see the pull request replies",
+)
+LINKS = PostComment(
+    issue=MILESTONE_ISSUE,
+    kind=CommentKind.PULL_REQUEST_LINKS,
+    text="Pull requests of M3:\n- alpha: https://x/pull/1",
+)
 SESSION = SessionId("ALPHA-10")
 
 
@@ -132,18 +138,6 @@ def test_a_comment_refused_above_the_limit_is_dropped(times: int, limit: int) ->
     )
 
 
-def test_the_kind_of_a_comment_is_known_for_the_two_texts_the_code_leaves_pending() -> None:
-    """Any other text is told as the pull request links: the only two comments kept pending
-    are the replies to a review and the links of a publication."""
-    replies = PostComment(issue=TEN, text=ADDRESSED)
-    links = PostComment(issue=MILESTONE_ISSUE, text=publication_links(Milestone("M3"), ()))
-
-    assert (comment_kind(replies), comment_kind(links)) == (
-        "review replies",
-        "pull request links",
-    )
-
-
 def test_a_dropped_comment_whose_last_refusal_gave_no_status_says_so() -> None:
     comment = refused(REPLIES, 3, status=None)
 
@@ -235,6 +229,7 @@ def test_two_refused_comments_are_each_dropped_and_told() -> None:
 def pending_comments(draw: st.DrawFn) -> tuple[PostComment, int]:
     comment = PostComment(
         issue=TEN,
+        kind=CommentKind.PICKED_UP,
         text=draw(st.sampled_from(["a", "b"])),
         refusals=draw(st.integers(min_value=0, max_value=120)),
         last_refusal=draw(st.sampled_from([None, 403, 404])),

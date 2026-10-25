@@ -26,7 +26,7 @@ from orchestrator.core.model.values import Attempt, ProjectId, SessionId, Ticket
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
-from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE, comment_kind
+from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
 from orchestrator.execution.sessions import SessionSteps
@@ -165,7 +165,7 @@ class _Run:
                     "event": "tracker.action_dropped",
                     "project": str(self._project),
                     "issue": str(comment.issue),
-                    "kind": comment_kind(comment),
+                    "kind": comment.kind.value,
                     "refusals": comment.refusals,
                     "last_refusal": comment.last_refusal,
                 },

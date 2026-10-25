@@ -16,7 +16,7 @@ from orchestrator.core.model.decision import (
     Severity,
 )
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -237,7 +237,7 @@ def test_a_move_refused_at_the_limit_holds_nothing_while_the_status_is_unknown()
 
 
 def test_a_pending_comment_never_holds_a_ticket() -> None:
-    comment = PostComment(issue=TEN, text="Changes addressed")
+    comment = PostComment(issue=TEN, kind=CommentKind.REVIEW_REPLIES, text="Changes addressed")
 
     actions = decided(owing("being_worked", comment))
 
@@ -245,7 +245,7 @@ def test_a_pending_comment_never_holds_a_ticket() -> None:
 
 
 def test_the_move_that_reached_the_limit_holds_even_after_a_comment_and_a_move_below_it() -> None:
-    comment = PostComment(issue=TEN, text="Changes addressed")
+    comment = PostComment(issue=TEN, kind=CommentKind.REVIEW_REPLIES, text="Changes addressed")
     early = refused(BLOCK, 1)
     late = refused(SUBMIT, 3)
 

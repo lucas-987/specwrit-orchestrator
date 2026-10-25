@@ -21,7 +21,12 @@ from orchestrator.core.model.decision import (
     TrackerStep,
 )
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -56,6 +61,7 @@ def tracker_action_json(action: TrackerAction) -> Json:
     return {
         "kind": "comment",
         "issue": str(action.issue),
+        "comment_kind": action.kind.value,
         "text": action.text,
         "refusals": action.refusals,
         "last_refusal": action.last_refusal,
@@ -71,6 +77,7 @@ def tracker_action_from_json(data: Mapping[str, Any]) -> TrackerAction:
         )
     return PostComment(
         issue=TicketKey(data["issue"]),
+        kind=CommentKind(data["comment_kind"]),
         text=data["text"],
         refusals=data.get("refusals", 0),
         last_refusal=data.get("last_refusal"),

@@ -39,6 +39,7 @@ from orchestrator.core.model.snapshot import (
     Ticket,
 )
 from orchestrator.core.model.tracker_actions import (
+    CommentKind,
     Moved,
     MoveTicket,
     PostComment,
@@ -548,7 +549,9 @@ async def test_a_failure_of_the_first_attempt_of_a_session_does_not_block_its_se
 
 async def test_a_comment_posted_on_the_milestone_issue_is_removed_once_made() -> None:
     issue = TicketKey("ALPHA-1")
-    links = PostComment(issue=issue, text="Pull requests of M1:")
+    links = PostComment(
+        issue=issue, kind=CommentKind.PULL_REQUEST_LINKS, text="Pull requests of M1:"
+    )
     tracker = tracker_with((issue, "In Progress"))
     store = stored(collecting())
 
@@ -681,11 +684,12 @@ async def test_a_comment_dropped_for_its_refusals_is_removed_and_logged(
 ) -> None:
     refused = PostComment(
         issue=ALPHA_10,
+        kind=CommentKind.REVIEW_REPLIES,
         text="Changes addressed — see the pull request replies",
         refusals=3,
         last_refusal=403,
     )
-    other = PostComment(issue=ALPHA_11, text="Other")
+    other = PostComment(issue=ALPHA_11, kind=CommentKind.RESUMED, text="Other")
     store = stored(delivered((refused, other)))
 
     await act(
@@ -703,21 +707,18 @@ async def test_a_comment_dropped_for_its_refusals_is_removed_and_logged(
     assert [
         (r.levelno, fields(r, "project", "issue", "kind", "refusals", "last_refusal"))
         for r in logged(caplog, "tracker.action_dropped")
-    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "review replies", 3, 403))]
+    ] == [(logging.WARNING, ("alpha", "ALPHA-10", "review_replies", 3, 403))]
 
 
 @pytest.mark.parametrize(
-    ("text", "kind"),
-    [
-        ("Changes addressed — see the pull request replies", "review replies"),
-        ("Pull requests of M1:\n- alpha: https://x/pull/1", "pull request links"),
-    ],
+    "kind",
+    [CommentKind.REVIEW_REPLIES, CommentKind.PULL_REQUEST_LINKS],
     ids=["review replies", "pull request links"],
 )
 async def test_the_log_of_a_dropped_comment_names_its_kind(
-    text: str, kind: str, caplog: pytest.LogCaptureFixture
+    kind: CommentKind, caplog: pytest.LogCaptureFixture
 ) -> None:
-    refused = PostComment(issue=ALPHA_10, text=text, refusals=3)
+    refused = PostComment(issue=ALPHA_10, kind=kind, text="Any text", refusals=3)
     store = stored(delivered((refused,)))
 
     await act(
@@ -760,7 +761,7 @@ async def test_a_superseded_move_is_dropped_with_the_actions_after_it_and_warned
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     other = TicketKey("ALPHA-12")
-    kept = PostComment(issue=other, text="Other")
+    kept = PostComment(issue=other, kind=CommentKind.RESUMED, text="Other")
     tracker = tracker_with((ALPHA_10, "Ready"))
     store = stored(delivered((BLOCK, COMMENT, kept)))
 
@@ -1199,12 +1200,12 @@ def reconciles_owing_a_refused_submit(
 
 
 def reconciles_owing_a_refused_comment(
-    issue: TicketKey, text: str, failure: Failure | None = None
+    issue: TicketKey, kind: CommentKind, text: str, failure: Failure | None = None
 ) -> Reconciles:
     """ALPHA-10 is in review; its delivered attempt owes a comment on `issue` that the tracker
     refuses (with HTTP 403 unless `failure` says otherwise). The project is paused, so that
     nothing else happens."""
-    comment = PostComment(issue=issue, text=text)
+    comment = PostComment(issue=issue, kind=kind, text=text)
     owing = replace(delivered((comment,)), request_state_entered_at=ENTERED)
     store = stored(owing)
     store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=NOW))
@@ -1243,7 +1244,7 @@ LINKS = "Pull requests of M1:\n- alpha: https://x/pull/1"
 
 async def posted_without_trouble() -> Reconciles:
     """The same ticket, whose comment the tracker accepted at once: nothing is owed."""
-    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
+    run = reconciles_owing_a_refused_comment(ALPHA_10, CommentKind.REVIEW_REPLIES, REPLIES)
     run.tracker.comment_fails = {}
     await run.once()
     return run
@@ -1254,13 +1255,19 @@ async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_the_human_get
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A comment the tracker keeps refusing is dropped and the human gets its text once."""
-    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
+    run = reconciles_owing_a_refused_comment(ALPHA_10, CommentKind.REVIEW_REPLIES, REPLIES)
 
     await run.times(3)
 
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == (
-        PostComment(issue=ALPHA_10, text=REPLIES, refusals=3, last_refusal=403),
+        PostComment(
+            issue=ALPHA_10,
+            kind=CommentKind.REVIEW_REPLIES,
+            text=REPLIES,
+            refusals=3,
+            last_refusal=403,
+        ),
     )
 
     await run.times(3)
@@ -1282,7 +1289,7 @@ async def test_a_comment_the_tracker_keeps_refusing_is_dropped_and_the_human_get
 async def test_a_publishing_comment_on_the_milestone_issue_is_dropped_under_its_own_key() -> None:
     """A publishing comment on the milestone issue is dropped under its own key."""
     issue = TicketKey("ALPHA-1")
-    run = reconciles_owing_a_refused_comment(issue, LINKS)
+    run = reconciles_owing_a_refused_comment(issue, CommentKind.PULL_REQUEST_LINKS, LINKS)
 
     await run.times(3)
     await run.times(3)
@@ -1299,7 +1306,7 @@ async def test_a_publishing_comment_on_the_milestone_issue_is_dropped_under_its_
 @pytest.mark.parametrize("times", [1, 2], ids=["1 refusal", "2 refusals"])
 async def test_a_comment_refused_fewer_times_than_the_limit_is_sent_again(times: int) -> None:
     """A comment refused fewer times than the limit is sent again."""
-    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES)
+    run = reconciles_owing_a_refused_comment(ALPHA_10, CommentKind.REVIEW_REPLIES, REPLIES)
     await run.times(times)
     run.tracker.comment_fails = {}
 
@@ -1320,13 +1327,13 @@ async def test_a_tracker_that_does_not_answer_or_conflicts_never_drops_a_comment
     failure: Failure, error: str
 ) -> None:
     """A tracker that does not answer or conflicts never drops a comment."""
-    run = reconciles_owing_a_refused_comment(ALPHA_10, REPLIES, failure)
+    run = reconciles_owing_a_refused_comment(ALPHA_10, CommentKind.REVIEW_REPLIES, REPLIES, failure)
 
     await run.times(10)
 
     [attempt] = run.store.attempts(ALPHA)
     assert (attempt.pending_tracker_actions, run.store.unsent(), run.store.holds(ALPHA)) == (
-        (PostComment(issue=ALPHA_10, text=REPLIES),),
+        (PostComment(issue=ALPHA_10, kind=CommentKind.REVIEW_REPLIES, text=REPLIES),),
         (),
         (),
     )

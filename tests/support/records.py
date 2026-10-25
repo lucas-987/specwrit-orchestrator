@@ -9,7 +9,12 @@ from orchestrator.core.model.attempts import (
     TicketAttempt,
     TicketSituation,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -21,7 +26,7 @@ ALPHA_11 = TicketKey("ALPHA-11")
 SESSION = SessionId("ALPHA-10")
 M1 = Milestone("M1")
 SUBMIT = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.SUBMIT)
-COMMENT = PostComment(issue=ALPHA_10, text="Changes addressed")
+COMMENT = PostComment(issue=ALPHA_10, kind=CommentKind.REVIEW_REPLIES, text="Changes addressed")
 BLOCK = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.BLOCK)
 
 

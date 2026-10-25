@@ -12,7 +12,7 @@ from orchestrator.core.model.attempts import (
 from orchestrator.core.model.decision import Action, HoldTicket, Notify, RecordOutcome, Severity
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import HoldReason, MilestoneSnapshot, Snapshot
-from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import CommentKind, PostComment, TrackerAction
 from orchestrator.core.rules.reactions import hold_if_spent, react
 from orchestrator.core.rules.starts import REVIEW_SESSION_INTERRUPTIONS
 from orchestrator.core.session.outcome import actions_after, compute_outcome, publication_links
@@ -90,7 +90,9 @@ def _collect_publication(snapshot: Snapshot, attempt: PublishingAttempt) -> list
     links = publication_links(milestone.key, outcome.pull_requests)
     return [
         _publication_record(
-            attempt, outcome.state, (PostComment(issue=milestone.issue, text=links),)
+            attempt,
+            outcome.state,
+            (PostComment(issue=milestone.issue, kind=CommentKind.PULL_REQUEST_LINKS, text=links),),
         ),
         Notify(
             rule="milestone.published",

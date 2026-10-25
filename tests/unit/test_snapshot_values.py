@@ -29,7 +29,7 @@ from orchestrator.core.model.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.session.profiles import SITUATIONS
@@ -149,7 +149,10 @@ VALUES: dict[str, tuple[Callable[[], Any], str]] = {
     "usage": (usage, "turns"),
     "output": (output, "final_message"),
     "move": (move, "transition"),
-    "comment": (lambda: PostComment(issue=TEN, text="Picked up"), "text"),
+    "comment": (
+        lambda: PostComment(issue=TEN, kind=CommentKind.PICKED_UP, text="Picked up"),
+        "text",
+    ),
     "attempt": (attempt, "state"),
     "hold": (hold, "reason"),
     "pause": (pause, "until"),

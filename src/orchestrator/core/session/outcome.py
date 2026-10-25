@@ -21,6 +21,7 @@ from orchestrator.core.model.snapshot import (
     PullRequestState,
 )
 from orchestrator.core.model.tracker_actions import (
+    CommentKind,
     MoveTicket,
     PostComment,
     TrackerAction,
@@ -102,7 +103,7 @@ def actions_after(
         return ()
     submit = MoveTicket(ticket=ticket, transition=TransitionKey.SUBMIT)
     if situation is Situation.ADDRESS_REVIEW:
-        return (submit, PostComment(issue=ticket, text=ADDRESSED))
+        return (submit, PostComment(issue=ticket, kind=CommentKind.REVIEW_REPLIES, text=ADDRESSED))
     return (submit,)
 
 

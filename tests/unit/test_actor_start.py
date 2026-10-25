@@ -19,6 +19,7 @@ from orchestrator.core.model.attempts import (
 )
 from orchestrator.core.model.decision import Decision, StartSession, StopSession
 from orchestrator.core.model.tracker_actions import (
+    CommentKind,
     IssueState,
     Moved,
     MoveTicket,
@@ -53,7 +54,7 @@ from support.steps import a_steps
 
 ENTERED = NOW - timedelta(days=1)
 START = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.START)
-PICKED_UP = PostComment(issue=ALPHA_10, text="Picked up")
+PICKED_UP = PostComment(issue=ALPHA_10, kind=CommentKind.PICKED_UP, text="Picked up")
 LOG_DIRECTORY = "sessions/ALPHA-10-a1"
 
 
@@ -328,7 +329,7 @@ async def test_a_resumption_after_a_usage_limit_does_not_count_against_the_budge
     rig = a_rig(tmp_path, status="In Progress")
     start = ticket_start(
         situation=Situation.RESUME_TICKET,
-        tracker_actions=(PostComment(issue=ALPHA_10, text="Resumed"),),
+        tracker_actions=(PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text="Resumed"),),
         counts_against_budget=False,
     )
 

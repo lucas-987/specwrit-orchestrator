@@ -13,10 +13,9 @@ from orchestrator.core.model.decision import (
 )
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import HoldReason, Snapshot
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.rules.history import is_held
-from orchestrator.core.session.outcome import ADDRESSED
 
 MOVE_REFUSED_RULE = "tracker.action_refused"
 COMMENT_REFUSED_RULE = "tracker.comment_refused"
@@ -81,13 +80,6 @@ def _hold(snapshot: Snapshot, move: MoveTicket, since: datetime, limit: int) -> 
     ]
 
 
-def comment_kind(comment: PostComment) -> str:
-    """What a comment owed after a session is: replies to a review, or the pull request links
-    of a published milestone. Any text but the replies counts as the links: a new kind of
-    pending comment needs its own branch here."""
-    return "review replies" if comment.text == ADDRESSED else "pull request links"
-
-
 def drop_refused_comment(
     config: ProjectConfig, attempt: AttemptRecord, comment: PostComment
 ) -> DropPending | None:
@@ -120,6 +112,10 @@ def tell_dropped_comments(snapshot: Snapshot, decided: list[Action]) -> list[Act
     return notices
 
 
+def _label(kind: CommentKind) -> str:
+    return kind.value.replace("_", " ")
+
+
 def _dropped(snapshot: Snapshot, comment: PostComment) -> Notify:
     last = "no status" if comment.last_refusal is None else f"HTTP {comment.last_refusal}"
     return Notify(
@@ -130,7 +126,7 @@ def _dropped(snapshot: Snapshot, comment: PostComment) -> Notify:
         subject=f"{snapshot.project}:{comment.issue}",
         one_time=True,
         message=(
-            f"The {comment_kind(comment)} comment on {comment.issue} was dropped: the tracker "
+            f"The {_label(comment.kind)} comment on {comment.issue} was dropped: the tracker "
             f"refused it at {comment.refusals} consecutive reconciles, the last refusal being "
             f'{last}. Text of the comment, to post by hand: "{comment.text}". Check the '
             "permissions of the service account on the board: its moves will be refused next."
