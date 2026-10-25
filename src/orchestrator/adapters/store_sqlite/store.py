@@ -211,7 +211,7 @@ class SqliteStore(Store):
                 del pending[at]
                 self._store_pending(session, attempt, pending)
 
-    def record_refusal(
+    def record_tracker_refusal(
         self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
     ) -> None:
         wanted = self._stored_form(action)

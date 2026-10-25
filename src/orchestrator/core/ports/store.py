@@ -92,11 +92,11 @@ class Store(Protocol):
     the last attempt of its session (1 for the first), and a record in a non-terminal state must
     be the only one of its project's milestone: `save_attempt` raises `AttemptRefused` otherwise
     and stores nothing. `remove_pending` drops the first pending action equal to the one given,
-    none when it is not pending; `record_refusal` adds one to the `refusals` of the first pending
-    action equal to the one given (and, for a comment, keeps `status` as its `last_refusal`),
-    none when it is not pending, so an action is found by the count it had when it was
-    read; `remove_pending`, `record_refusal` and `record_transition` raise `NoSuchAttempt` for
-    an unknown attempt. `mark_sent` and `mark_failed` raise
+    none when it is not pending; `record_tracker_refusal` adds one to the `refusals` of the
+    first pending action equal to the one given (and, for a comment, keeps `status` as its
+    `last_refusal`), none when it is not pending, so an action is found by the count it had when
+    it was read; `remove_pending`, `record_tracker_refusal` and `record_transition` raise
+    `NoSuchAttempt` for an unknown attempt. `mark_sent` and `mark_failed` raise
     `NoSuchNotification` for an unknown id.
 
     A durable store also enforces the rules of its tables, which the in-memory fake does not:
@@ -113,7 +113,7 @@ class Store(Protocol):
         self, session: SessionId, attempt: Attempt, action: TrackerAction
     ) -> None: ...
 
-    def record_refusal(
+    def record_tracker_refusal(
         self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
     ) -> None: ...
 

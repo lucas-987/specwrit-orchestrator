@@ -212,7 +212,7 @@ def test_the_refusals_of_a_pending_move_are_stored_with_it(conn: sqlite3.Connect
     store = SqliteStore(conn, NO_REDACTION, FakeClock())
     store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
 
-    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_tracker_refusal(SESSION, Attempt(1), SUBMIT)
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
@@ -224,8 +224,8 @@ def test_the_refusals_of_a_pending_move_survive_a_reopen_of_the_store(tmp_path: 
     first = open_store(tmp_path)
     store = SqliteStore(first, NO_REDACTION, FakeClock())
     store.save_attempt(ALPHA, record(pending=(SUBMIT,)))
-    store.record_refusal(SESSION, Attempt(1), SUBMIT)
-    store.record_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=1))
+    store.record_tracker_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_tracker_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=1))
     first.close()
 
     second = open_store(tmp_path)
@@ -248,7 +248,7 @@ def test_a_move_stored_without_a_count_is_found_by_the_move_with_none_and_counte
     )
     conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
 
-    store.record_refusal(SESSION, Attempt(1), SUBMIT)
+    store.record_tracker_refusal(SESSION, Attempt(1), SUBMIT)
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 1},
@@ -282,8 +282,10 @@ def test_the_refusals_of_a_pending_comment_and_the_last_status_are_stored_with_i
     store = SqliteStore(conn, NO_REDACTION, FakeClock())
     store.save_attempt(ALPHA, record(pending=(SUBMIT, COMMENT)))
 
-    store.record_refusal(SESSION, Attempt(1), COMMENT, 403)
-    store.record_refusal(SESSION, Attempt(1), replace(COMMENT, refusals=1, last_refusal=403), 404)
+    store.record_tracker_refusal(SESSION, Attempt(1), COMMENT, 403)
+    store.record_tracker_refusal(
+        SESSION, Attempt(1), replace(COMMENT, refusals=1, last_refusal=403), 404
+    )
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         {"kind": "transition", "ticket": "ALPHA-10", "transition": "submit", "refusals": 0},
@@ -299,7 +301,7 @@ def test_a_comment_stored_without_a_count_is_found_by_the_comment_with_none_and_
     legacy = json.dumps([{"kind": "comment", "issue": "ALPHA-10", "text": "Changes addressed"}])
     conn.execute("UPDATE attempt SET pending_tracker_actions_json = ?", (legacy,))
 
-    store.record_refusal(SESSION, Attempt(1), COMMENT, 410)
+    store.record_tracker_refusal(SESSION, Attempt(1), COMMENT, 410)
 
     assert json.loads(column(conn, "attempt", "pending_tracker_actions_json")) == [
         COMMENT_STORED | {"refusals": 1, "last_refusal": 410}

@@ -71,7 +71,7 @@ class FakeStore:
             dataclasses.replace(record, pending_tracker_actions=tuple(pending)),
         )
 
-    def record_refusal(
+    def record_tracker_refusal(
         self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
     ) -> None:
         project, record = self._attempt(session, attempt)

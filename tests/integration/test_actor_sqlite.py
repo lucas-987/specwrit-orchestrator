@@ -169,7 +169,7 @@ async def test_the_count_stored_by_the_real_store_is_read_back_by_the_next_decis
     tracker.add_issue(ALPHA_10, "In Progress", NOW)
     delivered = record(state=AttemptState.DELIVERED, pending=(replace(SUBMIT, refusals=2),))
     store.save_attempt(ALPHA, delivered)
-    store.record_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=2))
+    store.record_tracker_refusal(SESSION, Attempt(1), replace(SUBMIT, refusals=2))
     project = ObservedProject(config=a_project_config(), tracker_key="ALPHA")
     observer = Observer(
         tracker=tracker, code_host=FakeCodeHost(), engine=FakeEngine(), store=store, clock=clock

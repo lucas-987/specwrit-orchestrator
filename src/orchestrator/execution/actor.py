@@ -256,7 +256,7 @@ class _Run:
             self._mark_attempt_failed(session, attempt, action, str(error))
             return
         if refused is not None:
-            self._store.record_refusal(session, attempt, action, refused.status)
+            self._store.record_tracker_refusal(session, attempt, action, refused.status)
             self._mark_attempt_failed(session, attempt, action, _REFUSED)
             return
         self._store.remove_pending(session, attempt, action)
