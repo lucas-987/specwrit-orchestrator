@@ -158,7 +158,7 @@ class Rig:
 
     async def finish(self) -> None:
         self.engine.release.set()
-        await self.steps.followed()
+        await self.steps.wait_until_collected()
 
     def transitions(self) -> tuple[AttemptTransition, ...]:
         return self.store.transitions(SESSION, Attempt(1))

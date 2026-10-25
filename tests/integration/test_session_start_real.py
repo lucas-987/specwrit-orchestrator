@@ -78,7 +78,7 @@ async def test_runner_secrets_are_passed_by_file_and_never_recorded(
     await Actor(tracker=tracker, store=store, clock=clock, sessions=steps).act(
         ALPHA, Decision(actions=(start,), phases={})
     )
-    await steps.followed()
+    await steps.wait_until_collected()
 
     [attempt] = store.attempts(ALPHA)
     assert attempt.state is AttemptState.COLLECTING

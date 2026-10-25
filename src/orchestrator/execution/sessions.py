@@ -71,7 +71,8 @@ class SessionSteps:
     """A start records the attempt `requested`, then `preparing`, and every change after it, in
     the store and in the log. It checks the preconditions again, makes the tracker actions
     before the session, runs the maintenance steps in order, starts the containers and follows
-    the session: the attempt is collected outside the call, by a task `followed` waits for.
+    the session: the attempt is collected outside the call, by a task that
+    `wait_until_collected` waits for.
 
     The first failure ends the attempt `failed` with its reason and nothing after it runs: a
     refused move leaves the ticket where it was and starts no container, a refused comment goes
@@ -118,27 +119,27 @@ class SessionSteps:
         request = StartRequest(
             start=action, project=project, profile=profile, runner=settings.runner
         )
-        requested = await self._requested(action, profile.image)
-        attempt = self._save(project, requested, action.reason, None)
-        attempt = self._advance(project, attempt, AttemptState.PREPARING, "preparing")
-        attempt, prepared = await self._prepare(
+        requested = await self._new_attempt_record(action, profile.image)
+        attempt = self._save_and_log_transition(project, requested, action.reason, None)
+        attempt = self._transition_to(project, attempt, AttemptState.PREPARING, "preparing")
+        attempt, prepared = await self._run_preparation(
             project, request, attempt, settings.required_containers
         )
         if prepared.state is AttemptState.FAILED:
-            self._fail(project, attempt, prepared.reason)
+            self._fail_attempt(project, attempt, prepared.reason)
             return
-        attempt = self._advance(project, attempt, AttemptState.STARTING, prepared.reason)
+        attempt = self._transition_to(project, attempt, AttemptState.STARTING, prepared.reason)
         try:
             result = await self._starter.start(request)
         except Exception as error:
             self._warn("session.start_failed", project, attempt, error=str(error))
-            self._fail(project, attempt, f"start failed: {error}")
+            self._fail_attempt(project, attempt, f"start failed: {error}")
             return
         if result.state is AttemptState.FAILED:
-            self._fail(project, attempt, result.reason)
+            self._fail_attempt(project, attempt, result.reason)
             return
         sidecar = container_name(action.session, ContainerRole.SIDECAR)
-        running = self._advance(
+        running = self._transition_to(
             project,
             attempt,
             AttemptState.RUNNING,
@@ -147,11 +148,11 @@ class SessionSteps:
             container_id=container_name(action.session, ContainerRole.RUNNER),
             sidecar_id=sidecar if profile.sidecar else None,
         )
-        task = asyncio.create_task(self._collect(project, running))
+        task = asyncio.create_task(self._collect_outcome_safely(project, running))
         self._following.add(task)
         task.add_done_callback(self._following.discard)
 
-    async def followed(self) -> None:
+    async def wait_until_collected(self) -> None:
         """Waits until every session started so far is collected, or could not be."""
         await asyncio.gather(*self._following)
 
@@ -172,7 +173,7 @@ class SessionSteps:
                 error=str(unavailable),
             )
 
-    async def _requested(self, action: StartSession, image: str) -> AttemptRecord:
+    async def _new_attempt_record(self, action: StartSession, image: str) -> AttemptRecord:
         common: dict[str, Any] = {
             "session": action.session,
             "attempt": action.attempt,
@@ -196,14 +197,14 @@ class SessionSteps:
             request_state_entered_at=seen.entered_at,
         )
 
-    async def _prepare(
+    async def _run_preparation(
         self,
         project: ProjectId,
         request: StartRequest,
         attempt: AttemptRecord,
         required: tuple[str, ...],
     ) -> tuple[AttemptRecord, Preparation]:
-        preconditions = await self._preconditions(required)
+        preconditions = await self._check_required_containers(required)
         results: list[ActionResult] = []
         codes: list[int] = []
         while True:
@@ -217,7 +218,7 @@ class SessionSteps:
                 return attempt, preparation
             if isinstance(step, MaintenanceStep):
                 try:
-                    codes.append(await self._run_step(request, attempt, step))
+                    codes.append(await self._run_maintenance_step(request, attempt, step))
                 except Exception as error:
                     self._warn(
                         "session.step_failed", project, attempt, step=step.name, error=str(error)
@@ -230,59 +231,59 @@ class SessionSteps:
                     )
                     return attempt, failed
             elif isinstance(step, PostComment):
-                results.append(await self._comment(project, attempt, step))
+                results.append(await self._post_comment(project, attempt, step))
             else:
-                results.append(await self._move(project, attempt, step))
+                results.append(await self._move_ticket(project, attempt, step))
 
-    async def _preconditions(self, required: tuple[str, ...]) -> Preconditions:
+    async def _check_required_containers(self, required: tuple[str, ...]) -> Preconditions:
         try:
             running = await self._engine.running(required)
         except EngineUnavailable:
             return Preconditions(failures=(ENGINE_UNREACHABLE,))
         return Preconditions(failures=tuple(name for name in required if name not in running))
 
-    async def _run_step(
+    async def _run_maintenance_step(
         self, request: StartRequest, attempt: AttemptRecord, step: MaintenanceStep
     ) -> int:
         spec = maintenance_spec(request, request.runner.maintenance[step.name])
         return await self._maintenance.run(attempt.session, attempt.attempt, step, spec)
 
-    async def _comment(
+    async def _post_comment(
         self, project: ProjectId, attempt: AttemptRecord, action: PostComment
     ) -> ActionResult:
         try:
             return await self._tracker.comment(action.issue, action.text)
         except (PeerUnavailable, JiraError) as error:
-            self._warn_tracker(project, attempt, action.issue, error)
+            self._warn_tracker_action_failed(project, attempt, action.issue, error)
             return Refused()
 
-    async def _move(
+    async def _move_ticket(
         self, project: ProjectId, attempt: AttemptRecord, action: MoveTicket
     ) -> ActionResult:
         try:
             moved = await self._tracker.move(action.ticket, action.transition)
         except AnswerLost:
-            return await self._read_again(project, attempt, action.ticket)
+            return await self._reread_ticket_after_lost_answer(project, attempt, action.ticket)
         except (PeerUnavailable, JiraError) as error:
-            self._warn_tracker(project, attempt, action.ticket, error)
+            self._warn_tracker_action_failed(project, attempt, action.ticket, error)
             return Refused()
         if not isinstance(moved, Refused):
             log_move_made(project, action)
         return moved
 
-    async def _read_again(
+    async def _reread_ticket_after_lost_answer(
         self, project: ProjectId, attempt: AttemptRecord, ticket: TicketKey
     ) -> ActionResult:
         try:
             seen = await self._tracker.state_of(ticket)
         except (PeerUnavailable, JiraError) as error:
-            self._warn_tracker(project, attempt, ticket, error)
+            self._warn_tracker_action_failed(project, attempt, ticket, error)
             return Refused()
         if isinstance(seen, Refused):
             return seen
         return ResultLost(state=seen.state, entered_at=seen.entered_at)
 
-    async def _collect(self, project: ProjectId, running: AttemptRecord) -> None:
+    async def _collect_outcome_safely(self, project: ProjectId, running: AttemptRecord) -> None:
         try:
             await self._collector.collect(project, running)
         except Exception:
@@ -292,7 +293,7 @@ class SessionSteps:
                 exc_info=True,
             )
 
-    def _save(
+    def _save_and_log_transition(
         self,
         project: ProjectId,
         attempt: AttemptRecord,
@@ -314,7 +315,7 @@ class SessionSteps:
         )
         return attempt
 
-    def _advance(
+    def _transition_to(
         self,
         project: ProjectId,
         attempt: AttemptRecord,
@@ -323,10 +324,10 @@ class SessionSteps:
         **changes: Any,
     ) -> AttemptRecord:
         advanced = dataclasses.replace(attempt, state=state, **changes)
-        return self._save(project, advanced, reason, attempt.state)
+        return self._save_and_log_transition(project, advanced, reason, attempt.state)
 
-    def _fail(self, project: ProjectId, attempt: AttemptRecord, reason: str) -> None:
-        self._advance(
+    def _fail_attempt(self, project: ProjectId, attempt: AttemptRecord, reason: str) -> None:
+        self._transition_to(
             project,
             attempt,
             AttemptState.FAILED,
@@ -335,7 +336,7 @@ class SessionSteps:
             outcome_reason=reason,
         )
 
-    def _warn_tracker(
+    def _warn_tracker_action_failed(
         self, project: ProjectId, attempt: AttemptRecord, ticket: TicketKey, error: Exception
     ) -> None:
         self._warn(

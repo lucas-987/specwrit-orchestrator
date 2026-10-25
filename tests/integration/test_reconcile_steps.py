@@ -51,7 +51,7 @@ async def test_a_started_session_is_followed_and_collected_with_its_output_kept_
     steps, store = steps_of(tmp_path, minimal_toml, engine)
 
     await steps.start(ALPHA, a_start(profile="work"))
-    await steps.followed()
+    await steps.wait_until_collected()
 
     [attempt] = store.attempts(ALPHA)
     assert (attempt.state, attempt.exit_code) == (AttemptState.COLLECTING, 3)
@@ -66,7 +66,7 @@ async def test_the_sidecar_of_a_collected_session_is_stopped_after_the_configure
     steps, _ = steps_of(tmp_path, minimal_toml, engine)
 
     await steps.start(ALPHA, a_start(profile="boxed"))
-    await steps.followed()
+    await steps.wait_until_collected()
 
     assert engine.stopped == [Stopped(SESSION, ContainerRole.SIDECAR, GRACE)]
 
@@ -102,7 +102,7 @@ async def test_a_runner_is_stopped_after_the_configured_grace(
             cause=StopCause.TIMEOUT,
         ),
     )
-    await steps.followed()
+    await steps.wait_until_collected()
 
     assert engine.stopped == [Stopped(SESSION, ContainerRole.RUNNER, GRACE)]
 
