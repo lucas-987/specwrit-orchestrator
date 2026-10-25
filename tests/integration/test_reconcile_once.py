@@ -1,5 +1,6 @@
 """`orchestrator reconcile-once`, run in the test process over fakes behind the ports."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -22,6 +23,7 @@ from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.ports.engine import Container
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.reconcile.command import _abandon_session_followers
 from orchestrator.reconcile.digest import snapshot_digest
 from orchestrator.runtime.peers import Peers, open_peers
 from support.fakes import (
@@ -710,3 +712,21 @@ def test_the_configuration_is_read_from_dot_config_in_the_home_directory_without
     )
 
     assert (code, capsys.readouterr().out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
+
+
+async def test_the_followers_of_sessions_have_finished_cancelling_when_they_are_abandoned() -> None:
+    cleaned: list[str] = []
+
+    async def follower() -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(0)
+            cleaned.append("done")
+
+    task = asyncio.create_task(follower())
+    await asyncio.sleep(0)
+
+    await _abandon_session_followers()
+
+    assert (cleaned, task.cancelled()) == (["done"], True)

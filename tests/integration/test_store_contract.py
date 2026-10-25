@@ -186,6 +186,7 @@ def test_an_attempt_that_skips_a_number_is_refused_and_not_stored(store: Store) 
     assert str(caught.value) == (
         "attempt 3 of the session ALPHA-10 cannot be saved: the next attempt is 2"
     )
+    assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(3))
     assert store.attempts(ALPHA) == (record(1, state=AttemptState.FAILED),)
 
 
@@ -196,6 +197,7 @@ def test_the_first_attempt_of_a_session_cannot_be_numbered_above_one(store: Stor
     assert str(caught.value) == (
         "attempt 2 of the session ALPHA-10 cannot be saved: the next attempt is 1"
     )
+    assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(2))
 
 
 def test_a_second_attempt_of_a_milestone_cannot_start_while_one_is_active(store: Store) -> None:
@@ -209,6 +211,7 @@ def test_a_second_attempt_of_a_milestone_cannot_start_while_one_is_active(store:
         "attempt 1 of the session ALPHA-11 cannot be saved: "
         "the attempt ALPHA-10-a1 of the milestone M1 is still active"
     )
+    assert (caught.value.session, caught.value.attempt) == (SessionId("ALPHA-11"), Attempt(1))
     assert store.attempts(ALPHA) == (record(1),)
 
 

@@ -59,6 +59,15 @@ async def test_a_started_session_is_followed_and_collected_with_its_output_kept_
     assert (session_dir / "output.log").read_text(encoding="utf-8") == "first line\nsecond line\n"
 
 
+async def test_a_collected_session_is_no_longer_followed(tmp_path: Path, minimal_toml: str) -> None:
+    steps, _ = steps_of(tmp_path, minimal_toml, FakeEngine())
+
+    await steps.start(ALPHA, a_start(profile="work"))
+    await steps.wait_until_collected()
+
+    assert steps._following == set()
+
+
 async def test_the_sidecar_of_a_collected_session_is_stopped_after_the_configured_grace(
     tmp_path: Path, minimal_toml: str
 ) -> None:
