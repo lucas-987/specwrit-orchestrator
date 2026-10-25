@@ -28,7 +28,9 @@ class SessionFiles:
         return self._state_dir / "sessions" / f"{session}-a{attempt}"
 
     @contextmanager
-    def output(self, session: SessionId, attempt: Attempt) -> Iterator[Callable[[str], None]]:
+    def open_output_writer(
+        self, session: SessionId, attempt: Attempt
+    ) -> Iterator[Callable[[str], None]]:
         """Appends each line written to `output.log`, flushed at once so that the file can be
         read while the session runs."""
         with self._open(session, attempt, OUTPUT, buffering=1) as file:

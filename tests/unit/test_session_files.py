@@ -27,7 +27,7 @@ def test_the_output_is_written_under_the_attempt_directory_which_is_created(
 ) -> None:
     state_dir = tmp_path / "missing" / "state"
 
-    with files_in(state_dir).output(SESSION, Attempt(1)) as write:
+    with files_in(state_dir).open_output_writer(SESSION, Attempt(1)) as write:
         write("2026-10-22T10:00:00.1Z one")
         write("2026-10-22T10:00:01.2Z two")
 
@@ -37,14 +37,14 @@ def test_the_output_is_written_under_the_attempt_directory_which_is_created(
 
 
 def test_each_line_is_in_the_file_as_soon_as_it_is_written(tmp_path: Path) -> None:
-    with files_in(tmp_path).output(SESSION, Attempt(1)) as write:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)) as write:
         write("first")
 
         assert (tmp_path / DIRECTORY / "output.log").read_text() == "first\n"
 
 
 def test_an_output_with_no_line_leaves_an_empty_file(tmp_path: Path) -> None:
-    with files_in(tmp_path).output(SESSION, Attempt(1)):
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)):
         pass
 
     assert (tmp_path / DIRECTORY / "output.log").read_bytes() == b""
@@ -54,14 +54,14 @@ def test_an_existing_output_is_appended_to_not_truncated(tmp_path: Path) -> None
     (tmp_path / DIRECTORY).mkdir(parents=True)
     (tmp_path / DIRECTORY / "output.log").write_text("before\n")
 
-    with files_in(tmp_path).output(SESSION, Attempt(1)) as write:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)) as write:
         write("after")
 
     assert (tmp_path / DIRECTORY / "output.log").read_text() == "before\nafter\n"
 
 
 def test_the_output_of_another_attempt_goes_to_its_own_directory(tmp_path: Path) -> None:
-    with files_in(tmp_path).output(SESSION, Attempt(2)) as write:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(2)) as write:
         write("second try")
 
     assert (tmp_path / "sessions" / "ALPHA-10-a2" / "output.log").read_text() == "second try\n"
@@ -71,7 +71,7 @@ def test_the_output_of_another_attempt_goes_to_its_own_directory(tmp_path: Path)
 def test_a_secret_in_a_line_of_output_is_written_redacted(tmp_path: Path) -> None:
     redactor = Redactor(frozenset({SECRET}), (re.compile(r"ghp_\w+"),))
 
-    with files_in(tmp_path, redactor).output(SESSION, Attempt(1)) as write:
+    with files_in(tmp_path, redactor).open_output_writer(SESSION, Attempt(1)) as write:
         write(f"2026-10-22T10:00:00Z token={SECRET} and ghp_abc123")
 
     assert (tmp_path / DIRECTORY / "output.log").read_text() == (

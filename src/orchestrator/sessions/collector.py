@@ -43,7 +43,7 @@ class SessionCollector:
 
     async def collect(self, project: ProjectId, running: AttemptRecord) -> AttemptRecord:
         session, attempt = running.session, running.attempt
-        with self._files.output(session, attempt) as write:
+        with self._files.open_output_writer(session, attempt) as write:
             await self._engine.follow(session, ContainerRole.RUNNER, write)
         code = await self._engine.wait(session, ContainerRole.RUNNER)
         self._files.write_exit(session, attempt, code)
