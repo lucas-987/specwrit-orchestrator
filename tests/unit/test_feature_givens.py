@@ -11,7 +11,7 @@ from orchestrator.core.model.snapshot import (
     PullRequestState,
     Snapshot,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from support.configs import a_project_config, with_situation
@@ -352,7 +352,11 @@ def test_given_a_delivered_session_whose_submit_was_not_made() -> None:
 def test_given_pending_actions_overtaken_by_a_human_move() -> None:
     owed = (
         MoveTicket(ticket=TEN, transition=TransitionKey.SUBMIT),
-        PostComment(issue=TEN, text="Changes addressed — see the pull request replies"),
+        PostComment(
+            issue=TEN,
+            kind=CommentKind.REVIEW_REPLIES,
+            text="Changes addressed — see the pull request replies",
+        ),
     )
     snapshot = (
         given()

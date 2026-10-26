@@ -1,11 +1,21 @@
+import dataclasses
 import tomllib
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from orchestrator.adapters.codehost_github.codehost import open_codehost
+from orchestrator.adapters.tracker_jira.scopes import project_scopes
+from orchestrator.adapters.tracker_jira.tracker import open_tracker
 from orchestrator.config import ConfigError, Kind, Problem, from_mapping
+from support import github_connect
+from support.fakes.misc import FakeClock
+from support.jira_connect import ENVIRON, Connect, Connected
+from support.jira_replay import Exchange, JiraReplay
 
 pytest_plugins = ["pytester"]
 
@@ -105,3 +115,93 @@ def write_config(tmp_path: Path) -> Callable[[str], Path]:
         return path
 
     return write
+
+
+@pytest.fixture
+async def connect_project(minimal_config: dict[str, Any]) -> AsyncIterator[Connect]:
+    """Connects the tracker to the project `TEST`, mapped like the minimal configuration."""
+    async with AsyncExitStack() as stack:
+
+        async def open_(
+            *exchanges: Exchange,
+            milestones: str | list[str] = "auto",
+            retries: int = 2,
+            timeout: timedelta = timedelta(seconds=15),
+            states: dict[str, list[str]] | None = None,
+            model: dict[str, str] | None = None,
+        ) -> Connected:
+            replay = JiraReplay(*exchanges)
+            await replay.start()
+            stack.push_async_callback(replay.stop)
+            minimal_config["tracker"]["email_env"] = "SVC_EMAIL"
+            minimal_config["tracker"]["token_env"] = "SVC_TOKEN"
+            alpha = minimal_config["projects"]["alpha"]
+            alpha["tracker_key"] = "TEST"
+            alpha["milestones"] = milestones
+            alpha["tracker"] = {"states": states or {}, "model": model or {}}
+            config = from_mapping(minimal_config)
+            tracker_config = dataclasses.replace(
+                config.tracker, site=replay.url, retries=retries, timeout=timeout
+            )
+            sleeps: list[float] = []
+
+            async def sleep(seconds: float) -> None:
+                sleeps.append(seconds)
+
+            tracker = await stack.enter_async_context(
+                open_tracker(
+                    tracker_config,
+                    ENVIRON,
+                    scopes=project_scopes(config),
+                    clock=FakeClock(),
+                    sleep=sleep,
+                    jitter=lambda: 0.0,
+                )
+            )
+            return Connected(tracker, replay, sleeps)
+
+        yield open_
+
+
+@pytest.fixture
+async def connect_host(minimal_config: dict[str, Any]) -> AsyncIterator[github_connect.Connect]:
+    """Connects the code host of owner `example-org` to a replay of GitHub."""
+    async with AsyncExitStack() as stack:
+
+        async def open_(
+            *exchanges: Exchange,
+            retries: int = 2,
+            timeout: timedelta = timedelta(seconds=15),
+            trailing_slash: bool = False,
+        ) -> github_connect.Connected:
+            replay = JiraReplay(*exchanges, watch=github_connect.WATCHED)
+            await replay.start()
+            stack.push_async_callback(replay.stop)
+            minimal_config["codehost"]["token_env"] = "GH_TOKEN"
+            config = from_mapping(minimal_config)
+            codehost = dataclasses.replace(
+                config.codehost,
+                api_url=replay.url + ("/" if trailing_slash else ""),
+                timeout=timeout,
+            )
+            tracker = dataclasses.replace(config.tracker, retries=retries)
+            sleeps: list[float] = []
+
+            async def sleep(seconds: float) -> None:
+                sleeps.append(seconds)
+
+            host = await stack.enter_async_context(
+                open_codehost(
+                    codehost,
+                    github_connect.ENVIRON,
+                    owner=codehost.owner,
+                    retries=tracker.retries,
+                    breaker=tracker.breaker,
+                    clock=FakeClock(),
+                    sleep=sleep,
+                    jitter=lambda: 0.0,
+                )
+            )
+            return github_connect.Connected(host, replay, sleeps)
+
+        yield open_

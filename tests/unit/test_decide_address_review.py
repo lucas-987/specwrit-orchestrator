@@ -18,7 +18,12 @@ from orchestrator.core.model.decision import (
 )
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import HoldReason, PullRequestState
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -35,7 +40,9 @@ REVIEW_SESSION_STOPPED_A_WHILE_AGO = Past(Situation.ADDRESS_REVIEW, BEFORE_START
 ANOTHER_REVIEW_SESSION = Past(Situation.ADDRESS_REVIEW, ENTERED, ended_ago=BACKOFF)
 ADDRESSING = (
     MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.RESUME),
-    PostComment(issue=TicketKey("ALPHA-10"), text="Addressing review"),
+    PostComment(
+        issue=TicketKey("ALPHA-10"), kind=CommentKind.ADDRESSING_REVIEW, text="Addressing review"
+    ),
 )
 
 
@@ -88,7 +95,9 @@ def review_session_of(
         tracker_actions=(
             (
                 MoveTicket(ticket=key, transition=TransitionKey.RESUME),
-                PostComment(issue=key, text="Addressing review"),
+                PostComment(
+                    issue=key, kind=CommentKind.ADDRESSING_REVIEW, text="Addressing review"
+                ),
             )
             if tracker_actions is None
             else tracker_actions
@@ -192,7 +201,9 @@ def a_work_session(*, rule: str, reason: str, situation: Situation, attempt: int
                 ),
                 tracker_actions=(
                     MoveTicket(ticket=TicketKey("ALPHA-10"), transition=TransitionKey.START),
-                    PostComment(issue=TicketKey("ALPHA-10"), text="Picked up"),
+                    PostComment(
+                        issue=TicketKey("ALPHA-10"), kind=CommentKind.PICKED_UP, text="Picked up"
+                    ),
                 ),
             ),
             (
@@ -216,7 +227,11 @@ def a_work_session(*, rule: str, reason: str, situation: Situation, attempt: int
                     situation=Situation.RESUME_TICKET,
                     attempt=2,
                 ),
-                tracker_actions=(PostComment(issue=TicketKey("ALPHA-10"), text="Resumed"),),
+                tracker_actions=(
+                    PostComment(
+                        issue=TicketKey("ALPHA-10"), kind=CommentKind.RESUMED, text="Resumed"
+                    ),
+                ),
             ),
             (),
             id="being-worked-after-a-stopped-attempt",

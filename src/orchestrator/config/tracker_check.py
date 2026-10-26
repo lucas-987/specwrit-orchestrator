@@ -43,6 +43,12 @@ def mapping_problems(config: Config) -> list[Problem]:
     return problems
 
 
+def tracker_mapping(config: Config, project_id: str) -> TrackerMapping:
+    """The effective mapping of a project; `InvalidMapping` when the file was not checked."""
+    scope = _scope(config, project_id)
+    return build_mapping(scope.states, scope.transitions, scope.model)
+
+
 async def read_workflows(config: Config, tracker: Tracker) -> dict[str, Workflow]:
     """The workflow of each enabled project, by project id; a disabled one is not read."""
     workflows: dict[str, Workflow] = {}
@@ -138,7 +144,8 @@ def _against(
             for name in names
             if normalise(name) not in existing
         ]
-    problems += _transitions(mapping, paths["transitions"], workflow.transitions, absent)
+    if workflow.transitions is not None:
+        problems += _transitions(mapping, paths["transitions"], workflow.transitions, absent)
     for field, known in (
         ("milestone_issue_type", workflow.issue_types),
         ("ticket_issue_type", workflow.issue_types),

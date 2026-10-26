@@ -1,0 +1,21 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "GET",
+    "query": {
+      "expand": "issueTypes"
+    },
+    "body": null,
+    "path": "/rest/api/3/project/NOPE"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "errorMessages": [
+        "No project could be found with key 'NOPE'."
+      ],
+      "errors": {}
+    }
+  }
+}

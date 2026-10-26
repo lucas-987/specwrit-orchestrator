@@ -2,32 +2,37 @@
 
 from orchestrator.core.model.attempts import AttemptRecord
 from orchestrator.core.model.decision import Action, DropPending, ReapplyStep
+from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import Snapshot
 from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import MOVES, WorkflowState
 from orchestrator.core.rules.history import in_order
+from orchestrator.core.rules.refusals import drop_refused_comment
 
 
-def reapply(snapshot: Snapshot) -> list[Action]:
+def reapply(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
     """The actions still pending in the records, before anything else of their milestone."""
     actions: list[Action] = []
     for milestone in in_order(snapshot):
         states = {ticket.key: ticket.state for ticket in milestone.tickets}
         for attempt in snapshot.attempts:
             if attempt.milestone == milestone.key:
-                actions += _reapply_attempt(attempt, states)
+                actions += _reapply_attempt(config, attempt, states)
     return actions
 
 
 def _reapply_attempt(
-    attempt: AttemptRecord, states: dict[TicketKey, WorkflowState]
+    config: ProjectConfig, attempt: AttemptRecord, states: dict[TicketKey, WorkflowState]
 ) -> list[Action]:
     actions: list[Action] = []
     for index, pending in enumerate(attempt.pending_tracker_actions):
         match pending:
             case PostComment(issue=issue):
-                actions.append(_reapplied(attempt, pending, f"a comment on {issue}"))
+                actions.append(
+                    drop_refused_comment(config, attempt, pending)
+                    or _reapplied(attempt, pending, f"a comment on {issue}")
+                )
             case MoveTicket(ticket=ticket, transition=transition):
                 state = states.get(ticket, WorkflowState.UNKNOWN)
                 if state is WorkflowState.UNKNOWN:

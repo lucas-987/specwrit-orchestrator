@@ -16,7 +16,7 @@ from orchestrator.core.model.decision import (
 )
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -95,7 +95,7 @@ def resumption(attempt: int = 2, *, counts: bool) -> StartSession:
         argv=(),
         prepare=(),
         timeout=timedelta(hours=3),
-        tracker_actions=(PostComment(issue=ALPHA_10, text="Resumed"),),
+        tracker_actions=(PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text="Resumed"),),
         counts_against_budget=counts,
     )
 
@@ -245,5 +245,5 @@ def test_a_started_session_is_still_charged_to_the_budget() -> None:
     assert start.counts_against_budget is True
     assert start.tracker_actions == (
         MoveTicket(ticket=ALPHA_10, transition=TransitionKey.START),
-        PostComment(issue=ALPHA_10, text="Picked up"),
+        PostComment(issue=ALPHA_10, kind=CommentKind.PICKED_UP, text="Picked up"),
     )

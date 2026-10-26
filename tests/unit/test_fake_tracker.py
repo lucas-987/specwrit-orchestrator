@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from orchestrator.core.model.snapshot import Dependency, Ticket
-from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.ports.tracker import TrackedMilestone, Tracker
@@ -103,3 +103,32 @@ async def test_the_milestones_of_a_project_are_returned_as_given() -> None:
 
     assert await tracker.milestones("ALPHA") == [milestone]
     assert await tracker.milestones("BETA") == []
+
+
+async def test_the_state_of_an_issue_is_its_status_mapped_with_its_entry_time() -> None:
+    tracker = tracker_with(ALPHA_10="In Review")
+
+    result = await tracker.state_of(ALPHA_10)
+
+    assert result == IssueState(state=WorkflowState.AWAITING_REVIEW, entered_at=ENTERED)
+
+
+async def test_the_state_of_an_issue_follows_its_moves() -> None:
+    tracker = tracker_with(ALPHA_10="Ready")
+    await tracker.move(ALPHA_10, TransitionKey.START)
+
+    result = await tracker.state_of(ALPHA_10)
+
+    assert result == IssueState(state=WorkflowState.BEING_WORKED, entered_at=NOW)
+
+
+async def test_the_state_of_an_issue_in_an_unmapped_status_is_the_unknown_state() -> None:
+    tracker = tracker_with(ALPHA_10="Parked")
+
+    result = await tracker.state_of(ALPHA_10)
+
+    assert result == IssueState(state=WorkflowState.UNKNOWN, entered_at=ENTERED)
+
+
+async def test_the_state_of_an_unknown_issue_is_refused() -> None:
+    assert await tracker_with().state_of(ALPHA_10) == Refused()

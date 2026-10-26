@@ -13,7 +13,12 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment, TrackerAction
+from orchestrator.core.model.tracker_actions import (
+    CommentKind,
+    MoveTicket,
+    PostComment,
+    TrackerAction,
+)
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -105,7 +110,7 @@ BLOCK = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.BLOCK)
             Situation.ADDRESS_REVIEW,
             DELIVERED_LINE,
             AttemptState.DELIVERED,
-            (SUBMIT, PostComment(issue=ALPHA_10, text=ADDRESSED)),
+            (SUBMIT, PostComment(issue=ALPHA_10, kind=CommentKind.REVIEW_REPLIES, text=ADDRESSED)),
             id="address-review-delivered",
         ),
         pytest.param(
@@ -267,7 +272,9 @@ def test_a_delivered_ticket_is_moved_to_review_reported_and_the_next_one_starts(
             timeout=timedelta(hours=3),
             tracker_actions=(
                 MoveTicket(ticket=TicketKey("ALPHA-11"), transition=TransitionKey.START),
-                PostComment(issue=TicketKey("ALPHA-11"), text="Picked up"),
+                PostComment(
+                    issue=TicketKey("ALPHA-11"), kind=CommentKind.PICKED_UP, text="Picked up"
+                ),
             ),
         ),
     )
@@ -382,7 +389,7 @@ def test_an_attempt_that_stopped_or_crashed_is_not_reported_as_an_outcome(
         pytest.param(
             DELIVERED_LINE,
             AttemptState.DELIVERED,
-            (SUBMIT, PostComment(issue=ALPHA_10, text=ADDRESSED)),
+            (SUBMIT, PostComment(issue=ALPHA_10, kind=CommentKind.REVIEW_REPLIES, text=ADDRESSED)),
             id="delivered",
         ),
         pytest.param(

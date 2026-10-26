@@ -24,8 +24,8 @@ from orchestrator.core.model.decision import (
     StopSession,
     TrackerStep,
 )
-from orchestrator.core.model.snapshot import PullRequestState, Snapshot, Ticket
-from orchestrator.core.model.tracker_actions import MoveTicket
+from orchestrator.core.model.snapshot import HoldReason, PullRequestState, Snapshot, Ticket
+from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
 from orchestrator.core.model.values import Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import MOVES, TransitionKey, WorkflowState
 from orchestrator.core.rules.decide import decide
@@ -366,3 +366,66 @@ def test_the_decision_lists_one_phase_per_milestone(scenario: Scenario) -> None:
     assert set(decision.phases) == {milestone.key for milestone in snapshot.milestones}
     assert len(decision.phases) == len(snapshot.milestones)
     assert all(isinstance(phase, MilestonePhase) for phase in decision.phases.values())
+
+
+@PROPERTY
+@given(scenarios())
+def test_a_ticket_is_held_for_refusals_only_by_a_move_made_again_and_refused_enough(
+    scenario: Scenario,
+) -> None:
+    snapshot, config = scenario
+    decision = decide(snapshot, config)
+    limit = config.move_refusals_before_hold
+    refused_enough = {
+        action.action.ticket
+        for action in decision.actions
+        if isinstance(action, ReapplyStep)
+        and isinstance(action.action, MoveTicket)
+        and action.action.refusals >= limit
+    }
+    held = [
+        action.ticket
+        for action in decision.actions
+        if isinstance(action, HoldTicket) and action.hold is HoldReason.ACTION_REFUSED
+    ]
+    assert set(held) <= refused_enough
+    assert len(held) == len(set(held))
+
+
+@PROPERTY
+@given(scenarios())
+def test_a_pending_comment_is_dropped_only_when_refused_enough_and_made_again_only_when_not(
+    scenario: Scenario,
+) -> None:
+    snapshot, config = scenario
+    decision = decide(snapshot, config)
+    limit = config.comment_refusals_before_drop
+    owed = [
+        (attempt.session, attempt.attempt, action)
+        for attempt in snapshot.attempts
+        for action in attempt.pending_tracker_actions
+        if isinstance(action, PostComment)
+    ]
+    made = [
+        (a.session, a.attempt, a.action)
+        for a in decision.actions
+        if isinstance(a, ReapplyStep) and isinstance(a.action, PostComment)
+    ]
+    dropped = [
+        (a.session, a.attempt, comment)
+        for a in decision.actions
+        if isinstance(a, DropPending) and a.rule == "tracker.comment_refused"
+        for comment in a.dropped
+    ]
+    # A comment behind a move that is overtaken or of an unknown ticket is not looked at: the
+    # direction "every owed comment is dropped or made again" holds for the records that owe
+    # comments only.
+    comments_only = [
+        (attempt.session, attempt.attempt, action)
+        for attempt in snapshot.attempts
+        if all(isinstance(action, PostComment) for action in attempt.pending_tracker_actions)
+        for action in attempt.pending_tracker_actions
+    ]
+    assert all(entry in owed and entry[2].refusals >= limit for entry in dropped)
+    assert all(entry in owed and entry[2].refusals < limit for entry in made)
+    assert [e for e in comments_only if e not in made and e not in dropped] == []

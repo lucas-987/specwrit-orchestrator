@@ -1,7 +1,7 @@
 """In-memory fakes of the core's protocols, shared by the tests of every milestone."""
 
 from support.fakes.engine import FakeEngine, Stopped
-from support.fakes.misc import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier
+from support.fakes.misc import FakeClock, FakeCodeHost, FakeHeartbeat, FakeNotifier, ManualTime
 from support.fakes.store import FakeStore
 from support.fakes.tracker import (
     BOARD,
@@ -23,6 +23,7 @@ __all__ = [
     "FakeNotifier",
     "FakeStore",
     "FakeTracker",
+    "ManualTime",
     "MoveMade",
     "Stopped",
     "workflow",

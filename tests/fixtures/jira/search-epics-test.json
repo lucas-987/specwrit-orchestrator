@@ -1,0 +1,57 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: no recording of project TEST exists. Names, ids and shapes follow the Atlassian REST v3 documentation (the search/jql endpoint, the lexorank field); to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "POST",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Epic\"",
+      "fields": [
+        "labels"
+      ],
+      "maxResults": 100
+    },
+    "path": "/rest/api/3/search/jql"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "operations,changelog",
+          "id": "10001",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-1",
+          "key": "TEST-1",
+          "fields": {
+            "labels": [
+              "M1"
+            ]
+          }
+        },
+        {
+          "expand": "operations,changelog",
+          "id": "10010",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-10",
+          "key": "TEST-10",
+          "fields": {
+            "labels": [
+              "backend",
+              "M2"
+            ]
+          }
+        },
+        {
+          "expand": "operations,changelog",
+          "id": "10020",
+          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-20",
+          "key": "TEST-20",
+          "fields": {
+            "labels": [
+              "M3"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

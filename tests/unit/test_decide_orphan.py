@@ -13,7 +13,7 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.snapshot import HoldReason, Snapshot
-from orchestrator.core.model.tracker_actions import PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
@@ -63,7 +63,7 @@ def resumption(attempt: int) -> StartSession:
         argv=(),
         prepare=(),
         timeout=timedelta(hours=3),
-        tracker_actions=(PostComment(issue=ALPHA_10, text="Resumed"),),
+        tracker_actions=(PostComment(issue=ALPHA_10, kind=CommentKind.RESUMED, text="Resumed"),),
     )
 
 

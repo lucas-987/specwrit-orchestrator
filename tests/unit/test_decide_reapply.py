@@ -13,7 +13,7 @@ from orchestrator.core.model.decision import (
     ReapplyStep,
     StartSession,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.rules.decide import decide
@@ -24,7 +24,11 @@ from support.snapshots import ENTERED, SnapshotBuilder, given
 TEN = TicketKey("ALPHA-10")
 SUBMIT = MoveTicket(ticket=TEN, transition=TransitionKey.SUBMIT)
 BLOCK = MoveTicket(ticket=TEN, transition=TransitionKey.BLOCK)
-ADDRESSED = PostComment(issue=TEN, text="Changes addressed — see the pull request replies")
+ADDRESSED = PostComment(
+    issue=TEN,
+    kind=CommentKind.REVIEW_REPLIES,
+    text="Changes addressed — see the pull request replies",
+)
 SESSION = SessionId("ALPHA-10")
 ONE = Attempt(1)
 
@@ -91,7 +95,7 @@ def started_again() -> StartSession:
         timeout=timedelta(hours=3),
         tracker_actions=(
             MoveTicket(ticket=TEN, transition=TransitionKey.START),
-            PostComment(issue=TEN, text="Picked up"),
+            PostComment(issue=TEN, kind=CommentKind.PICKED_UP, text="Picked up"),
         ),
     )
 
@@ -280,7 +284,9 @@ def test_a_pending_transition_of_a_ticket_the_snapshot_lacks_is_kept() -> None:
 
 def test_a_pending_publishing_comment_on_the_milestone_issue_is_made_again() -> None:
     links = "Pull requests of M3:\n- alpha: https://code.example/alpha/pull/7"
-    comment = PostComment(issue=TicketKey("ALPHA-903"), text=links)
+    comment = PostComment(
+        issue=TicketKey("ALPHA-903"), kind=CommentKind.PULL_REQUEST_LINKS, text=links
+    )
     builder = (
         given()
         .milestone("M3", issue="ALPHA-903")

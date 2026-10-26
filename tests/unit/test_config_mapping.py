@@ -244,6 +244,20 @@ def test_a_disabled_project_is_not_validated(minimal_config: dict[str, Any]) -> 
     assert check(from_mapping(minimal_config), FakeTracker({})) == []
 
 
+def test_transitions_the_tracker_withholds_are_not_checked_but_the_rest_still_is(
+    minimal_config: dict[str, Any],
+) -> None:
+    tracker = FakeTracker(
+        {"ALPHA": workflow(transitions=None, statuses=[s for s in STATUSES if s != "Ready"])}
+    )
+
+    problems = check(from_mapping(minimal_config), tracker)
+
+    assert [(p.path, p.kind) for p in problems] == [
+        ("tracker.states.ready_to_pick", Kind.UNKNOWN_REFERENCE)
+    ]
+
+
 def test_a_finish_transition_missing_from_the_tracker_is_refused(
     minimal_config: dict[str, Any],
 ) -> None:

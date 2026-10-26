@@ -51,3 +51,14 @@ class FakeClock:
 
     def advance(self, by: timedelta) -> None:
         self.current += by
+
+
+@dataclass
+class ManualTime(FakeClock):
+    """A clock that moves only when the code sleeps: `slept` lists the sleeps in order."""
+
+    slept: list[timedelta] = field(default_factory=list)
+
+    async def sleep(self, by: timedelta) -> None:
+        self.slept.append(by)
+        self.advance(by)

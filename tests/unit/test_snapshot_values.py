@@ -29,7 +29,7 @@ from orchestrator.core.model.snapshot import (
     Snapshot,
     Ticket,
 )
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.session.profiles import SITUATIONS
@@ -96,6 +96,9 @@ def attempt() -> TicketAttempt:
         situation=Situation.START_TICKET,
         state=AttemptState.COLLECTING,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
         request_state_entered_at=NOW,
         pending_tracker_actions=(move(),),
         exit_code=0,
@@ -146,7 +149,10 @@ VALUES: dict[str, tuple[Callable[[], Any], str]] = {
     "usage": (usage, "turns"),
     "output": (output, "final_message"),
     "move": (move, "transition"),
-    "comment": (lambda: PostComment(issue=TEN, text="Picked up"), "text"),
+    "comment": (
+        lambda: PostComment(issue=TEN, kind=CommentKind.PICKED_UP, text="Picked up"),
+        "text",
+    ),
     "attempt": (attempt, "state"),
     "hold": (hold, "reason"),
     "pause": (pause, "until"),
@@ -207,6 +213,9 @@ def test_the_id_of_the_third_attempt_of_a_publishing_session() -> None:
         milestone=Milestone("M3"),
         state=AttemptState.RUNNING,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
     )
 
     assert publishing.id == "alpha-m3-publish-a3"
@@ -225,6 +234,9 @@ def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
         situation=Situation.START_TICKET,
         state=AttemptState.REQUESTED,
         requested_at=NOW,
+        profile="work",
+        image="agent-runner",
+        argv=("claude",),
     )
 
     assert (
@@ -236,8 +248,10 @@ def test_an_attempt_record_has_the_defaults_of_the_data_model() -> None:
         record.started_at,
         record.ended_at,
         record.exit_code,
+        record.container_id,
+        record.sidecar_id,
         record.output,
-    ) == (None, None, None, (), True, None, None, None, None)
+    ) == (None, None, None, (), True, None, None, None, None, None, None)
 
 
 def test_the_situations_are_the_four_of_the_profiles() -> None:
@@ -290,6 +304,7 @@ def test_the_hold_reasons_and_pause_causes_are_those_of_the_data_model() -> None
         "cancelled",
         "orphan",
         "publish_failed",
+        "action_refused",
     ]
     assert [cause.value for cause in PauseCause] == ["manual", "usage_limit"]
 
@@ -329,3 +344,10 @@ def test_the_holds_of_a_snapshot_are_read_only_even_when_given_as_a_dict() -> No
     assert isinstance(snapshot.holds, MappingProxyType)
     with pytest.raises(TypeError):
         snapshot.holds[TicketKey("ALPHA-11")] = held  # type: ignore[index]
+
+
+def test_a_pause_has_no_reason_unless_one_is_given() -> None:
+    assert pause().reason is None
+    assert Pause(cause=PauseCause.MANUAL, since=NOW, reason="deploy window").reason == (
+        "deploy window"
+    )

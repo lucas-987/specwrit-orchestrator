@@ -14,7 +14,7 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.snapshot import HoldReason, PullRequestState
-from orchestrator.core.model.tracker_actions import PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
@@ -90,7 +90,10 @@ def test_a_published_milestone_gets_the_links_of_its_pull_requests_on_its_issue(
     decision = reconcile(published().pull_requests_open())
 
     assert decision.actions == (
-        recorded(AttemptState.DELIVERED, PostComment(issue=ISSUE, text=LINKS)),
+        recorded(
+            AttemptState.DELIVERED,
+            PostComment(issue=ISSUE, kind=CommentKind.PULL_REQUEST_LINKS, text=LINKS),
+        ),
         Notify(
             rule="milestone.published",
             reason="alpha-m3-publish-a1 ended delivered",
@@ -121,7 +124,9 @@ def test_the_links_follow_the_repository_order_and_never_carry_text_of_the_agent
 
     (record, notice) = decision.actions
     assert isinstance(record, RecordOutcome)
-    assert record.tracker_actions == (PostComment(issue=ISSUE, text=LINKS),)
+    assert record.tracker_actions == (
+        PostComment(issue=ISSUE, kind=CommentKind.PULL_REQUEST_LINKS, text=LINKS),
+    )
     assert isinstance(notice, Notify)
     assert notice.message == LINKS
 

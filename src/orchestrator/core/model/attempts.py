@@ -65,9 +65,10 @@ def publish_session(project: ProjectId, milestone: Milestone) -> SessionId:
 class _AttemptRecord:
     """What every attempt record holds, whatever the session is for.
 
-    `output` is what the parsers made of the session's output; the record's final message is
-    `output.final_message`. `stop_cause` is set once the session was asked to stop, and is what
-    the outcome reads at collection.
+    `profile`, `image` and `argv` are what the session was started with. `container_id` and
+    `sidecar_id` are set once the engine started them. `output` is what the parsers made of the
+    session's output; the record's final message is `output.final_message`. `stop_cause` is set
+    once the session was asked to stop, and is what the outcome reads at collection.
     """
 
     session: SessionId
@@ -75,6 +76,9 @@ class _AttemptRecord:
     milestone: Milestone
     state: AttemptState
     requested_at: datetime
+    profile: str
+    image: str
+    argv: tuple[str, ...]
     outcome_reason: str | None = None
     request_state_entered_at: datetime | None = None
     moved_state_entered_at: datetime | None = None
@@ -83,6 +87,8 @@ class _AttemptRecord:
     started_at: datetime | None = None
     ended_at: datetime | None = None
     exit_code: int | None = None
+    container_id: str | None = None
+    sidecar_id: str | None = None
     output: ParsedOutput | None = None
     stop_cause: StopCause | None = None
 

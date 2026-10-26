@@ -48,6 +48,9 @@ ENTERED = NOW - timedelta(days=1)
 REQUESTED_AGO = timedelta(hours=2)
 RUNNING_FOR = timedelta(hours=1)
 HELD_AGO = timedelta(minutes=30)
+PROFILE = "work"
+IMAGE = "agent-runner"
+ARGV = ("claude", "-p")
 PAUSED_AGO = timedelta(hours=1)
 
 STATUS_OF = {
@@ -162,6 +165,9 @@ class _RecordFields(TypedDict):
     milestone: Milestone
     state: AttemptState
     requested_at: datetime
+    profile: str
+    image: str
+    argv: tuple[str, ...]
     outcome_reason: str | None
     request_state_entered_at: datetime | None
     moved_state_entered_at: datetime | None
@@ -511,6 +517,9 @@ class SnapshotBuilder:
             milestone=attempt.milestone,
             state=attempt.state,
             requested_at=requested_at,
+            profile=PROFILE,
+            image=IMAGE,
+            argv=ARGV,
             outcome_reason=attempt.outcome_reason,
             request_state_entered_at=entered,
             moved_state_entered_at=attempt.moved_state_entered_at,

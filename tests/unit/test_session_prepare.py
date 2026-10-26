@@ -7,6 +7,7 @@ from orchestrator.core.model.decision import StartSession
 from orchestrator.core.model.snapshot import Preconditions
 from orchestrator.core.model.tracker_actions import (
     ActionResult,
+    CommentKind,
     Moved,
     MoveTicket,
     PostComment,
@@ -28,10 +29,10 @@ from support.snapshots import given
 
 KEY = TicketKey("ALPHA-10")
 START = MoveTicket(ticket=KEY, transition=TransitionKey.START)
-PICKED_UP = PostComment(issue=KEY, text="Picked up")
+PICKED_UP = PostComment(issue=KEY, kind=CommentKind.PICKED_UP, text="Picked up")
 RESUME = MoveTicket(ticket=KEY, transition=TransitionKey.RESUME)
-RESUMED = PostComment(issue=KEY, text="Resumed")
-ADDRESSING = PostComment(issue=KEY, text="Addressing review")
+RESUMED = PostComment(issue=KEY, kind=CommentKind.RESUMED, text="Resumed")
+ADDRESSING = PostComment(issue=KEY, kind=CommentKind.ADDRESSING_REVIEW, text="Addressing review")
 MOVED_AT = datetime(2026, 3, 2, 9, 30)
 SAVE = MaintenanceStep(name="save-partial-state", output_file="save-partial-state.log")
 RESET = MaintenanceStep(name="reset-workspace", output_file="reset-workspace.log")

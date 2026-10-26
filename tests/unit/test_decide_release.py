@@ -13,7 +13,7 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.snapshot import HoldReason
-from orchestrator.core.model.tracker_actions import MoveTicket, PostComment
+from orchestrator.core.model.tracker_actions import CommentKind, MoveTicket, PostComment
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 from orchestrator.core.rules.decide import decide
@@ -64,7 +64,7 @@ def start(attempt: int) -> StartSession:
         timeout=timedelta(hours=3),
         tracker_actions=(
             MoveTicket(ticket=ALPHA_10, transition=TransitionKey.START),
-            PostComment(issue=ALPHA_10, text="Picked up"),
+            PostComment(issue=ALPHA_10, kind=CommentKind.PICKED_UP, text="Picked up"),
         ),
     )
 

@@ -7,9 +7,10 @@ from datetime import datetime
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
 from orchestrator.core.model.decision import Severity
 from orchestrator.core.model.snapshot import Hold, Pause
-from orchestrator.core.model.tracker_actions import TrackerAction
+from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.store import (
+    AttemptRefused,
     AttemptTransition,
     DecisionEntry,
     NoSuchAttempt,
@@ -35,13 +36,51 @@ class FakeStore:
         return tuple(record for owner, record in self._attempts.values() if owner == project)
 
     def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
-        self._attempts[(record.session, record.attempt)] = (project, record)
+        key = (record.session, record.attempt)
+        if key not in self._attempts:
+            last = max((n.number for s, n in self._attempts if s == record.session), default=0)
+            if record.attempt.number != last + 1:
+                raise AttemptRefused(
+                    record.session,
+                    record.attempt,
+                    f"the next attempt is {last + 1}",
+                )
+        if not record.state.is_terminal:
+            for owner, other in self._attempts.values():
+                if (
+                    owner == project
+                    and other.milestone == record.milestone
+                    and not other.state.is_terminal
+                    and other.id != record.id
+                ):
+                    raise AttemptRefused(
+                        record.session,
+                        record.attempt,
+                        f"the attempt {other.id} of the milestone {record.milestone}"
+                        " is still active",
+                    )
+        self._attempts[key] = (project, record)
 
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
         project, record = self._attempt(session, attempt)
         pending = list(record.pending_tracker_actions)
         if action in pending:
             pending.remove(action)
+        self._attempts[(session, attempt)] = (
+            project,
+            dataclasses.replace(record, pending_tracker_actions=tuple(pending)),
+        )
+
+    def record_tracker_refusal(
+        self, session: SessionId, attempt: Attempt, action: TrackerAction, status: int | None = None
+    ) -> None:
+        project, record = self._attempt(session, attempt)
+        pending = list(record.pending_tracker_actions)
+        if action in pending:
+            counted = dataclasses.replace(action, refusals=action.refusals + 1)
+            if isinstance(counted, PostComment):
+                counted = dataclasses.replace(counted, last_refusal=status)
+            pending[pending.index(action)] = counted
         self._attempts[(session, attempt)] = (
             project,
             dataclasses.replace(record, pending_tracker_actions=tuple(pending)),

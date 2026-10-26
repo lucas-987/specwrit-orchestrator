@@ -1,0 +1,36 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand in the recorded format, not recorded: no recording of project TEST exists. Names, ids and shapes follow the Atlassian REST v3 documentation (the search/jql endpoint, the lexorank field); to be replaced by a sanitised recording of project TEST.",
+  "request": {
+    "method": "GET",
+    "query": {},
+    "body": null,
+    "path": "/rest/api/3/field"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": "summary",
+        "key": "summary",
+        "name": "Summary",
+        "custom": false,
+        "schema": {
+          "type": "string",
+          "system": "summary"
+        }
+      },
+      {
+        "id": "customfield_10019",
+        "key": "customfield_10019",
+        "name": "Rank",
+        "custom": true,
+        "schema": {
+          "type": "any",
+          "custom": "com.pyxis.greenhopper.jira:gh-lexo-rank",
+          "customId": 10019
+        }
+      }
+    ]
+  }
+}

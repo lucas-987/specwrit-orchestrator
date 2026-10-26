@@ -29,6 +29,7 @@ from orchestrator.core.rules.history import in_order, live_sessions
 from orchestrator.core.rules.milestone import MilestoneFacts, derive_phase, facts_of
 from orchestrator.core.rules.reactions import stop_at_timeout
 from orchestrator.core.rules.reapply import reapply
+from orchestrator.core.rules.refusals import hold_refused_moves, tell_dropped_comments
 from orchestrator.core.rules.starts import (
     pick_review_session_to_start,
     publish,
@@ -54,13 +55,16 @@ class _MilestoneContext:
 def decide(snapshot: Snapshot, config: ProjectConfig) -> Decision:
     snapshot, ended_pause = _without_passed_pause(snapshot)
     failing = failing_rules(snapshot, config)
+    reapplied = reapply(snapshot, config)
     actions: list[Action] = [
-        *reapply(snapshot),
+        *reapplied,
         *_end_pause(ended_pause),
         *_report_failed_preconditions(snapshot),
         *stop_at_timeout(snapshot, config),
         *collect(snapshot, config),
         *release_holds(snapshot),
+        *hold_refused_moves(snapshot, config, reapplied),
+        *tell_dropped_comments(snapshot, reapplied),
         *hold_orphans(snapshot),
         *report_unknown(snapshot),
     ]

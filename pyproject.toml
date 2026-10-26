@@ -10,7 +10,9 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
+    "aiohttp>=3.9",
     "jsonschema>=4.18",
+    "pydantic>=2.7",
 ]
 
 [project.scripts]
@@ -57,6 +59,7 @@ timeout = 30
 pythonpath = ["tests"]
 markers = [
     "scenario(id): acceptance scenario of the spec proved by the test, e.g. M0-S05",
+    "slow: needs a real container engine; skipped without one unless REQUIRE_SLOW_TESTS is set",
 ]
 
 [tool.coverage.run]
@@ -72,23 +75,40 @@ skip_covered = true
 [tool.coverage_floors]
 "src/orchestrator/core/" = 90
 "src/orchestrator/config/" = 90
+"src/orchestrator/adapters/" = 90
 
 # Share of mutants killed per path prefix, checked by scripts/check_mutation_floors.py after
 # `mutmut run`.
 [tool.mutation_floors]
 "src/orchestrator/core/" = 97
 "src/orchestrator/config/" = 97
+"src/orchestrator/sessions/" = 97
+"src/orchestrator/observation/" = 97
+"src/orchestrator/execution/" = 97
+"src/orchestrator/reconcile/" = 97
 
-# Mutation testing of the decision core and the configuration. mutmut only copies the paths it
-# mutates, so everything they import must be listed in also_copy.
+# Mutation testing of the decision core, the configuration and the session starter. mutmut only
+# copies the paths it mutates, so everything they import must be listed in also_copy.
 [tool.mutmut]
-source_paths = ["src/orchestrator/core", "src/orchestrator/config"]
+source_paths = [
+    "src/orchestrator/core",
+    "src/orchestrator/config",
+    "src/orchestrator/sessions",
+    "src/orchestrator/observation",
+    "src/orchestrator/execution",
+    "src/orchestrator/reconcile",
+]
 also_copy = [
     "docs-example.toml",
     "scripts",
     "src/orchestrator/__init__.py",
+    "src/orchestrator/adapters",
     "src/orchestrator/cli.py",
+    "src/orchestrator/exit_codes.py",
+    "src/orchestrator/redaction.py",
+    "src/orchestrator/runtime",
     "src/orchestrator/__main__.py",
 ]
 # mutmut injects its own import into the mutated modules, which this test forbids by design.
-pytest_add_cli_args = ["--ignore=tests/unit/test_core_imports.py"]
+# The tests that need a real container engine are left out: too slow for thousands of mutants.
+pytest_add_cli_args = ["--ignore=tests/unit/test_core_imports.py", "-m", "not slow"]

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from orchestrator.core.model.snapshot import Ticket
-from orchestrator.core.model.tracker_actions import Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -19,10 +19,11 @@ class Transition:
 
 @dataclass(frozen=True, kw_only=True)
 class Workflow:
-    """What one tracker project defines, read once; names are the tracker's own."""
+    """What one tracker project defines, read once; names are the tracker's own. `transitions`
+    is `None` when the tracker does not let the service account read the workflow definition."""
 
     statuses: Sequence[str]
-    transitions: Sequence[Transition]
+    transitions: Sequence[Transition] | None
     issue_types: Sequence[str]
     link_types: Sequence[str]
 
@@ -42,19 +43,28 @@ class Tracker(Protocol):
 
     `move` makes the transition configured under `transition` among those the issue offers,
     and sends nothing when the issue is already in a status of the target state; either way it
-    answers `Moved` with the entry time of the issue's current state. `Refused` is an issue
-    that does not offer the transition or that the tracker does not know.
+    answers `Moved` with the entry time of the issue's current state. `Refused` is a definitive
+    answer about the issue: it does not offer the transition, the tracker does not know it, or
+    it rejected the write (a 4xx other than a 401 or a 409). A tracker that does not answer, a
+    401 included, raises `PeerUnavailable`; a conflicting update (409) raises `ConflictingUpdate`.
+    Neither is a refusal.
+
+    `state_of` reads one issue again, for the caller whose write got no answer: the issue's
+    mapped state and the entry time of its current status, or `Refused` when the tracker does
+    not know it.
     """
 
     async def statuses(self, project_key: str) -> Sequence[str]: ...
 
-    async def transitions(self, project_key: str) -> Sequence[Transition]: ...
+    async def transitions(self, project_key: str) -> Sequence[Transition] | None: ...
 
     async def issue_types(self, project_key: str) -> Sequence[str]: ...
 
     async def link_types(self, project_key: str) -> Sequence[str]: ...
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]: ...
+
+    async def state_of(self, ticket: TicketKey) -> IssueState | Refused: ...
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused: ...
 

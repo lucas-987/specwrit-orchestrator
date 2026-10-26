@@ -59,6 +59,8 @@ DEFAULTS: list[tuple[str, object]] = [
     ("tracker.kind", "jira"),
     ("tracker.timeout", timedelta(seconds=15)),
     ("tracker.retries", 2),
+    ("tracker.move_refusals_before_hold", 3),
+    ("tracker.comment_refusals_before_drop", 3),
     ("tracker.breaker.failures", 5),
     ("tracker.breaker.cooldown", timedelta(minutes=5)),
     ("codehost.kind", "github"),
@@ -252,6 +254,46 @@ def test_a_ranged_integer_accepts_its_bounds_and_refuses_the_values_just_outside
         assert refused_at(minimal_toml, table, key, value) == {
             (f"{table}.{key}", Kind.OUT_OF_RANGE)
         }
+
+
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [(0, False), (1, True), (100, True), (101, False)],
+    ids=["0", "1", "100", "101"],
+)
+def test_the_refusals_before_a_hold_are_between_1_and_100(
+    minimal_config: dict[str, Any], value: int, accepted: bool
+) -> None:
+    minimal_config["tracker"]["move_refusals_before_hold"] = value
+
+    if accepted:
+        assert from_mapping(minimal_config).tracker.move_refusals_before_hold == value
+        return
+    with pytest.raises(ConfigError) as caught:
+        from_mapping(minimal_config)
+    assert [(p.path, p.kind) for p in caught.value.problems] == [
+        ("tracker.move_refusals_before_hold", Kind.OUT_OF_RANGE)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [(0, False), (1, True), (100, True), (101, False)],
+    ids=["0", "1", "100", "101"],
+)
+def test_the_refusals_before_a_drop_are_between_1_and_100(
+    minimal_config: dict[str, Any], value: int, accepted: bool
+) -> None:
+    minimal_config["tracker"]["comment_refusals_before_drop"] = value
+
+    if accepted:
+        assert from_mapping(minimal_config).tracker.comment_refusals_before_drop == value
+        return
+    with pytest.raises(ConfigError) as caught:
+        from_mapping(minimal_config)
+    assert [(p.path, p.kind) for p in caught.value.problems] == [
+        ("tracker.comment_refusals_before_drop", Kind.OUT_OF_RANGE)
+    ]
 
 
 def test_a_duration_of_zero_is_accepted_where_the_range_starts_at_zero(minimal_toml: str) -> None:
