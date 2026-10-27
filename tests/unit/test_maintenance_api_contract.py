@@ -129,6 +129,49 @@ def test_each_error_status_of_each_operation_points_at_its_shared_response() -> 
     }
 
 
+SUCCESS_SCHEMAS = {
+    ("get", "/v1/health", 200): "Health",
+    ("get", "/v1/projects", 200): "ProjectList",
+    ("post", "/v1/projects/{project}/pause", 200): "PauseState",
+    ("post", "/v1/projects/{project}/resume", 200): "PauseState",
+    ("post", "/v1/sessions/{attempt}/stop", 200): "StopResult",
+    ("post", "/v1/tickets/{key}/release", 200): "ReleaseResult",
+    ("post", "/v1/reconcile", 202): "ReconcileAccepted",
+    ("get", "/v1/reconciles/{id}", 200): "ReconcileResult",
+    ("get", "/v1/kill-switch", 200): "KillSwitch",
+    ("post", "/v1/kill-switch", 200): "KillSwitch",
+    ("get", "/v1/metrics/summary", 200): "MetricsSummary",
+    ("get", "/v1/metrics/tickets/{key}", 200): "TicketMetrics",
+    ("get", "/v1/metrics/milestones/{project}/{milestone}", 200): "MilestoneMetrics",
+}
+
+
+def test_each_success_status_of_each_operation_points_at_its_schema() -> None:
+    paths = contract()["paths"]
+
+    schemas = {
+        (method, path, status): paths[path][method]["responses"][str(status)]["content"][
+            "application/json"
+        ]["schema"]
+        for method, path, status in SUCCESS_SCHEMAS
+    }
+
+    assert schemas == {
+        key: {"$ref": f"#/components/schemas/{name}"} for key, name in SUCCESS_SCHEMAS.items()
+    }
+
+
+def test_the_location_header_pattern_is_the_request_id_pattern_under_the_reconcile_path() -> None:
+    components = contract()["components"]
+    location = contract()["paths"]["/v1/reconcile"]["post"]["responses"]["202"]["headers"][
+        "Location"
+    ]["schema"]["pattern"]
+    request_id = components["schemas"]["RequestId"]["pattern"]
+
+    assert request_id.startswith("^")
+    assert location == "^/v1/reconciles/" + request_id[1:]
+
+
 VALID_PATH_VALUES = {
     "project": "alpha",
     "key": "ALPHA-10",
@@ -766,3 +809,238 @@ def test_an_active_attempt_in_a_terminal_state_is_refused(state: str) -> None:
     assert response_errors(
         "get", "/v1/projects", 200, projects_body(active_attempts=[attempt])
     ) == [InvalidData]
+
+
+def enum_cases(valid: list[str], refused: str) -> list[Any]:
+    return [pytest.param(value, [], id=f"accepts-{value}") for value in valid] + [
+        pytest.param(refused, [InvalidData], id=f"refuses-{refused}")
+    ]
+
+
+PHASES = [
+    "done",
+    "merged",
+    "addressing_review",
+    "in_review",
+    "publishing",
+    "ready_to_publish",
+    "implementing",
+    "awaiting_human",
+    "planned",
+]
+HOLD_REASONS = [
+    "budget_exhausted",
+    "timed_out",
+    "cancelled",
+    "orphan",
+    "publish_failed",
+    "action_refused",
+]
+SITUATIONS = ["start_ticket", "resume_ticket", "address_review", "publish_milestone"]
+ACTIVE_STATES = ["requested", "preparing", "starting", "running", "collecting"]
+ATTEMPT_STATES = [
+    *ACTIVE_STATES,
+    "delivered",
+    "handed_to_human",
+    "agent_stopped",
+    "failed",
+    "timed_out",
+    "usage_limited",
+    "cancelled",
+]
+
+
+def projects_errors(**fields: Any) -> list[type[Exception]]:
+    return response_errors("get", "/v1/projects", 200, projects_body(**fields))
+
+
+@pytest.mark.parametrize(("phase", "expected"), enum_cases(PHASES, "shipped"))
+def test_a_milestone_phase_is_one_of_the_engine_phases(
+    phase: str, expected: list[type[Exception]]
+) -> None:
+    assert projects_errors(milestones=[{"milestone": "M3", "phase": phase}]) == expected
+
+
+@pytest.mark.parametrize(("reason", "expected"), enum_cases(HOLD_REASONS, "bored"))
+def test_a_hold_reason_is_one_of_the_engine_hold_reasons(
+    reason: str, expected: list[type[Exception]]
+) -> None:
+    held = [{"ticket": "ALPHA-11", "reason": reason, "held_at": "2026-10-27T11:00:00Z"}]
+
+    assert projects_errors(held_tickets=held) == expected
+
+
+@pytest.mark.parametrize(("cause", "expected"), enum_cases(["manual", "usage_limit"], "holiday"))
+def test_a_pause_cause_is_manual_or_usage_limit(
+    cause: str, expected: list[type[Exception]]
+) -> None:
+    paused = {"cause": cause, "since": "2026-10-27T12:00:00Z", "until": None, "reason": None}
+
+    assert projects_errors(paused=paused) == expected
+
+
+@pytest.mark.parametrize(("status", "expected"), enum_cases(["ok", "degraded"], "down"))
+def test_a_health_status_is_ok_or_degraded(status: str, expected: list[type[Exception]]) -> None:
+    body = {"status": status, "version": "0.1.0"}
+
+    assert response_errors("get", "/v1/health", 200, body) == expected
+
+
+@pytest.mark.parametrize(("situation", "expected"), enum_cases(SITUATIONS, "rest"))
+def test_an_active_attempt_situation_is_one_of_the_four_situations(
+    situation: str, expected: list[type[Exception]]
+) -> None:
+    attempt = active_attempt(situation=situation)
+
+    assert projects_errors(active_attempts=[attempt]) == expected
+
+
+@pytest.mark.parametrize(("state", "expected"), enum_cases(ACTIVE_STATES, "sleeping"))
+def test_an_active_attempt_state_is_one_of_the_states_of_an_attempt_that_has_not_ended(
+    state: str, expected: list[type[Exception]]
+) -> None:
+    assert projects_errors(active_attempts=[active_attempt(state=state)]) == expected
+
+
+@pytest.mark.parametrize(("outcome", "expected"), enum_cases(ATTEMPT_STATES, "sleeping"))
+def test_an_attempt_outcome_is_one_of_the_states_of_an_attempt(
+    outcome: str, expected: list[type[Exception]]
+) -> None:
+    body = ticket_metrics(attempts=[attempt_metrics(outcome=outcome)])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == expected
+
+
+@pytest.mark.parametrize(("state", "expected"), enum_cases(ATTEMPT_STATES, "sleeping"))
+def test_a_key_of_the_outcomes_count_is_one_of_the_states_of_an_attempt(
+    state: str, expected: list[type[Exception]]
+) -> None:
+    body = ticket_metrics(totals=totals(outcomes={state: 1}))
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    enum_cases(["peer_unavailable", "reconcile_abandoned"], "teapot"),
+)
+def test_a_reconcile_failure_code_is_peer_unavailable_or_reconcile_abandoned(
+    code: str, expected: list[type[Exception]]
+) -> None:
+    body = reconcile_request(status="failed", error=error_body(code))
+
+    assert response_errors("get", f"/v1/reconciles/{REQUEST_ID}", 200, body) == expected
+
+
+ATTEMPT_FIGURES = [
+    "queue_wait_seconds",
+    "prepare_seconds",
+    "sidecar_ready_seconds",
+    "wall_time_seconds",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cost",
+    "turns",
+    "api_time_seconds",
+]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [(0, []), (-1, [InvalidData])], ids=["zero", "negative"]
+)
+@pytest.mark.parametrize("field", ATTEMPT_FIGURES)
+def test_a_figure_of_an_attempt_is_not_negative(
+    field: str, value: int, expected: list[type[Exception]]
+) -> None:
+    body = ticket_metrics(attempts=[attempt_metrics(**{field: value})])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == expected
+
+
+SUMMED_FIGURES = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cost",
+    "turns",
+    "wall_time_seconds",
+    "api_time_seconds",
+    "build_count",
+    "build_time_seconds",
+]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [(0, []), (-1, [InvalidData])], ids=["zero", "negative"]
+)
+@pytest.mark.parametrize("field", SUMMED_FIGURES)
+def test_the_total_of_a_summed_figure_is_not_negative(
+    field: str, value: int, expected: list[type[Exception]]
+) -> None:
+    body = ticket_metrics(totals=totals(**{field: figure(value, 0)}))
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("utilization", "expected"),
+    [(0, []), (1, []), (-0.1, [InvalidData]), (1.1, [InvalidData])],
+)
+def test_the_utilization_of_a_usage_window_is_between_zero_and_one(
+    utilization: float, expected: list[type[Exception]]
+) -> None:
+    window = {"window": "five_hour", "utilization": utilization, "resets_at": None}
+    body = ticket_metrics(attempts=[attempt_metrics(usage_windows=[window])])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("utilization", "expected"),
+    [(0, []), (1, []), (-0.1, [InvalidData]), (1.1, [InvalidData])],
+)
+def test_the_peak_utilization_of_the_summary_is_between_zero_and_one(
+    utilization: float, expected: list[type[Exception]]
+) -> None:
+    body = {
+        "project": None,
+        "from": None,
+        "to": None,
+        "totals": totals(),
+        "usage_limit_pauses": 0,
+        "timeouts": 0,
+        "peak_utilization": {"five_hour": utilization},
+    }
+
+    assert response_errors("get", "/v1/metrics/summary", 200, body) == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"review_rounds": -1}, id="review-rounds"),
+        pytest.param({"lead_time_seconds": -1}, id="lead-time"),
+        pytest.param({"totals": {**totals(), "attempts": -1}}, id="attempts"),
+        pytest.param({"totals": totals(outcomes={"delivered": -1})}, id="attempts-per-outcome"),
+        pytest.param(
+            {
+                "totals": totals(
+                    attempts_by_situation={
+                        "start_ticket": -1,
+                        "resume_ticket": 0,
+                        "address_review": 0,
+                        "publish_milestone": 0,
+                    }
+                )
+            },
+            id="attempts-per-situation",
+        ),
+    ],
+)
+def test_a_count_or_a_duration_of_a_ticket_is_not_negative(fields: dict[str, Any]) -> None:
+    body = ticket_metrics(**fields)
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == [InvalidData]

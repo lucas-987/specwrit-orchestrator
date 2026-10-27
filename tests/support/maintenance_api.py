@@ -50,11 +50,16 @@ def body_violations(
     request = MockRequest(
         HOST, method, path, data=json.dumps(body).encode(), content_type="application/json"
     )
-    return [
-        (tuple(violation.absolute_path), str(violation.validator))
-        for error in load_api().iter_request_errors(request)
-        for violation in getattr(error.__cause__, "schema_errors", ())
-    ]
+    violations: list[tuple[tuple[str | int, ...], str]] = []
+    for error in load_api().iter_request_errors(request):
+        schema_errors = getattr(error.__cause__, "schema_errors", None)
+        if schema_errors is None:
+            raise AssertionError(f"{type(error).__name__} is not a schema refusal")
+        violations.extend(
+            (tuple(violation.absolute_path), str(violation.validator))
+            for violation in schema_errors
+        )
+    return violations
 
 
 def response_errors(

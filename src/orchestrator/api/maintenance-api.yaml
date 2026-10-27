@@ -151,7 +151,7 @@ paths:
             Location:
               description: Address of the request, `/v1/reconciles/{id}`.
               required: true
-              # The UUID part keeps in step with RequestId.
+              # The UUID part is the RequestId pattern; a test fails if the two diverge.
               schema:
                 type: string
                 pattern: '^/v1/reconciles/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])'
