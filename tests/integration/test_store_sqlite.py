@@ -21,8 +21,8 @@ from orchestrator.core.model.decision import (
     Severity,
     StartSession,
 )
-from orchestrator.core.model.metrics import AttemptMetrics, BuildRun, UsageWindow
-from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.metrics import AttemptMetrics, BuildRun
+from orchestrator.core.model.output import ParsedOutput, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, Milestone

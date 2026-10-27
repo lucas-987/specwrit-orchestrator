@@ -35,9 +35,8 @@ from orchestrator.core.model.metrics import (
     AttemptMetrics,
     AttemptWithMetrics,
     BuildRun,
-    UsageWindow,
 )
-from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.output import ParsedOutput, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey

@@ -23,6 +23,14 @@ class Usage:
 
 
 @dataclass(frozen=True, kw_only=True)
+class UsageWindow:
+    """The last utilization (0 to 1) seen for a usage window, and when the window resets."""
+
+    utilization: float
+    resets_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
 class ParsedOutput:
     """`final_message` is None when the output has none."""
 

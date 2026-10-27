@@ -5,14 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from orchestrator.core.model.attempts import AttemptRecord
-
-
-@dataclass(frozen=True, kw_only=True)
-class UsageWindow:
-    """The last utilization (0 to 1) seen for a usage window, and when the window resets."""
-
-    utilization: float
-    resets_at: datetime
+from orchestrator.core.model.output import UsageWindow
 
 
 @dataclass(frozen=True, kw_only=True)
