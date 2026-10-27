@@ -311,7 +311,9 @@ def test_reconcile_once_writes_its_log_as_json_lines_on_standard_output(
     )
 
     out = capsys.readouterr().out
-    log = io.StringIO("".join(line for line in out.splitlines(keepends=True) if line[0] == "{"))
+    log = io.StringIO(
+        "".join(line for line in out.splitlines(keepends=True) if line.startswith("{"))
+    )
     [line] = written(log)
     assert {k: v for k, v in line.items() if k != "ts"} == {
         "level": "info",

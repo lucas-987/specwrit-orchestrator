@@ -167,6 +167,29 @@ def test_a_message_is_redacted_once(minimal_config: dict[str, Any], stream: io.S
     assert written(stream)[0]["msg"] == "key [redacted]"
 
 
+def test_the_event_name_is_never_redacted(
+    minimal_config: dict[str, Any], stream: io.StringIO
+) -> None:
+    configure_logging(a_config(minimal_config, redact_patterns=[r"x\.y"]), {}, stream)
+
+    emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "peer": "x.y"})
+
+    line = written(stream)[0]
+    assert (line["event"], line["peer"]) == ("x.y", "[redacted]")
+
+
+def test_two_field_names_redacted_to_the_same_text_keep_the_first_value(
+    minimal_config: dict[str, Any], stream: io.StringIO
+) -> None:
+    configure_logging(a_config(minimal_config, redact_patterns=[r"key[0-9]"]), {}, stream)
+
+    emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "key1": 1, "key2": 2})
+
+    assert written(stream) == [
+        {"ts": CREATED_TS, "level": "info", "event": "x.y", "msg": "hello", "[redacted]": 1}
+    ]
+
+
 def test_a_float_that_is_not_a_number_is_written_as_its_text(log: io.StringIO) -> None:
     emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "ratio": float("nan")})
 
