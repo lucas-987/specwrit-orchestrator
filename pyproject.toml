@@ -14,6 +14,7 @@ dependencies = [
     "jsonschema>=4.18",
     "openapi-core==0.23.1",
     "pydantic>=2.7",
+    "structlog==26.1.0",
 ]
 
 [project.scripts]
@@ -106,6 +107,7 @@ also_copy = [
     "src/orchestrator/adapters",
     "src/orchestrator/cli.py",
     "src/orchestrator/exit_codes.py",
+    "src/orchestrator/logs",
     "src/orchestrator/redaction.py",
     "src/orchestrator/runtime",
     "src/orchestrator/__main__.py",
