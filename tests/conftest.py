@@ -1,6 +1,6 @@
 import dataclasses
 import tomllib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from pathlib import Path
@@ -16,6 +16,7 @@ from support import github_connect
 from support.fakes.misc import FakeClock
 from support.jira_connect import ENVIRON, Connect, Connected
 from support.jira_replay import Exchange, JiraReplay
+from support.json_log import remove_json_logging
 
 pytest_plugins = ["pytester"]
 
@@ -68,6 +69,12 @@ resume_ticket = "work"
 address_review = "work"
 publish_milestone = "work"
 """
+
+
+@pytest.fixture(autouse=True)
+def _no_json_logging_left() -> Iterator[None]:
+    yield
+    remove_json_logging()
 
 
 @pytest.fixture
