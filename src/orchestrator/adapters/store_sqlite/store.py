@@ -40,13 +40,7 @@ from orchestrator.core.model.metrics import (
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
-from orchestrator.core.model.values import (
-    Attempt,
-    Milestone,
-    ProjectId,
-    SessionId,
-    TicketKey,
-)
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import (
     AttemptRefused,
@@ -103,6 +97,8 @@ _ATTEMPT_COLUMNS = """
     exit_code, container_id, sidecar_id, final_message
 """
 
+# The width is the number of columns of `_ATTEMPT_COLUMNS` (no comma inside a column): the metrics
+# columns follow it in the joined read, so a column added there moves the split.
 _ATTEMPT_WIDTH = len(_ATTEMPT_COLUMNS.split(","))
 
 _METRICS_FIGURES = (
@@ -405,6 +401,7 @@ class SqliteStore(Store):
         ).fetchall()
         found = []
         for row in rows:
+            # One query of builds per attempt: v0.1 volumes are small, a batch is not worth it yet.
             record = _attempt_record(row[:_ATTEMPT_WIDTH])
             builds = self._conn.execute(
                 "SELECT seq, command, started_at, duration_s, succeeded FROM build_run"

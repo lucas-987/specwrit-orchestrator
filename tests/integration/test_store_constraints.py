@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -686,9 +686,14 @@ def test_a_build_with_a_result_is_accepted(conn: sqlite3.Connection) -> None:
     insert(conn, "build_run", build(seq=2, duration_s=12.5, succeeded=1))
 
 
-def test_an_attempt_with_metrics_or_builds_cannot_be_deleted(conn: sqlite3.Connection) -> None:
+@pytest.mark.parametrize(
+    ("table", "row"), [("attempt_metrics", metrics), ("build_run", build)], ids=["metrics", "build"]
+)
+def test_an_attempt_with_metrics_or_builds_cannot_be_deleted(
+    conn: sqlite3.Connection, table: str, row: Callable[[], dict[str, Any]]
+) -> None:
     insert(conn, "attempt", attempt())
-    insert(conn, "attempt_metrics", metrics())
+    insert(conn, table, row())
 
     with pytest.raises(sqlite3.IntegrityError) as raised:
         conn.execute("DELETE FROM attempt")

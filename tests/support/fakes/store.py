@@ -2,7 +2,7 @@
 
 import dataclasses
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState, TicketAttempt
@@ -115,7 +115,8 @@ class FakeStore:
 
     def save_metrics(self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics) -> None:
         self._attempt(session, attempt)
-        self._metrics[(session, attempt)] = metrics
+        builds = tuple(sorted(metrics.builds, key=lambda build: build.seq))
+        self._metrics[(session, attempt)] = replace(metrics, builds=builds)
 
     def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]:
         return self._with_metrics(

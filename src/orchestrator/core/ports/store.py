@@ -9,13 +9,7 @@ from orchestrator.core.model.decision import Decision, Severity
 from orchestrator.core.model.metrics import AttemptMetrics, AttemptWithMetrics
 from orchestrator.core.model.snapshot import Hold, Pause
 from orchestrator.core.model.tracker_actions import TrackerAction
-from orchestrator.core.model.values import (
-    Attempt,
-    Milestone,
-    ProjectId,
-    SessionId,
-    TicketKey,
-)
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 
 
 class NoSuchAttempt(LookupError):
@@ -105,7 +99,8 @@ class Store(Protocol):
     it was read; `remove_pending`, `record_tracker_refusal` and `record_transition` raise
     `NoSuchAttempt` for an unknown attempt. `save_metrics` stores the metrics of an attempt with
     its builds in one transaction, replacing the metrics and builds it already had, and raises
-    `NoSuchAttempt` for an unknown attempt. The metrics reads return the attempts that have
+    `NoSuchAttempt` for an unknown attempt. The builds of an attempt are read in the order of their
+    number. The metrics reads return the attempts that have
     metrics, with their records, in the order the attempts were first saved: the attempts of a
     ticket, of a milestone of a project, and of a project whose request time is at or after
     `start` and before `end`. `mark_sent` and `mark_failed` raise
@@ -114,7 +109,9 @@ class Store(Protocol):
     A durable store also enforces the rules of its tables, which the in-memory fake does not:
     `set_pause` refuses a manual pause that has an `until` and a usage-limit pause without one,
     and `enqueue` refuses a second notification with the same event, subject and creation time
-    (the SQLite store raises `sqlite3.IntegrityError` for both).
+    (the SQLite store raises `sqlite3.IntegrityError` for both). The in-memory fake does not
+    redact either: `save_metrics` of the SQLite store redacts the build commands and the tool and
+    window names.
     """
 
     def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]: ...

@@ -864,15 +864,6 @@ def test_metrics_with_no_parser_figure_and_two_builds_the_second_without_result_
 
     [found] = store.metrics_of_ticket(ALPHA_10)
     assert found.metrics == unknown
-    assert found.metrics.input_tokens is None
-    assert found.metrics.cost is None
-    assert found.metrics.tool_calls == {}
-    assert found.metrics.usage_windows == {}
-    assert found.metrics.skipped_lines == 0
-    assert [(b.seq, b.duration_s, b.succeeded) for b in found.metrics.builds] == [
-        (1, 0.0, False),
-        (2, None, None),
-    ]
 
 
 def test_metrics_of_an_attempt_without_a_build_read_back_with_no_build(store: Store) -> None:
@@ -883,7 +874,6 @@ def test_metrics_of_an_attempt_without_a_build_read_back_with_no_build(store: St
 
     [found] = store.metrics_of_ticket(ALPHA_10)
     assert found.metrics == metrics
-    assert found.metrics.builds == ()
 
 
 def test_metrics_written_twice_replace_the_first_row_and_its_builds(store: Store) -> None:
@@ -898,6 +888,19 @@ def test_metrics_written_twice_replace_the_first_row_and_its_builds(store: Store
 
     [found] = store.metrics_of_ticket(ALPHA_10)
     assert found.metrics == second
+
+
+def test_builds_are_read_in_the_order_of_their_number_whatever_the_order_written(
+    store: Store,
+) -> None:
+    store.save_attempt(ALPHA, record(state=DONE))
+    second = BuildRun(seq=2, command="make test", started_at=NOW + timedelta(seconds=40))
+    first = BuildRun(seq=1, command="make build", started_at=NOW)
+
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=False, builds=(second, first)))
+
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.builds == (first, second)
 
 
 def test_metrics_of_an_unknown_attempt_are_refused_and_nothing_is_stored(store: Store) -> None:
@@ -920,8 +923,10 @@ def test_metrics_per_ticket_are_those_of_its_attempts_in_order(store: Store) -> 
     first = record(1, state=AttemptState.FAILED)
     second = record(2, state=DONE)
     other = record(1, session=ALPHA_11_SESSION, ticket=ALPHA_11, state=DONE)
-    for saved in (first, second, other):
+    published = publishing(state=DONE)
+    for saved in (first, second, other, published):
         store.save_attempt(ALPHA, saved)
+    store.save_metrics(published.session, published.attempt, AttemptMetrics(partial=False))
     store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=True))
     store.save_metrics(SESSION, Attempt(2), AttemptMetrics(partial=False, turns=3))
     store.save_metrics(ALPHA_11_SESSION, Attempt(1), AttemptMetrics(partial=False, turns=9))
@@ -931,6 +936,20 @@ def test_metrics_per_ticket_are_those_of_its_attempts_in_order(store: Store) -> 
         AttemptWithMetrics(attempt=second, metrics=AttemptMetrics(partial=False, turns=3)),
     )
     assert store.metrics_of_ticket(TicketKey("ALPHA-99")) == ()
+
+
+def test_metrics_are_read_in_the_order_the_attempts_were_first_saved(store: Store) -> None:
+    first_saved = record(1, session=ALPHA_11_SESSION, ticket=ALPHA_11, state=DONE)
+    second_saved = record(state=DONE)
+    for saved in (first_saved, second_saved, first_saved):
+        store.save_attempt(ALPHA, saved)
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=True))
+    store.save_metrics(ALPHA_11_SESSION, Attempt(1), AttemptMetrics(partial=False))
+
+    assert store.metrics_of_milestone(ALPHA, M1) == (
+        AttemptWithMetrics(attempt=first_saved, metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=second_saved, metrics=AttemptMetrics(partial=True)),
+    )
 
 
 def test_metrics_per_milestone_are_those_of_the_project_and_milestone_only(
@@ -977,6 +996,9 @@ def test_metrics_per_period_include_the_start_exclude_the_end_and_keep_the_proje
         record(1, session=SessionId("BETA-1"), ticket=TicketKey("BETA-1"), state=DONE),
         requested_at=start,
     )
+    published = replace(publishing(state=DONE), requested_at=start)
+    store.save_attempt(ALPHA, published)
+    store.save_metrics(published.session, published.attempt, AttemptMetrics(partial=False))
     for entry in saved.values():
         store.save_attempt(ALPHA, entry)
         store.save_metrics(entry.session, entry.attempt, AttemptMetrics(partial=False))
@@ -985,8 +1007,8 @@ def test_metrics_per_period_include_the_start_exclude_the_end_and_keep_the_proje
 
     found = store.metrics_between(ALPHA, start, end)
 
-    assert [entry.attempt for entry in found] == [saved["at-start"], saved["inside"]]
-    assert [entry.metrics for entry in found] == [AttemptMetrics(partial=False)] * 2
+    assert [entry.attempt for entry in found] == [published, saved["at-start"], saved["inside"]]
+    assert [entry.metrics for entry in found] == [AttemptMetrics(partial=False)] * 3
 
 
 def test_a_period_is_read_in_instants_whatever_the_zone_of_its_bounds(store: Store) -> None:
