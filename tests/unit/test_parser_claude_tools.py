@@ -65,7 +65,7 @@ def test_a_command_matching_in_its_middle_is_a_build() -> None:
         [tool_call("t1", "Bash", "cd app && ./mvnw verify -q")], [MAVEN]
     )
 
-    assert [build.command for build in parsed.builds] == ["cd app && ./mvnw verify -q"]
+    assert parsed.builds == (ParsedBuild(command="cd app && ./mvnw verify -q", started_at=STARTED),)
 
 
 def test_a_bash_call_matching_no_pattern_is_not_a_build() -> None:
@@ -117,7 +117,11 @@ def test_with_two_patterns_the_command_needs_to_match_one() -> None:
 
     parsed = parse_claude_stream_json(lines, [re.compile(r"^make\b"), MAVEN])
 
-    assert [build.command for build in parsed.builds] == ["./mvnw -B verify"]
+    assert parsed.builds == (
+        ParsedBuild(
+            command="./mvnw -B verify", started_at=datetime(2026, 10, 27, 10, 0, 10, tzinfo=UTC)
+        ),
+    )
 
 
 def test_builds_are_listed_in_the_order_of_their_calls_whatever_the_order_of_results() -> None:
@@ -165,6 +169,25 @@ def test_a_result_matching_no_call_is_ignored() -> None:
     assert parsed == ParsedOutput(
         tool_calls={"Bash": 1},
         builds=(ParsedBuild(command="./mvnw verify", started_at=STARTED),),
+        partial=True,
+    )
+
+
+def test_a_result_arriving_before_its_call_is_ignored_and_does_not_end_the_call() -> None:
+    lines = [
+        tool_result("t1", is_error=True, at="10:00:00"),
+        tool_call("t1", "Bash", "./mvnw verify", at="10:00:10"),
+    ]
+
+    parsed = parse_claude_stream_json(lines, [MAVEN])
+
+    assert parsed == ParsedOutput(
+        tool_calls={"Bash": 1},
+        builds=(
+            ParsedBuild(
+                command="./mvnw verify", started_at=datetime(2026, 10, 27, 10, 0, 10, tzinfo=UTC)
+            ),
+        ),
         partial=True,
     )
 

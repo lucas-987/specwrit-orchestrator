@@ -59,10 +59,8 @@ def test_a_session_with_background_agents_is_measured_from_its_last_result() -> 
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert (parsed.final_message, parsed.usage.cost, parsed.usage.turns) == (
-        "DONE: ALPHA-10 In Review",
-        5.39,
-        10,
+    assert parsed == ParsedOutput(
+        final_message="DONE: ALPHA-10 In Review", usage=Usage(turns=10, cost=5.39)
     )
 
 
@@ -106,7 +104,9 @@ def test_the_usage_limit_notice_falls_back_on_the_error_name_without_a_final_mes
 def test_the_usage_limit_of_an_earlier_result_only_is_not_a_limit() -> None:
     lines = [result(api_error="usage_limit_reached"), result()]
 
-    assert parse_claude_stream_json(lines, ()).usage_limit is None
+    assert parse_claude_stream_json(lines, ()) == ParsedOutput(
+        final_message="DONE: ALPHA-10 In Review"
+    )
 
 
 @pytest.mark.parametrize(
@@ -120,5 +120,4 @@ def test_the_usage_limit_of_an_earlier_result_only_is_not_a_limit() -> None:
 def test_a_last_result_with_another_api_error_is_not_a_usage_limit(api_error: object) -> None:
     parsed = parse_claude_stream_json([result(api_error=api_error)], ())
 
-    assert parsed.usage_limit is None
-    assert parsed.skipped_lines == 0
+    assert parsed == ParsedOutput(final_message="DONE: ALPHA-10 In Review")

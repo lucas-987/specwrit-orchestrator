@@ -85,17 +85,31 @@ def test_unknown_fields_of_a_known_line_are_ignored_without_counting() -> None:
 
 
 NOISE = st.text() | st.binary().map(lambda raw: raw.decode("latin-1"))
+KEYS = st.sampled_from(
+    [
+        "type", "message", "content", "usage", "result", "rate_limit_info", "tool_use_id",
+        "unifiedWindows", "resetsAt", "utilization", "status", "rateLimitType", "name", "id",
+        "input", "command", "is_error", "api_error", "num_turns", "total_cost_usd",
+    ]
+)  # fmt: skip
+LEAVES = (
+    st.none()
+    | st.booleans()
+    | st.integers()
+    | st.floats()
+    | st.text()
+    | st.sampled_from(["tool_use", "tool_result", "rejected", "Bash", "usage_limit_reached"])
+)
 JSON_VALUES = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats() | st.text(),
-    lambda children: (
-        st.lists(children, max_size=3)
-        | st.dictionaries(
-            st.sampled_from(["type", "message", "content", "usage", "result", "rate_limit_info"]),
-            children,
-            max_size=4,
-        )
-    ),
+    LEAVES,
+    lambda children: st.lists(children, max_size=3) | st.dictionaries(KEYS, children, max_size=4),
     max_leaves=12,
+)
+# Objects of a known line type, with the nested keys the parser reads.
+KNOWN_LINES = st.builds(
+    lambda kind, body: {**body, "type": kind},
+    st.sampled_from(["assistant", "user", "rate_limit_event", "result"]),
+    st.dictionaries(KEYS, JSON_VALUES, max_size=5),
 )
 
 
@@ -111,7 +125,7 @@ def test_noise_without_a_result_gives_a_partial_parse_and_never_raises(
     assert 0 <= parsed.skipped_lines <= len(lines)
 
 
-@given(st.lists(JSON_VALUES, max_size=10), st.integers(min_value=0, max_value=100))
+@given(st.lists(JSON_VALUES | KNOWN_LINES, max_size=10), st.integers(min_value=0, max_value=100))
 def test_any_json_lines_and_truncations_never_raise(values: list[object], cut: int) -> None:
     complete = [stamped(json.dumps(value, allow_nan=True)) for value in values]
     lines = [*complete, *(text[:cut] for text in complete)]

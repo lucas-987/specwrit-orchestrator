@@ -65,7 +65,7 @@ def test_a_rejected_event_gives_the_reset_time_of_a_last_result_reporting_the_li
 def test_an_event_that_is_not_rejected_is_no_usage_limit(status: str) -> None:
     parsed = parse_claude_stream_json([rate_limit(status, RESET)], ())
 
-    assert parsed.usage_limit is None
+    assert parsed == ParsedOutput(partial=True)
 
 
 def test_an_allowed_warning_records_the_utilization_of_its_window_and_no_limit() -> None:
@@ -115,7 +115,7 @@ def test_an_event_keeps_the_windows_it_does_not_mention() -> None:
 def test_a_window_with_a_missing_figure_is_not_recorded(window: dict[str, float]) -> None:
     parsed = parse_claude_stream_json([rate_limit("allowed", windows={"five_hour": window})], ())
 
-    assert (parsed.usage_windows, parsed.skipped_lines) == ({}, 0)
+    assert parsed == ParsedOutput(partial=True)
 
 
 @pytest.mark.parametrize(
@@ -128,4 +128,4 @@ def test_a_reset_time_that_is_not_a_timestamp_skips_the_line(bad_reset: object) 
 
     parsed = parse_claude_stream_json([line], ())
 
-    assert (parsed.usage_limit, parsed.skipped_lines) == (None, 1)
+    assert parsed == ParsedOutput(partial=True, skipped_lines=1)
