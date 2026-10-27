@@ -7,6 +7,7 @@ from pathlib import Path
 
 from orchestrator.config import Config, ConfigError, Kind, load
 from orchestrator.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_USAGE
+from orchestrator.logs import configure_logging
 from orchestrator.reconcile.command import reconcile_once
 from orchestrator.runtime.shell import Shell, system_shell
 
@@ -61,4 +62,5 @@ def main(argv: Sequence[str] | None = None, shell: Shell | None = None) -> int:
     config, code = _load(args.config or _default_config(shell.environ))
     if config is None:
         return code
+    configure_logging(config, shell.environ)
     return reconcile_once(config, args.project, dry_run=args.dry_run, shell=shell)

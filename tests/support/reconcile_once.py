@@ -148,3 +148,8 @@ def opened_store(tmp_path: Path) -> Iterator[SqliteStore]:
         yield SqliteStore(conn, Redactor(frozenset(), ()), ManualTime())
     finally:
         conn.close()
+
+
+def report(out: str) -> str:
+    """The lines of the command's standard output that are not lines of the JSON log."""
+    return "".join(line for line in out.splitlines(keepends=True) if not line.startswith("{"))

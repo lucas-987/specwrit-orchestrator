@@ -1,6 +1,7 @@
 """`orchestrator reconcile-once`, run in the test process over fakes behind the ports."""
 
 import asyncio
+import io
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -36,6 +37,7 @@ from support.fakes import (
     MoveMade,
     workflow,
 )
+from support.json_log import written
 from support.reconcile_once import (
     ALPHA,
     READY_SINCE,
@@ -45,6 +47,7 @@ from support.reconcile_once import (
     fake_peers,
     journal,
     opened_store,
+    report,
     state_dir,
     with_ready_ticket,
 )
@@ -71,7 +74,7 @@ def test_a_dry_run_prints_the_phase_of_each_milestone_and_each_action_with_its_r
 
     captured = capsys.readouterr()
     assert (code, captured.err) == (0, "")
-    assert captured.out == (
+    assert report(captured.out) == (
         "decision d-1 for alpha (dry run)\n"
         "milestone M1: implementing\n"
         "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
@@ -134,7 +137,7 @@ def test_a_reconcile_without_dry_run_starts_the_session_and_journals_a_real_deci
 
     captured = capsys.readouterr()
     assert (code, captured.err) == (0, "")
-    assert captured.out == (
+    assert report(captured.out) == (
         "decision d-1 for alpha\n"
         "milestone M1: implementing\n"
         "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
@@ -171,7 +174,7 @@ def test_a_peer_that_fails_while_the_decision_is_applied_leaves_it_journaled_and
 
     captured = capsys.readouterr()
     assert (code, captured.err) == (1, "tracker did not answer: timeout\n")
-    assert captured.out == (
+    assert report(captured.out) == (
         "decision d-1 for alpha\n"
         "milestone M1: implementing\n"
         "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
@@ -201,7 +204,7 @@ def test_a_ticket_the_tracker_forgets_before_the_session_starts_leaves_the_decis
 
     captured = capsys.readouterr()
     assert (code, captured.err) == (1, "the tracker does not know ALPHA-10\n")
-    assert captured.out == (
+    assert report(captured.out) == (
         "decision d-1 for alpha\n"
         "milestone M1: implementing\n"
         "action ticket.start: ALPHA-10 is the first eligible ticket of M1\n"
@@ -226,7 +229,7 @@ def test_a_dry_run_prints_every_milestone_in_the_order_of_the_decision_with_all_
 
     captured = capsys.readouterr()
     assert (code, captured.err) == (0, "")
-    assert captured.out == EXPECTED_TWO_MILESTONES
+    assert report(captured.out) == EXPECTED_TWO_MILESTONES
 
 
 def with_two_milestones(tracker: FakeTracker) -> None:
@@ -294,6 +297,43 @@ def test_a_project_with_no_milestone_prints_that_nothing_is_decided(
     )
 
     assert code == 0
+    assert report(capsys.readouterr().out) == "decision d-1 for alpha (dry run)\nno action\n"
+
+
+def test_reconcile_once_writes_its_log_as_json_lines_on_standard_output(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = config_file(tmp_path, minimal_toml)
+
+    main(
+        ["reconcile-once", "--project", "alpha", "--dry-run", "--config", str(config)],
+        a_shell(fake_peers()),
+    )
+
+    out = capsys.readouterr().out
+    log = io.StringIO("".join(line for line in out.splitlines(keepends=True) if line[0] == "{"))
+    [line] = written(log)
+    assert {k: v for k, v in line.items() if k != "ts"} == {
+        "level": "info",
+        "event": "decision.journaled",
+        "msg": "decision.journaled",
+        "project": "alpha",
+        "decision_id": "d-1",
+        "dry_run": True,
+    }
+    assert report(out) == "decision d-1 for alpha (dry run)\nno action\n"
+
+
+def test_reconcile_once_drops_the_records_below_the_configured_level(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = config_file(tmp_path, minimal_toml, extra='[logs]\nlevel = "warning"\n')
+
+    main(
+        ["reconcile-once", "--project", "alpha", "--dry-run", "--config", str(config)],
+        a_shell(fake_peers()),
+    )
+
     assert capsys.readouterr().out == "decision d-1 for alpha (dry run)\nno action\n"
 
 
@@ -331,7 +371,10 @@ def test_the_configuration_is_read_from_the_user_configuration_directory_by_defa
         a_shell(fake_peers(), environ={"XDG_CONFIG_HOME": str(tmp_path / "xdg")}),
     )
 
-    assert (code, capsys.readouterr().out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
+    assert (code, report(capsys.readouterr().out)) == (
+        0,
+        "decision d-1 for alpha (dry run)\nno action\n",
+    )
 
 
 def test_an_unknown_project_exits_two_and_names_it(
@@ -464,7 +507,7 @@ def test_transitions_the_tracker_withholds_are_reported_on_stderr_and_the_run_go
     )
 
     captured = capsys.readouterr()
-    assert (code, captured.out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
+    assert (code, report(captured.out)) == (0, "decision d-1 for alpha (dry run)\nno action\n")
     assert captured.err == (
         "transitions of alpha not checked: the service account cannot read the workflow\n"
     )
@@ -629,7 +672,7 @@ def test_a_project_is_degraded_while_a_container_it_requires_is_not_running(
     )
 
     assert code == 0
-    assert capsys.readouterr().out == (
+    assert report(capsys.readouterr().out) == (
         "decision d-1 for alpha (dry run)\n"
         "milestone M1: implementing\n"
         "action project.degraded: precondition failed: registry\n"
@@ -729,7 +772,10 @@ def test_the_configuration_is_read_from_dot_config_in_the_home_directory_without
         ["reconcile-once", "--project", "alpha", "--dry-run"], a_shell(fake_peers(), environ=xdg)
     )
 
-    assert (code, capsys.readouterr().out) == (0, "decision d-1 for alpha (dry run)\nno action\n")
+    assert (code, report(capsys.readouterr().out)) == (
+        0,
+        "decision d-1 for alpha (dry run)\nno action\n",
+    )
 
 
 async def test_the_followers_of_sessions_have_finished_cancelling_when_they_are_abandoned() -> None:
