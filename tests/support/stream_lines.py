@@ -37,7 +37,7 @@ def tool_result(id: str, is_error: bool | None = None, at: str = "10:00:00") -> 
 
 def rate_limit(
     status: str,
-    resets_at: int | None = None,
+    resets_at: float | None = None,
     windows: dict[str, dict[str, Any]] | None = None,
     limit_type: str | None = None,
     at: str = "10:00:00",
