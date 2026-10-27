@@ -1,0 +1,653 @@
+from typing import Any
+
+import pytest
+from openapi_core.validation.request.exceptions import (
+    InvalidParameter,
+    InvalidRequestBody,
+    ParameterValidationError,
+    RequestBodyValidationError,
+)
+from openapi_core.validation.response.exceptions import (
+    InvalidData,
+    InvalidHeader,
+    MissingRequiredHeader,
+)
+
+from support.maintenance_api import error_body, load_api, request_errors, response_errors
+
+V01_OPERATIONS = {
+    ("get", "/v1/health"),
+    ("get", "/v1/projects"),
+    ("post", "/v1/projects/{project}/pause"),
+    ("post", "/v1/projects/{project}/resume"),
+    ("post", "/v1/sessions/{attempt}/stop"),
+    ("post", "/v1/tickets/{key}/release"),
+    ("post", "/v1/reconcile"),
+    ("get", "/v1/reconciles/{id}"),
+    ("get", "/v1/kill-switch"),
+    ("post", "/v1/kill-switch"),
+    ("get", "/v1/metrics/summary"),
+    ("get", "/v1/metrics/tickets/{key}"),
+    ("get", "/v1/metrics/milestones/{project}/{milestone}"),
+}
+
+RESPONSE_STATUSES = {
+    ("get", "/v1/health"): [200, 403],
+    ("get", "/v1/projects"): [200, 403],
+    ("post", "/v1/projects/{project}/pause"): [200, 400, 403, 404, 413],
+    ("post", "/v1/projects/{project}/resume"): [200, 400, 403, 404],
+    ("post", "/v1/sessions/{attempt}/stop"): [200, 400, 403, 404, 409, 503],
+    ("post", "/v1/tickets/{key}/release"): [200, 400, 403, 404],
+    ("post", "/v1/reconcile"): [202, 400, 403, 404, 409, 413],
+    ("get", "/v1/reconciles/{id}"): [200, 400, 403, 404],
+    ("get", "/v1/kill-switch"): [200, 403],
+    ("post", "/v1/kill-switch"): [200, 400, 403, 413],
+    ("get", "/v1/metrics/summary"): [200, 400, 403, 404],
+    ("get", "/v1/metrics/tickets/{key}"): [200, 400, 403, 404, 503],
+    ("get", "/v1/metrics/milestones/{project}/{milestone}"): [200, 400, 403, 404, 503],
+}
+
+ERROR_CODES = {
+    400: ["invalid_parameter", "invalid_body"],
+    403: ["forbidden"],
+    404: ["not_found"],
+    409: ["conflict"],
+    413: ["request_too_large"],
+    503: ["peer_unavailable"],
+}
+
+DECISION = {
+    "id": "d-1",
+    "dry_run": False,
+    "milestones": [{"milestone": "M3", "phase": "implementing"}],
+    "actions": [{"rule": "ticket.start", "reason": "ALPHA-10 is eligible"}],
+}
+REQUEST_ID = "0b6f4c1e-8a52-4d0e-9f3a-2c7d5e1a9b34"
+
+
+def contract() -> dict[str, Any]:
+    with load_api().spec.open() as contents:
+        return dict(contents)
+
+
+def test_the_file_loads_and_validates_as_openapi_3_1() -> None:
+    api = load_api()
+
+    api.check_spec()
+    assert contract()["openapi"] == "3.1.0"
+
+
+def test_the_file_holds_exactly_the_v01_operations() -> None:
+    paths = contract()["paths"]
+
+    operations = {(method, path) for path, item in paths.items() for method in item}
+
+    assert operations == V01_OPERATIONS
+
+
+def test_each_operation_declares_its_success_and_error_statuses() -> None:
+    paths = contract()["paths"]
+
+    statuses = {
+        (method, path): sorted(int(status) for status in paths[path][method]["responses"])
+        for method, path in V01_OPERATIONS
+    }
+
+    assert statuses == RESPONSE_STATUSES
+
+
+VALID_PATH_VALUES = {
+    "project": "alpha",
+    "key": "ALPHA-10",
+    "milestone": "M3",
+    "attempt": "ALPHA-10-a2",
+    "id": REQUEST_ID,
+}
+
+PATH_VALUES = {
+    "project": (["alpha", "A1", "a.b_c-d"], ["../alpha", "-alpha", "a/b", "alpha\n"]),
+    "key": (["ALPHA-10", "A1-7"], ["alpha-10", "ALPHA-", "ALPHA-10;rm", "A-1", "ALPHA-10\n"]),
+    "milestone": (["M3", "M10"], ["m3", "M", "M3x", "M3\n"]),
+    "attempt": (
+        ["ALPHA-10-a2", "alpha-m3-publish-a1"],
+        ["ALPHA-10;rm", "ALPHA-10-a0", "ALPHA-10-a", "ALPHA-10", "ALPHA-10-a01", "ALPHA-10-a1\n"],
+    ),
+    "id": ([REQUEST_ID], ["not-a-uuid", REQUEST_ID.upper(), REQUEST_ID + "0", REQUEST_ID + "\n"]),
+}
+
+PATH_PARAMETER_USES = [
+    (method, path, name)
+    for method, path in sorted(V01_OPERATIONS)
+    for name in VALID_PATH_VALUES
+    if "{" + name + "}" in path
+]
+
+
+def path_errors(method: str, template: str, name: str, value: str) -> list[type[Exception]]:
+    values = {**VALID_PATH_VALUES, name: value}
+    return request_errors(
+        method,
+        template.format(**values),
+        path_pattern=template,
+        view_args={key: values[key] for key in VALID_PATH_VALUES if "{" + key + "}" in template},
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "template", "name"),
+    PATH_PARAMETER_USES,
+    ids=[f"{m}-{t}-{n}" for m, t, n in PATH_PARAMETER_USES],
+)
+def test_path_parameter_pattern_accepts_valid_values_and_refuses_the_rest(
+    method: str, template: str, name: str
+) -> None:
+    valid, invalid = PATH_VALUES[name]
+
+    assert {value: path_errors(method, template, name, value) for value in valid} == {
+        value: [] for value in valid
+    }
+    assert {value: path_errors(method, template, name, value) for value in invalid} == {
+        value: [InvalidParameter] for value in invalid
+    }
+
+
+def test_pause_accepts_an_operator_reason() -> None:
+    assert request_errors("post", "/v1/projects/alpha/pause", body={"reason": "maintenance"}) == []
+
+
+def test_pause_accepts_no_body() -> None:
+    assert request_errors("post", "/v1/projects/alpha/pause") == []
+
+
+def test_pause_refuses_a_body_with_an_unknown_field() -> None:
+    errors = request_errors(
+        "post", "/v1/projects/alpha/pause", body={"reason": "maintenance", "until": "tomorrow"}
+    )
+
+    assert errors == [InvalidRequestBody]
+
+
+def test_pause_refuses_a_reason_that_is_not_a_string() -> None:
+    assert request_errors("post", "/v1/projects/alpha/pause", body={"reason": 7}) == [
+        InvalidRequestBody
+    ]
+
+
+def test_pause_refuses_a_body_that_is_not_json() -> None:
+    errors = request_errors(
+        "post", "/v1/projects/alpha/pause", body="maintenance", content_type="text/plain"
+    )
+
+    assert errors == [RequestBodyValidationError]
+
+
+def test_reconcile_accepts_a_project() -> None:
+    assert request_errors("post", "/v1/reconcile", body={"project": "alpha"}) == []
+
+
+@pytest.mark.parametrize("flag", ["true", "false"])
+def test_reconcile_accepts_the_dry_run_flag(flag: str) -> None:
+    errors = request_errors(
+        "post", "/v1/reconcile", query={"dry_run": flag}, body={"project": "alpha"}
+    )
+
+    assert errors == []
+
+
+def test_reconcile_refuses_a_dry_run_flag_that_is_not_a_boolean() -> None:
+    errors = request_errors(
+        "post", "/v1/reconcile", query={"dry_run": "maybe"}, body={"project": "alpha"}
+    )
+
+    assert errors == [ParameterValidationError]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="no-project"),
+        pytest.param({"project": "../alpha"}, id="malformed-project"),
+        pytest.param({"project": "alpha", "dry_run": True}, id="unknown-field"),
+        pytest.param({"project": 3}, id="wrong-type"),
+    ],
+)
+def test_reconcile_refuses_a_body_that_does_not_match_its_schema(body: dict[str, Any]) -> None:
+    assert request_errors("post", "/v1/reconcile", body=body) == [InvalidRequestBody]
+
+
+def test_kill_switch_turns_on_or_off() -> None:
+    assert request_errors("post", "/v1/kill-switch", body={"enabled": True}) == []
+    assert request_errors("post", "/v1/kill-switch", body={"enabled": False}) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="no-flag"),
+        pytest.param({"enabled": "yes"}, id="wrong-type"),
+        pytest.param({"enabled": True, "reason": "x"}, id="unknown-field"),
+    ],
+)
+def test_kill_switch_refuses_a_body_that_does_not_match_its_schema(body: dict[str, Any]) -> None:
+    assert request_errors("post", "/v1/kill-switch", body=body) == [InvalidRequestBody]
+
+
+def test_metrics_summary_accepts_a_project_and_a_period() -> None:
+    query = {"project": "alpha", "from": "2026-10-01T00:00:00Z", "to": "2026-10-27T00:00:00Z"}
+
+    assert request_errors("get", "/v1/metrics/summary", query=query) == []
+
+
+def test_metrics_summary_accepts_no_filter() -> None:
+    assert request_errors("get", "/v1/metrics/summary") == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param({"project": "../alpha"}, id="malformed-project"),
+        pytest.param({"from": "yesterday"}, id="malformed-from"),
+        pytest.param({"to": "2026-13-01T00:00:00Z"}, id="malformed-to"),
+    ],
+)
+def test_metrics_summary_refuses_a_query_parameter_that_does_not_match(
+    query: dict[str, str],
+) -> None:
+    assert request_errors("get", "/v1/metrics/summary", query=query) == [InvalidParameter]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(status, code) for status, codes in ERROR_CODES.items() for code in codes],
+)
+def test_an_error_response_validates_with_the_code_of_its_status(status: int, code: str) -> None:
+    body = error_body(code, details={"parameter": "key"})
+    path = "/v1/projects/alpha/pause" if status == 413 else "/v1/sessions/ALPHA-10-a1/stop"
+
+    assert response_errors("post", path, status, body) == []
+
+
+def test_an_error_response_without_error_is_refused() -> None:
+    body = {"message": "refused", "details": {}}
+
+    assert response_errors("post", "/v1/sessions/ALPHA-10-a1/stop", 404, body) == [InvalidData]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(error_body("not_found", message=None), id="no-message"),
+        pytest.param({"error": "not_found", "message": "refused"}, id="no-details"),
+        pytest.param(error_body("not_found", extra=1), id="unknown-field"),
+        pytest.param(error_body("forbidden"), id="code-of-another-status"),
+        pytest.param(error_body("teapot"), id="unknown-code"),
+    ],
+)
+def test_an_error_response_that_does_not_match_the_shape_is_refused(body: dict[str, Any]) -> None:
+    assert response_errors("post", "/v1/sessions/ALPHA-10-a1/stop", 404, body) == [InvalidData]
+
+
+def test_the_reconcile_acceptance_carries_a_location_and_the_request() -> None:
+    body = {"id": REQUEST_ID, "status": "queued"}
+    headers = {"Location": f"/v1/reconciles/{REQUEST_ID}"}
+
+    assert response_errors("post", "/v1/reconcile", 202, body, headers=headers) == []
+
+
+def test_the_reconcile_acceptance_without_location_is_refused() -> None:
+    body = {"id": REQUEST_ID, "status": "queued"}
+
+    assert response_errors("post", "/v1/reconcile", 202, body) == [MissingRequiredHeader]
+
+
+def test_the_reconcile_acceptance_with_a_foreign_location_is_refused() -> None:
+    body = {"id": REQUEST_ID, "status": "queued"}
+    headers = {"Location": "/v1/projects"}
+
+    assert response_errors("post", "/v1/reconcile", 202, body, headers=headers) == [InvalidHeader]
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_the_reconcile_acceptance_refuses_an_ended_status(status: str) -> None:
+    body = {"id": REQUEST_ID, "status": status}
+    headers = {"Location": f"/v1/reconciles/{REQUEST_ID}"}
+
+    assert response_errors("post", "/v1/reconcile", 202, body, headers=headers) == [InvalidData]
+
+
+def reconcile_request(**fields: Any) -> dict[str, Any]:
+    return {"id": REQUEST_ID, "project": "alpha", "dry_run": False, **fields}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(reconcile_request(status="queued"), id="queued"),
+        pytest.param(reconcile_request(status="running"), id="running"),
+        pytest.param(reconcile_request(status="succeeded", decision=DECISION), id="succeeded"),
+        pytest.param(
+            reconcile_request(
+                status="failed",
+                error=error_body("peer_unavailable", message="the tracker did not answer"),
+            ),
+            id="failed-peer-unavailable",
+        ),
+        pytest.param(
+            reconcile_request(
+                status="failed",
+                error=error_body("reconcile_abandoned", message="cut at max_duration"),
+            ),
+            id="failed-reconcile-abandoned",
+        ),
+        pytest.param(
+            reconcile_request(
+                status="succeeded",
+                dry_run=True,
+                decision={**DECISION, "dry_run": True, "actions": [], "milestones": []},
+            ),
+            id="succeeded-dry-run-without-action",
+        ),
+    ],
+)
+def test_a_reconcile_request_result_validates_in_each_status(body: dict[str, Any]) -> None:
+    assert response_errors("get", f"/v1/reconciles/{REQUEST_ID}", 200, body) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(reconcile_request(status="failed"), id="failed-without-error"),
+        pytest.param(reconcile_request(status="succeeded"), id="succeeded-without-decision"),
+        pytest.param(
+            reconcile_request(status="queued", decision=DECISION), id="queued-with-decision"
+        ),
+        pytest.param(
+            reconcile_request(status="succeeded", decision=DECISION, error=error_body("conflict")),
+            id="succeeded-with-error",
+        ),
+        pytest.param(
+            reconcile_request(status="failed", error=error_body("not_found")),
+            id="failed-with-a-code-the-reconcile-cannot-give",
+        ),
+        pytest.param(reconcile_request(status="paused"), id="unknown-status"),
+    ],
+)
+def test_a_reconcile_request_result_that_breaks_its_status_rules_is_refused(
+    body: dict[str, Any],
+) -> None:
+    assert response_errors("get", f"/v1/reconciles/{REQUEST_ID}", 200, body) == [InvalidData]
+
+
+def figure(total: float | str | None, unreported: int) -> dict[str, Any]:
+    return {"total": total, "unreported": unreported}
+
+
+def totals(**figures: dict[str, Any]) -> dict[str, Any]:
+    reported = figure(1, 0)
+    base: dict[str, Any] = {
+        "attempts": 2,
+        "attempts_by_situation": {
+            "start_ticket": 1,
+            "resume_ticket": 1,
+            "address_review": 0,
+            "publish_milestone": 0,
+        },
+        "outcomes": {"delivered": 1, "cancelled": 1},
+        "input_tokens": reported,
+        "output_tokens": reported,
+        "cache_read_tokens": reported,
+        "cache_creation_tokens": reported,
+        "cost": reported,
+        "turns": reported,
+        "wall_time_seconds": reported,
+        "api_time_seconds": reported,
+        "build_count": reported,
+        "build_time_seconds": reported,
+    }
+    return {**base, **figures}
+
+
+def attempt_metrics(**fields: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "attempt": "ALPHA-10-a1",
+        "ticket": "ALPHA-10",
+        "milestone": "M3",
+        "situation": "start_ticket",
+        "outcome": "delivered",
+        "partial": False,
+        "queue_wait_seconds": 30.0,
+        "prepare_seconds": 12.5,
+        "sidecar_ready_seconds": None,
+        "wall_time_seconds": 1800.0,
+        "input_tokens": 120000,
+        "output_tokens": 8000,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 500,
+        "cost": 1.2,
+        "turns": 10,
+        "api_time_seconds": 900.5,
+        "tool_calls": {"Bash": 4},
+        "builds": [
+            {
+                "command": "./mvnw -B verify",
+                "started_at": "2026-10-27T10:00:00Z",
+                "duration_seconds": 750.0,
+                "succeeded": True,
+            }
+        ],
+        "usage_windows": [{"window": "five_hour", "utilization": 0.4, "resets_at": None}],
+    }
+    return {**base, **fields}
+
+
+def ticket_metrics(**fields: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "ticket": "ALPHA-10",
+        "attempts": [attempt_metrics()],
+        "totals": totals(),
+        "lead_time_seconds": 5700.0,
+        "review_rounds": 1,
+    }
+    return {**base, **fields}
+
+
+def test_a_ticket_metrics_response_validates() -> None:
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, ticket_metrics()) == []
+
+
+def test_a_partial_attempt_reports_unknown_figures_as_null() -> None:
+    partial = attempt_metrics(
+        outcome="timed_out",
+        partial=True,
+        input_tokens=None,
+        output_tokens=None,
+        cache_read_tokens=None,
+        cache_creation_tokens=None,
+        cost=None,
+        turns=None,
+        api_time_seconds=None,
+        sidecar_ready_seconds=None,
+    )
+
+    body = ticket_metrics(attempts=[partial])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == []
+
+
+def test_an_attempt_still_running_has_no_outcome_yet() -> None:
+    running = attempt_metrics(outcome=None, wall_time_seconds=None)
+
+    body = ticket_metrics(attempts=[running])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == []
+
+
+def test_a_summed_figure_no_attempt_reported_is_null_with_every_attempt_counted() -> None:
+    body = ticket_metrics(totals=totals(input_tokens=figure(None, 2)))
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == []
+
+
+def test_a_summed_figure_says_how_many_attempts_did_not_report_it() -> None:
+    body = ticket_metrics(totals=totals(cost=figure(0.5, 1)))
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param({"total": 5}, id="no-unreported-count"),
+        pytest.param({"unreported": 0}, id="no-total"),
+        pytest.param(figure(5, -1), id="negative-unreported-count"),
+        pytest.param(figure("unknown", 1), id="total-as-text"),
+        pytest.param({**figure(5, 0), "mean": 2}, id="unknown-field"),
+    ],
+)
+def test_a_summed_figure_that_does_not_say_what_it_lacks_is_refused(broken: dict[str, Any]) -> None:
+    body = ticket_metrics(totals=totals(cost=broken))
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == [InvalidData]
+
+
+def test_an_attempt_figure_given_as_text_is_refused() -> None:
+    body = ticket_metrics(attempts=[attempt_metrics(input_tokens="unknown")])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == [InvalidData]
+
+
+def test_a_milestone_metrics_response_validates() -> None:
+    body = {
+        "project": "alpha",
+        "milestone": "M3",
+        "tickets": 4,
+        "totals": totals(),
+        "build_time_seconds": 750.0,
+        "lead_time_seconds": None,
+        "awaiting_human_seconds": 0.0,
+    }
+
+    assert response_errors("get", "/v1/metrics/milestones/alpha/M3", 200, body) == []
+
+
+def test_a_summary_response_validates() -> None:
+    body = {
+        "project": "alpha",
+        "from": "2026-10-01T00:00:00Z",
+        "to": None,
+        "totals": totals(),
+        "usage_limit_pauses": 1,
+        "timeouts": 0,
+        "peak_utilization": {"five_hour": 0.9, "seven_day": 0.2},
+    }
+
+    assert response_errors("get", "/v1/metrics/summary", 200, body) == []
+
+
+SAMPLE_PROJECT = {
+    "project": "alpha",
+    "paused": {
+        "cause": "usage_limit",
+        "since": "2026-10-27T12:00:00Z",
+        "until": "2026-10-27T17:10:00Z",
+        "reason": None,
+    },
+    "degraded": None,
+    "kill_switch": False,
+    "milestones": [{"milestone": "M3", "phase": "implementing"}],
+    "held_tickets": [
+        {"ticket": "ALPHA-11", "reason": "budget_exhausted", "held_at": "2026-10-27T11:00:00Z"}
+    ],
+    "active_attempts": [
+        {
+            "attempt": "ALPHA-10-a2",
+            "ticket": "ALPHA-10",
+            "milestone": "M3",
+            "situation": "resume_ticket",
+            "state": "running",
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        pytest.param("get", "/v1/health", {"status": "ok", "version": "0.1.0"}, id="health"),
+        pytest.param("get", "/v1/projects", {"projects": [SAMPLE_PROJECT]}, id="projects"),
+        pytest.param(
+            "get",
+            "/v1/projects",
+            {
+                "projects": [
+                    {
+                        **SAMPLE_PROJECT,
+                        "paused": {
+                            "cause": "manual",
+                            "since": "2026-10-27T12:00:00Z",
+                            "until": None,
+                            "reason": "maintenance",
+                        },
+                        "degraded": {"reason": "tracker unreachable"},
+                        "held_tickets": [],
+                        "active_attempts": [
+                            {
+                                "attempt": "alpha-m3-publish-a1",
+                                "ticket": None,
+                                "milestone": "M3",
+                                "situation": "publish_milestone",
+                                "state": "preparing",
+                            }
+                        ],
+                    }
+                ]
+            },
+            id="projects-paused-by-the-operator-and-degraded",
+        ),
+        pytest.param("get", "/v1/projects", {"projects": []}, id="no-project"),
+        pytest.param(
+            "post", "/v1/projects/alpha/pause", {"project": "alpha", "paused": True}, id="pause"
+        ),
+        pytest.param(
+            "post", "/v1/projects/alpha/resume", {"project": "alpha", "paused": False}, id="resume"
+        ),
+        pytest.param(
+            "post",
+            "/v1/sessions/ALPHA-10-a1/stop",
+            {"attempt": "ALPHA-10-a1", "outcome": "cancelled"},
+            id="stop",
+        ),
+        pytest.param(
+            "post",
+            "/v1/tickets/ALPHA-10/release",
+            {"ticket": "ALPHA-10", "held": False},
+            id="release",
+        ),
+        pytest.param("get", "/v1/kill-switch", {"enabled": True}, id="kill-switch-read"),
+        pytest.param("post", "/v1/kill-switch", {"enabled": False}, id="kill-switch-set"),
+    ],
+)
+def test_the_success_response_of_each_operation_validates(
+    method: str, path: str, body: dict[str, Any]
+) -> None:
+    assert response_errors(method, path, 200, body) == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        pytest.param("get", "/v1/health", {"status": "ok", "uptime": 3}, id="health"),
+        pytest.param(
+            "get", "/v1/projects", {"projects": [{**SAMPLE_PROJECT, "x": 1}]}, id="projects"
+        ),
+        pytest.param("post", "/v1/projects/alpha/pause", {"project": "alpha"}, id="pause"),
+        pytest.param(
+            "post", "/v1/sessions/ALPHA-10-a1/stop", {"attempt": "ALPHA-10-a1"}, id="stop"
+        ),
+        pytest.param("post", "/v1/kill-switch", {"enabled": "on"}, id="kill-switch"),
+    ],
+)
+def test_a_success_response_that_does_not_match_its_schema_is_refused(
+    method: str, path: str, body: dict[str, Any]
+) -> None:
+    assert response_errors(method, path, 200, body) == [InvalidData]
