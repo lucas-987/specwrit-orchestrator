@@ -60,7 +60,13 @@ def _line(redactor: Redactor) -> Processor:
         for key in ("exception", "stack_info"):
             if key in event_dict:
                 line[key] = event_dict[key]
-        return {key: redactor.redact_value(_plain(value)) for key, value in line.items()}
+        # `msg` was redacted by the handler's filter: a second pass would touch the placeholder.
+        return {
+            redactor.redact_value(key): value
+            if key == "msg"
+            else redactor.redact_value(_plain(value))
+            for key, value in line.items()
+        }
 
     return shape
 

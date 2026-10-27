@@ -66,8 +66,8 @@
       "type": "string"
     },
     "args": {
-      "type": "array",
-      "description": "Arguments of a message whose format is malformed."
+      "type": ["array", "object"],
+      "description": "Arguments of a message whose format is malformed: a list, or a mapping."
     }
   },
   "required": [

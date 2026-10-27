@@ -2,6 +2,7 @@ import io
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any
 
 import jsonschema
@@ -12,7 +13,7 @@ from hypothesis import strategies as st
 from orchestrator.config import Config, from_mapping
 from orchestrator.logs import configure_logging
 from orchestrator.redaction import RedactionFilter
-from support.json_log import CREATED_TS, SCHEMA, VALIDATOR, emit, written
+from support.json_log import CREATED, CREATED_TS, SCHEMA, VALIDATOR, emit, written
 
 ORCHESTRATOR = logging.getLogger("orchestrator")
 STORE = logging.getLogger("orchestrator.store")
@@ -148,6 +149,24 @@ def test_an_extra_value_that_is_not_json_is_written_as_its_redacted_text(
     assert written(log)[0]["error"] == "[redacted]"
 
 
+def test_an_object_inside_a_list_is_written_as_its_text_and_the_rest_is_kept(
+    log: io.StringIO,
+) -> None:
+    emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "paths": ["a", Path("/x")]})
+
+    assert written(log)[0]["paths"] == ["a", "/x"]
+
+
+def test_a_message_is_redacted_once(minimal_config: dict[str, Any], stream: io.StringIO) -> None:
+    configure_logging(
+        a_config(minimal_config, redact_patterns=["sk-[0-9]+", "redacted"]), {}, stream
+    )
+
+    emit(ORCHESTRATOR, logging.INFO, "key sk-12")
+
+    assert written(stream)[0]["msg"] == "key [redacted]"
+
+
 def test_a_float_that_is_not_a_number_is_written_as_its_text(log: io.StringIO) -> None:
     emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "ratio": float("nan")})
 
@@ -161,7 +180,29 @@ def test_a_secret_in_an_exception_traceback_is_redacted(log: io.StringIO) -> Non
         emit(ORCHESTRATOR, logging.ERROR, "failed", exc_info=sys.exc_info())
 
     line = written(log)[0]
+    assert line["exception"].splitlines()[0] == "Traceback (most recent call last):"
     assert line["exception"].splitlines()[-1] == "RuntimeError: boom [redacted]"
+    assert "s3cr3t" not in log.getvalue()
+
+
+def test_a_secret_in_the_stack_info_is_redacted(log: io.StringIO) -> None:
+    record = ORCHESTRATOR.makeRecord(
+        "orchestrator", logging.INFO, __file__, 0, "hello", (), None, extra={"event": "x.y"}
+    )
+    record.stack_info = "Stack (most recent call last):\n  File x, in f(token=s3cr3t)"
+    record.created = CREATED
+    ORCHESTRATOR.handle(record)
+
+    assert written(log)[0]["stack_info"] == (
+        "Stack (most recent call last):\n  File x, in f(token=[redacted])"
+    )
+    assert "s3cr3t" not in log.getvalue()
+
+
+def test_a_secret_in_an_extra_field_name_is_redacted(log: io.StringIO) -> None:
+    emit(ORCHESTRATOR, logging.INFO, "hello", extra={"event": "x.y", "token-s3cr3t": 1})
+
+    assert written(log)[0]["token-[redacted]"] == 1
     assert "s3cr3t" not in log.getvalue()
 
 
@@ -176,19 +217,43 @@ def test_a_value_matching_a_redact_pattern_is_redacted(
     assert (line["msg"], line["key"]) == ("key [redacted] used", "[redacted]")
 
 
+@pytest.mark.parametrize(
+    ("msg", "args", "expected_msg", "expected_args"),
+    [
+        ("%d items for s3cr3t", ("s3cr3t",), "%d items for [redacted]", ["[redacted]"]),
+        (
+            "%d of %d for s3cr3t",
+            ("s3cr3t", "x"),
+            "%d of %d for [redacted]",
+            ["[redacted]", "x"],
+        ),
+        (
+            "%(n)d items for s3cr3t",
+            ({"n": "s3cr3t"},),
+            "%(n)d items for [redacted]",
+            {"n": "[redacted]"},
+        ),
+    ],
+    ids=["one argument", "several arguments", "mapping argument"],
+)
 def test_a_malformed_format_string_is_still_written_as_one_line(
-    log: io.StringIO, monkeypatch: pytest.MonkeyPatch
+    log: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+    msg: str,
+    args: tuple[Any, ...],
+    expected_msg: str,
+    expected_args: Any,
 ) -> None:
     monkeypatch.setattr(ORCHESTRATOR, "propagate", False)
-    emit(ORCHESTRATOR, logging.INFO, "%d items for s3cr3t", args=("s3cr3t",))
+    emit(ORCHESTRATOR, logging.INFO, msg, args=args)
 
     assert written(log) == [
         {
             "ts": CREATED_TS,
             "level": "info",
             "event": "log",
-            "msg": "%d items for [redacted]",
-            "args": ["[redacted]"],
+            "msg": expected_msg,
+            "args": expected_args,
         }
     ]
 
@@ -204,6 +269,7 @@ def test_a_multi_line_message_and_traceback_stay_one_line(log: io.StringIO) -> N
     assert log.getvalue().count("\n") == 1
     line = written(log)[0]
     assert line["msg"] == "line one\nline two\r\nline three"
+    assert line["exception"].splitlines()[0] == "Traceback (most recent call last):"
     assert line["exception"].splitlines()[-2:] == ["ValueError: first", "second"]
 
 
@@ -272,32 +338,42 @@ EVENT = {"ts": CREATED_TS, "level": "info", "event": "x.y", "msg": "hello"}
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("line", "refused_by"),
     [
-        {k: v for k, v in EVENT.items() if k != "event"},
-        {k: v for k, v in EVENT.items() if k != "ts"},
-        {k: v for k, v in EVENT.items() if k != "level"},
-        {k: v for k, v in EVENT.items() if k != "msg"},
-        EVENT | {"ts": "2023-11-14 22:13:20"},
-        EVENT | {"ts": "2023-11-14T22:13:20+01:00"},
-        EVENT | {"ts": "2023-11-14T22:13:20.5"},
-        EVENT | {"level": "fatal"},
-        EVENT | {"event": ""},
-        EVENT | {"event": "Not An Event"},
-        EVENT | {"project": 3},
-        EVENT | {"duration_ms": "fast"},
-        EVENT
-        | {
-            "event": "session.transition",
-            "project": "alpha",
-            "session": "s",
-            "attempt": "1",
-            "from": None,
-            "reason": "r",
-        },
-        EVENT | {"event": "adapter.call_failed", "peer": "tracker", "attempt": 1, "status": None},
-        EVENT | {"event": "breaker.opened", "peer": "tracker", "failures": 3},
-        EVENT | {"event": "config.reloaded"},
+        ({k: v for k, v in EVENT.items() if k != "event"}, ["required:event"]),
+        ({k: v for k, v in EVENT.items() if k != "ts"}, ["required:ts"]),
+        ({k: v for k, v in EVENT.items() if k != "level"}, ["required:level"]),
+        ({k: v for k, v in EVENT.items() if k != "msg"}, ["required:msg"]),
+        (EVENT | {"ts": "2023-11-14 22:13:20"}, ["ts:format", "ts:pattern"]),
+        (EVENT | {"ts": "2023-11-14T22:13:20+01:00"}, ["ts:pattern"]),
+        (EVENT | {"ts": "2023-11-14T22:13:20.5"}, ["ts:format", "ts:pattern"]),
+        (EVENT | {"level": "fatal"}, ["level:enum"]),
+        (EVENT | {"event": ""}, ["event:pattern"]),
+        (EVENT | {"event": "Not An Event"}, ["event:pattern"]),
+        (EVENT | {"project": 3}, ["project:type"]),
+        (EVENT | {"duration_ms": "fast"}, ["duration_ms:type"]),
+        (
+            EVENT
+            | {
+                "event": "session.transition",
+                "project": "alpha",
+                "session": "s",
+                "attempt": "1",
+                "from": None,
+                "reason": "r",
+            },
+            ["required:to"],
+        ),
+        (
+            EVENT
+            | {"event": "adapter.call_failed", "peer": "tracker", "attempt": 1, "status": None},
+            ["required:reason"],
+        ),
+        (
+            EVENT | {"event": "breaker.opened", "peer": "tracker", "failures": 3},
+            ["required:cooldown_s"],
+        ),
+        (EVENT | {"event": "config.reloaded"}, ["required:changes"]),
     ],
     ids=[
         "no event",
@@ -318,8 +394,14 @@ EVENT = {"ts": CREATED_TS, "level": "info", "event": "x.y", "msg": "hello"}
         "config.reloaded without changes",
     ],
 )
-def test_the_schema_refuses_a_line(line: dict[str, Any]) -> None:
-    assert not VALIDATOR.is_valid(line)
+def test_the_schema_refuses_a_line(line: dict[str, Any], refused_by: list[str]) -> None:
+    errors = sorted(
+        (".".join(map(str, e.absolute_path)) or "required")
+        + ":"
+        + (e.message.split("'")[1] if e.validator == "required" else str(e.validator))
+        for e in VALIDATOR.iter_errors(line)
+    )
+    assert errors == sorted(refused_by)
 
 
 @pytest.mark.parametrize(
@@ -386,21 +468,24 @@ def test_the_schema_is_a_valid_json_schema() -> None:
 
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(
-    message=st.text(),
+    before=st.text(),
+    after=st.text(),
     extra=st.dictionaries(
-        st.text(min_size=1).filter(lambda key: key not in {"message", "asctime"}),
+        st.from_regex(r"x_[a-z]{1,8}", fullmatch=True),
         st.text() | st.integers() | st.none() | st.lists(st.text(), max_size=3),
         max_size=4,
     ),
 )
 def test_any_message_and_extra_values_give_one_line_that_validates(
-    minimal_config: dict[str, Any], message: str, extra: dict[str, Any]
+    minimal_config: dict[str, Any], before: str, after: str, extra: dict[str, Any]
 ) -> None:
     stream = io.StringIO()
     configure_logging(from_mapping(minimal_config), {"JIRA_TOKEN": "s3cr3t"}, stream)
 
-    emit(ORCHESTRATOR, logging.INFO, message, extra={"event": "x.y", **extra})
+    emit(ORCHESTRATOR, logging.INFO, before + "s3cr3t" + after, extra={"event": "x.y", **extra})
 
     assert stream.getvalue().count("\n") == 1
+    assert "s3cr3t" not in stream.getvalue()
     [line] = written(stream)
     assert line["event"] == "x.y"
+    assert line["msg"] == (before + "s3cr3t" + after).replace("s3cr3t", "[redacted]")
