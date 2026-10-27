@@ -9,6 +9,7 @@ from typing import Any
 import jsonschema
 
 import orchestrator.logs
+from orchestrator.logs.json_lines import JsonLinesHandler
 
 SCHEMA_PATH = Path(orchestrator.logs.__file__).parent / "log-event.schema.json"
 SCHEMA: dict[str, Any] = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -50,5 +51,5 @@ def emit(
 
 def remove_json_logging() -> None:
     logger = logging.getLogger("orchestrator")
-    logger.handlers[:] = [h for h in logger.handlers if type(h).__name__ != "JsonLinesHandler"]
+    logger.handlers[:] = [h for h in logger.handlers if not isinstance(h, JsonLinesHandler)]
     logger.setLevel(logging.NOTSET)

@@ -22,6 +22,7 @@ from orchestrator.redaction import Redactor
 from orchestrator.runtime.peers import Peers
 from orchestrator.runtime.shell import Shell
 from support.fakes import FakeCodeHost, FakeEngine, FakeTracker, ManualTime
+from support.json_log import VALIDATOR
 
 ALPHA = ProjectId("alpha")
 READY_SINCE = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
@@ -151,5 +152,20 @@ def opened_store(tmp_path: Path) -> Iterator[SqliteStore]:
 
 
 def report(out: str) -> str:
-    """The lines of the command's standard output that are not lines of the JSON log."""
-    return "".join(line for line in out.splitlines(keepends=True) if not line.startswith("{"))
+    """The lines of the command's standard output that are not lines of the JSON log.
+
+    A line of the log is a JSON object that validates against the log schema; any other line,
+    even one that starts with `{`, belongs to the report.
+    """
+    return "".join(line for line in out.splitlines(keepends=True) if not _is_log_line(line))
+
+
+def _is_log_line(line: str) -> bool:
+    try:
+        document = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(document, dict):
+        return False
+    VALIDATOR.validate(document)
+    return True
