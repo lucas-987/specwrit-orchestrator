@@ -100,11 +100,10 @@ class Store(Protocol):
     `NoSuchAttempt` for an unknown attempt. `save_metrics` stores the metrics of an attempt with
     its builds in one transaction, replacing the metrics and builds it already had, and raises
     `NoSuchAttempt` for an unknown attempt. The builds of an attempt are read in the order of their
-    number. The metrics reads return the attempts that have
-    metrics, with their records, in the order the attempts were first saved: the attempts of a
-    ticket, of a milestone of a project, and of a project whose request time is at or after
-    `start` and before `end`. `mark_sent` and `mark_failed` raise
-    `NoSuchNotification` for an unknown id.
+    number. The metrics reads return the attempts that have metrics, with their records, in the
+    order the attempts were first saved: the attempts of a ticket, of a milestone of a project,
+    and of a project whose request time is at or after `start` and before `end`. `mark_sent` and
+    `mark_failed` raise `NoSuchNotification` for an unknown id.
 
     A durable store also enforces the rules of its tables, which the in-memory fake does not:
     `set_pause` refuses a manual pause that has an `until` and a usage-limit pause without one,

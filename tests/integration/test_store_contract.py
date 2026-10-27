@@ -1007,8 +1007,11 @@ def test_metrics_per_period_include_the_start_exclude_the_end_and_keep_the_proje
 
     found = store.metrics_between(ALPHA, start, end)
 
-    assert [entry.attempt for entry in found] == [published, saved["at-start"], saved["inside"]]
-    assert [entry.metrics for entry in found] == [AttemptMetrics(partial=False)] * 3
+    assert found == (
+        AttemptWithMetrics(attempt=published, metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=saved["at-start"], metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=saved["inside"], metrics=AttemptMetrics(partial=False)),
+    )
 
 
 def test_a_period_is_read_in_instants_whatever_the_zone_of_its_bounds(store: Store) -> None:
