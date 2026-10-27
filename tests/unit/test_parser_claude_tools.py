@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -7,7 +8,7 @@ from orchestrator.core.model.output import ParsedBuild, ParsedOutput
 from orchestrator.parsers.claude_stream_json import parse_claude_stream_json
 from support.stream_lines import line, tool_call, tool_result
 
-MAVEN = r"\./mvnw\b.*\bverify\b"
+MAVEN = re.compile(r"\./mvnw\b.*\bverify\b")
 STARTED = datetime(2026, 10, 27, 10, 0, 0, tzinfo=UTC)
 
 
@@ -114,7 +115,7 @@ def test_with_two_patterns_the_command_needs_to_match_one() -> None:
         tool_call("t2", "Bash", "./mvnw -B verify", at="10:00:10"),
     ]
 
-    parsed = parse_claude_stream_json(lines, [r"^make\b", MAVEN])
+    parsed = parse_claude_stream_json(lines, [re.compile(r"^make\b"), MAVEN])
 
     assert [build.command for build in parsed.builds] == ["./mvnw -B verify"]
 

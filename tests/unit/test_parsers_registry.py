@@ -1,7 +1,7 @@
 import pytest
 
 from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
-from orchestrator.parsers import ParserSettings, UnknownOutputFormat, parser_for
+from orchestrator.parsers import InvalidPattern, ParserSettings, UnknownOutputFormat, parser_for
 from support.stream_lines import result, stamped, tool_call
 
 SETTINGS = ParserSettings(build_patterns=(r"make",), usage_limit_patterns=(r"limit",))
@@ -31,3 +31,30 @@ def test_an_unknown_output_format_is_refused(name: str) -> None:
     assert str(refused.value) == (
         f'unknown output_format "{name}": expected "claude-stream-json" or "plain"'
     )
+
+
+@pytest.mark.parametrize("output_format", ["claude-stream-json", "plain"])
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        pytest.param(
+            ParserSettings(build_patterns=("make", "(open")),
+            'metrics.build_patterns: invalid regular expression "(open": '
+            "missing ), unterminated subpattern",
+            id="build-pattern",
+        ),
+        pytest.param(
+            ParserSettings(usage_limit_patterns=("limit", "[a")),
+            'usage_limit.extra_patterns: invalid regular expression "[a": '
+            "unterminated character set",
+            id="usage-limit-pattern",
+        ),
+    ],
+)
+def test_an_invalid_pattern_is_refused_when_the_parser_is_built(
+    output_format: str, settings: ParserSettings, message: str
+) -> None:
+    with pytest.raises(InvalidPattern) as refused:
+        parser_for(output_format, settings)
+
+    assert str(refused.value) == message

@@ -33,40 +33,41 @@ BUILD_TOOL = "Bash"
 MS = 1000
 
 
-class _Skipped:
-    pass
+class _Unreadable(Exception):
+    """A line that is not a line of the output: it is counted, not read."""
 
 
-_SKIPPED = _Skipped()
-
-
-def parse_claude_stream_json(lines: Iterable[str], build_patterns: Sequence[str]) -> ParsedOutput:
+def parse_claude_stream_json(
+    lines: Iterable[str], build_patterns: Sequence[re.Pattern[str]]
+) -> ParsedOutput:
     """`lines` carry their container timestamp. Never raises on what a session printed: a line
     that is not JSON or does not validate is counted in `skipped_lines`."""
-    patterns = [re.compile(pattern) for pattern in build_patterns]
-    session = _Session(patterns)
+    session = _Session(build_patterns)
     skipped = 0
     for line in lines:
-        read = _read(line)
-        if isinstance(read, _Skipped):
+        try:
+            read = _read(line)
+        except _Unreadable:
             skipped += 1
-        elif read is not None:
+            continue
+        if read is not None:
             session.take(*read)
     return replace(session.output(), skipped_lines=skipped)
 
 
-def _read(line: str) -> tuple[datetime, object] | _Skipped | None:
-    """The time and model of a line of a known type, None for a line of another type."""
+def _read(line: str) -> tuple[datetime, object] | None:
+    """The time and model of a line of a known type, None for a line of another type. Raises
+    `_Unreadable` for a line that is not JSON, not an object, or does not validate."""
     split = split_timestamp(line)
     if split is None:
-        return _SKIPPED
+        raise _Unreadable from None
     at, content = split
     try:
         body = json.loads(content)
     except (ValueError, RecursionError):
-        return _SKIPPED
+        raise _Unreadable from None
     if not isinstance(body, dict):
-        return _SKIPPED
+        raise _Unreadable from None
     kind = body.get("type")
     model = LINE_MODELS.get(kind) if isinstance(kind, str) else None
     if model is None:
@@ -74,7 +75,7 @@ def _read(line: str) -> tuple[datetime, object] | _Skipped | None:
     try:
         return at, model.model_validate(body)
     except ValidationError:
-        return _SKIPPED
+        raise _Unreadable from None
 
 
 @dataclass

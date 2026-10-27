@@ -1,8 +1,10 @@
+import re
+
 from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
 from orchestrator.parsers.plain import parse_plain
 from support.stream_lines import stamped
 
-LIMIT = r"usage limit .* reached"
+LIMIT = re.compile(r"usage limit .* reached")
 
 
 def test_a_line_matching_an_extra_pattern_is_a_usage_limit_without_reset_time() -> None:
@@ -24,19 +26,19 @@ def test_the_first_matching_line_gives_the_notice() -> None:
 def test_with_two_patterns_a_line_needs_to_match_one() -> None:
     lines = [stamped("quota exhausted")]
 
-    parsed = parse_plain(lines, [LIMIT, r"quota \w+"])
+    parsed = parse_plain(lines, [LIMIT, re.compile(r"quota \w+")])
 
     assert parsed.usage_limit == UsageLimitNotice(message="quota exhausted")
 
 
 def test_a_pattern_is_matched_against_the_content_without_the_timestamp() -> None:
-    parsed = parse_plain([stamped("usage limit reached")], [r"^usage limit"])
+    parsed = parse_plain([stamped("usage limit reached")], [re.compile(r"^usage limit")])
 
     assert parsed.usage_limit == UsageLimitNotice(message="usage limit reached")
 
 
 def test_a_line_without_a_timestamp_is_matched_whole() -> None:
-    parsed = parse_plain(["usage limit reached"], [r"^usage limit"])
+    parsed = parse_plain(["usage limit reached"], [re.compile(r"^usage limit")])
 
     assert parsed.usage_limit == UsageLimitNotice(message="usage limit reached")
 
