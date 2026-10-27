@@ -3,7 +3,6 @@ from typing import Any
 import pytest
 from openapi_core.validation.request.exceptions import (
     InvalidParameter,
-    InvalidRequestBody,
     ParameterValidationError,
     RequestBodyValidationError,
 )
@@ -13,7 +12,13 @@ from openapi_core.validation.response.exceptions import (
     MissingRequiredHeader,
 )
 
-from support.maintenance_api import error_body, load_api, request_errors, response_errors
+from support.maintenance_api import (
+    body_violations,
+    error_body,
+    load_api,
+    request_errors,
+    response_errors,
+)
 
 V01_OPERATIONS = {
     ("get", "/v1/health"),
@@ -96,6 +101,34 @@ def test_each_operation_declares_its_success_and_error_statuses() -> None:
     assert statuses == RESPONSE_STATUSES
 
 
+ERROR_RESPONSE_REFS = {
+    400: "BadRequest",
+    403: "Forbidden",
+    404: "NotFound",
+    409: "Conflict",
+    413: "RequestTooLarge",
+    503: "PeerUnavailable",
+}
+
+
+def test_each_error_status_of_each_operation_points_at_its_shared_response() -> None:
+    paths = contract()["paths"]
+
+    refs = {
+        (method, path, status): paths[path][method]["responses"][str(status)]
+        for method, path in V01_OPERATIONS
+        for status in RESPONSE_STATUSES[(method, path)]
+        if status >= 400
+    }
+
+    assert refs == {
+        (method, path, status): {"$ref": f"#/components/responses/{ERROR_RESPONSE_REFS[status]}"}
+        for method, path in V01_OPERATIONS
+        for status in RESPONSE_STATUSES[(method, path)]
+        if status >= 400
+    }
+
+
 VALID_PATH_VALUES = {
     "project": "alpha",
     "key": "ALPHA-10",
@@ -133,22 +166,26 @@ def path_errors(method: str, template: str, name: str, value: str) -> list[type[
     )
 
 
+PATH_CASES = [
+    (method, path, name, value, expected)
+    for method, path, name in PATH_PARAMETER_USES
+    for values, expected in (
+        (PATH_VALUES[name][0], []),
+        (PATH_VALUES[name][1], [InvalidParameter]),
+    )
+    for value in values
+]
+
+
 @pytest.mark.parametrize(
-    ("method", "template", "name"),
-    PATH_PARAMETER_USES,
-    ids=[f"{m}-{t}-{n}" for m, t, n in PATH_PARAMETER_USES],
+    ("method", "template", "name", "value", "expected"),
+    PATH_CASES,
+    ids=[f"{m}-{t}-{n}-{v!r}" for m, t, n, v, _ in PATH_CASES],
 )
 def test_path_parameter_pattern_accepts_valid_values_and_refuses_the_rest(
-    method: str, template: str, name: str
+    method: str, template: str, name: str, value: str, expected: list[type[Exception]]
 ) -> None:
-    valid, invalid = PATH_VALUES[name]
-
-    assert {value: path_errors(method, template, name, value) for value in valid} == {
-        value: [] for value in valid
-    }
-    assert {value: path_errors(method, template, name, value) for value in invalid} == {
-        value: [InvalidParameter] for value in invalid
-    }
+    assert path_errors(method, template, name, value) == expected
 
 
 def test_pause_accepts_an_operator_reason() -> None:
@@ -160,16 +197,16 @@ def test_pause_accepts_no_body() -> None:
 
 
 def test_pause_refuses_a_body_with_an_unknown_field() -> None:
-    errors = request_errors(
-        "post", "/v1/projects/alpha/pause", body={"reason": "maintenance", "until": "tomorrow"}
-    )
+    body = {"reason": "maintenance", "until": "tomorrow"}
 
-    assert errors == [InvalidRequestBody]
+    assert body_violations("post", "/v1/projects/alpha/pause", body) == [
+        ((), "additionalProperties")
+    ]
 
 
 def test_pause_refuses_a_reason_that_is_not_a_string() -> None:
-    assert request_errors("post", "/v1/projects/alpha/pause", body={"reason": 7}) == [
-        InvalidRequestBody
+    assert body_violations("post", "/v1/projects/alpha/pause", {"reason": 7}) == [
+        (("reason",), "type")
     ]
 
 
@@ -203,16 +240,22 @@ def test_reconcile_refuses_a_dry_run_flag_that_is_not_a_boolean() -> None:
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "violations"),
     [
-        pytest.param({}, id="no-project"),
-        pytest.param({"project": "../alpha"}, id="malformed-project"),
-        pytest.param({"project": "alpha", "dry_run": True}, id="unknown-field"),
-        pytest.param({"project": 3}, id="wrong-type"),
+        pytest.param({}, [((), "required")], id="no-project"),
+        pytest.param({"project": "../alpha"}, [(("project",), "pattern")], id="malformed-project"),
+        pytest.param(
+            {"project": "alpha", "dry_run": True},
+            [((), "additionalProperties")],
+            id="unknown-field",
+        ),
+        pytest.param({"project": 3}, [(("project",), "type")], id="wrong-type"),
     ],
 )
-def test_reconcile_refuses_a_body_that_does_not_match_its_schema(body: dict[str, Any]) -> None:
-    assert request_errors("post", "/v1/reconcile", body=body) == [InvalidRequestBody]
+def test_reconcile_refuses_a_body_that_does_not_match_its_schema(
+    body: dict[str, Any], violations: list[tuple[tuple[str, ...], str]]
+) -> None:
+    assert body_violations("post", "/v1/reconcile", body) == violations
 
 
 def test_kill_switch_turns_on_or_off() -> None:
@@ -221,15 +264,19 @@ def test_kill_switch_turns_on_or_off() -> None:
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "violations"),
     [
-        pytest.param({}, id="no-flag"),
-        pytest.param({"enabled": "yes"}, id="wrong-type"),
-        pytest.param({"enabled": True, "reason": "x"}, id="unknown-field"),
+        pytest.param({}, [((), "required")], id="no-flag"),
+        pytest.param({"enabled": "yes"}, [(("enabled",), "type")], id="wrong-type"),
+        pytest.param(
+            {"enabled": True, "reason": "x"}, [((), "additionalProperties")], id="unknown-field"
+        ),
     ],
 )
-def test_kill_switch_refuses_a_body_that_does_not_match_its_schema(body: dict[str, Any]) -> None:
-    assert request_errors("post", "/v1/kill-switch", body=body) == [InvalidRequestBody]
+def test_kill_switch_refuses_a_body_that_does_not_match_its_schema(
+    body: dict[str, Any], violations: list[tuple[tuple[str, ...], str]]
+) -> None:
+    assert body_violations("post", "/v1/kill-switch", body) == violations
 
 
 def test_metrics_summary_accepts_a_project_and_a_period() -> None:
@@ -287,8 +334,9 @@ def test_an_error_response_that_does_not_match_the_shape_is_refused(body: dict[s
     assert response_errors("post", "/v1/sessions/ALPHA-10-a1/stop", 404, body) == [InvalidData]
 
 
-def test_the_reconcile_acceptance_carries_a_location_and_the_request() -> None:
-    body = {"id": REQUEST_ID, "status": "queued"}
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_the_reconcile_acceptance_carries_a_location_and_the_request(status: str) -> None:
+    body = {"id": REQUEST_ID, "status": status}
     headers = {"Location": f"/v1/reconciles/{REQUEST_ID}"}
 
     assert response_errors("post", "/v1/reconcile", 202, body, headers=headers) == []
@@ -522,12 +570,38 @@ def test_a_milestone_metrics_response_validates() -> None:
         "milestone": "M3",
         "tickets": 4,
         "totals": totals(),
-        "build_time_seconds": 750.0,
         "lead_time_seconds": None,
         "awaiting_human_seconds": 0.0,
     }
 
     assert response_errors("get", "/v1/metrics/milestones/alpha/M3", 200, body) == []
+
+
+def test_a_milestone_metrics_response_with_a_build_time_outside_totals_is_refused() -> None:
+    body = {
+        "project": "alpha",
+        "milestone": "M3",
+        "tickets": 4,
+        "totals": totals(),
+        "build_time_seconds": 750.0,
+        "lead_time_seconds": None,
+        "awaiting_human_seconds": 0.0,
+    }
+
+    assert response_errors("get", "/v1/metrics/milestones/alpha/M3", 200, body) == [InvalidData]
+
+
+def test_an_attempt_of_a_milestone_publication_has_no_ticket() -> None:
+    body = ticket_metrics(attempts=[attempt_metrics(ticket=None)])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == []
+
+
+@pytest.mark.parametrize("ticket", ["alpha-10", "ALPHA-10\n", 10])
+def test_an_attempt_metrics_ticket_that_is_not_a_ticket_key_is_refused(ticket: object) -> None:
+    body = ticket_metrics(attempts=[attempt_metrics(ticket=ticket)])
+
+    assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == [InvalidData]
 
 
 def test_a_summary_response_validates() -> None:
@@ -651,3 +725,44 @@ def test_a_success_response_that_does_not_match_its_schema_is_refused(
     method: str, path: str, body: dict[str, Any]
 ) -> None:
     assert response_errors(method, path, 200, body) == [InvalidData]
+
+
+def active_attempt(**fields: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "attempt": "ALPHA-10-a2",
+        "ticket": "ALPHA-10",
+        "milestone": "M3",
+        "situation": "resume_ticket",
+        "state": "running",
+    }
+    return {**base, **fields}
+
+
+def projects_body(**fields: Any) -> dict[str, Any]:
+    return {"projects": [{**SAMPLE_PROJECT, **fields}]}
+
+
+def test_a_held_ticket_that_is_not_a_ticket_key_is_refused() -> None:
+    held = [{"ticket": "alpha-11", "reason": "timed_out", "held_at": "2026-10-27T11:00:00Z"}]
+
+    assert response_errors("get", "/v1/projects", 200, projects_body(held_tickets=held)) == [
+        InvalidData
+    ]
+
+
+@pytest.mark.parametrize("ticket", ["alpha-10", 10])
+def test_an_active_attempt_ticket_that_is_not_a_ticket_key_is_refused(ticket: object) -> None:
+    attempt = active_attempt(ticket=ticket)
+
+    assert response_errors(
+        "get", "/v1/projects", 200, projects_body(active_attempts=[attempt])
+    ) == [InvalidData]
+
+
+@pytest.mark.parametrize("state", ["delivered", "cancelled", "failed"])
+def test_an_active_attempt_in_a_terminal_state_is_refused(state: str) -> None:
+    attempt = active_attempt(state=state)
+
+    assert response_errors(
+        "get", "/v1/projects", 200, projects_body(active_attempts=[attempt])
+    ) == [InvalidData]

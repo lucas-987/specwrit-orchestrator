@@ -43,6 +43,20 @@ def request_errors(
     return [type(error) for error in load_api().iter_request_errors(request)]
 
 
+def body_violations(
+    method: str, path: str, body: object
+) -> list[tuple[tuple[str | int, ...], str]]:
+    """Where in the body, and by which schema keyword, a request body is refused."""
+    request = MockRequest(
+        HOST, method, path, data=json.dumps(body).encode(), content_type="application/json"
+    )
+    return [
+        (tuple(violation.absolute_path), str(violation.validator))
+        for error in load_api().iter_request_errors(request)
+        for violation in getattr(error.__cause__, "schema_errors", ())
+    ]
+
+
 def response_errors(
     method: str,
     path: str,

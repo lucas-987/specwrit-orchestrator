@@ -11,10 +11,12 @@ from support.maintenance_api import load_api
 
 Seen = dict[str, list[type[Exception]]]
 
+NOT_RUN: list[type[Exception]] = [RuntimeError]
+
 
 @pytest.fixture
 def seen() -> Seen:
-    return {"request": [], "response": []}
+    return {"request": NOT_RUN, "response": NOT_RUN}
 
 
 @pytest.fixture

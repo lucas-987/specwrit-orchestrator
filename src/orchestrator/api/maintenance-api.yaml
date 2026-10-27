@@ -151,6 +151,7 @@ paths:
             Location:
               description: Address of the request, `/v1/reconciles/{id}`.
               required: true
+              # The UUID part keeps in step with RequestId.
               schema:
                 type: string
                 pattern: '^/v1/reconciles/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])'
@@ -542,7 +543,7 @@ components:
       required: [ticket, reason, held_at]
       additionalProperties: false
       properties:
-        ticket: { type: string }
+        ticket: { $ref: "#/components/schemas/TicketKey" }
         reason:
           enum:
             - budget_exhausted
@@ -560,12 +561,17 @@ components:
         attempt: { $ref: "#/components/schemas/AttemptId" }
         ticket:
           description: Null for a milestone publication, which has no ticket.
-          type: [string, "null"]
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/TicketKey"
         milestone: { $ref: "#/components/schemas/MilestoneId" }
         situation: { $ref: "#/components/schemas/Situation" }
-        state: { $ref: "#/components/schemas/AttemptState" }
+        state: { $ref: "#/components/schemas/ActiveAttemptState" }
     Situation:
       enum: [start_ticket, resume_ticket, address_review, publish_milestone]
+    ActiveAttemptState:
+      description: The states of an attempt that has not ended.
+      enum: [requested, preparing, starting, running, collecting]
     AttemptState:
       enum:
         - requested
@@ -742,7 +748,11 @@ components:
       additionalProperties: false
       properties:
         attempt: { $ref: "#/components/schemas/AttemptId" }
-        ticket: { type: [string, "null"] }
+        ticket:
+          description: Null for a milestone publication, which has no ticket.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/TicketKey"
         milestone: { $ref: "#/components/schemas/MilestoneId" }
         situation: { $ref: "#/components/schemas/Situation" }
         outcome:
@@ -815,7 +825,6 @@ components:
         - milestone
         - tickets
         - totals
-        - build_time_seconds
         - lead_time_seconds
         - awaiting_human_seconds
       additionalProperties: false
@@ -824,7 +833,6 @@ components:
         milestone: { $ref: "#/components/schemas/MilestoneId" }
         tickets: { type: integer, minimum: 0 }
         totals: { $ref: "#/components/schemas/MetricsTotals" }
-        build_time_seconds: { type: [number, "null"], minimum: 0 }
         lead_time_seconds:
           description: From the first ticket started to `done`; null while not done.
           type: [number, "null"]
@@ -832,6 +840,8 @@ components:
         awaiting_human_seconds: { type: [number, "null"], minimum: 0 }
     MetricsSummary:
       type: object
+      description: >-
+        Totals over the requested period; v0.1 returns no per-day or per-week buckets.
       required: [project, from, to, totals, usage_limit_pauses, timeouts, peak_utilization]
       additionalProperties: false
       properties:
