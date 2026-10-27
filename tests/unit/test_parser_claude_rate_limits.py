@@ -118,8 +118,12 @@ def test_a_window_with_a_missing_figure_is_not_recorded(window: dict[str, float]
     assert (parsed.usage_windows, parsed.skipped_lines) == ({}, 0)
 
 
-@pytest.mark.parametrize("bad_reset", [1e30, -1e30, float("nan"), float("inf")])
-def test_an_unrepresentable_reset_time_skips_the_line(bad_reset: float) -> None:
+@pytest.mark.parametrize(
+    "bad_reset",
+    [1e30, -1e30, float("nan"), float("inf"), "soon", True],
+    ids=["too-large", "too-small", "nan", "infinite", "text", "boolean"],
+)
+def test_a_reset_time_that_is_not_a_timestamp_skips_the_line(bad_reset: object) -> None:
     line = rate_limit("rejected", bad_reset)
 
     parsed = parse_claude_stream_json([line], ())
