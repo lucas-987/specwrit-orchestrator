@@ -31,10 +31,22 @@ from orchestrator.core.model.attempts import (
     TicketSituation,
 )
 from orchestrator.core.model.decision import Decision, MilestonePhase, Severity
+from orchestrator.core.model.metrics import (
+    AttemptMetrics,
+    AttemptWithMetrics,
+    BuildRun,
+    UsageWindow,
+)
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
-from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.values import (
+    Attempt,
+    Milestone,
+    ProjectId,
+    SessionId,
+    TicketKey,
+)
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import (
     AttemptRefused,
@@ -90,6 +102,30 @@ _ATTEMPT_COLUMNS = """
     pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
     exit_code, container_id, sidecar_id, final_message
 """
+
+_ATTEMPT_WIDTH = len(_ATTEMPT_COLUMNS.split(","))
+
+_METRICS_FIGURES = (
+    "queue_wait_s", "prepare_duration_s", "sidecar_ready_duration_s", "wall_time_s",
+    "api_time_s", "input_tokens", "output_tokens", "cache_read_tokens",
+    "cache_creation_tokens", "turns", "cost",
+)  # fmt: skip
+
+_INSERT_METRICS = f"""
+INSERT INTO attempt_metrics (
+    attempt_id, partial, {", ".join(_METRICS_FIGURES)}, tool_calls_json, usage_windows_json,
+    skipped_lines
+) VALUES (
+    :attempt_id, :partial, {", ".join(f":{name}" for name in _METRICS_FIGURES)},
+    :tool_calls_json, :usage_windows_json, :skipped_lines
+)
+"""
+
+_METRICS_COLUMNS = (
+    f"attempt_metrics.partial, {', '.join(f'attempt_metrics.{n}' for n in _METRICS_FIGURES)},"
+    " attempt_metrics.tool_calls_json, attempt_metrics.usage_windows_json,"
+    " attempt_metrics.skipped_lines"
+)
 
 _OUTBOX_COLUMNS = (
     "id, event, subject, severity, payload_json, created_at, sent_at, attempts, last_error"
@@ -295,6 +331,92 @@ class SqliteStore(Store):
             )
             for attempt_id, seq, from_state, to_state, at, reason in rows
         )
+
+    # Metrics
+
+    def save_metrics(self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics) -> None:
+        attempt_id = f"{session}-a{attempt}"
+        values = {name: getattr(metrics, name) for name in _METRICS_FIGURES} | {
+            "attempt_id": attempt_id,
+            "partial": int(metrics.partial),
+            "tool_calls_json": self._json(dict(metrics.tool_calls)),
+            "usage_windows_json": self._json(
+                {
+                    window: {
+                        "utilization": usage.utilization,
+                        "resets_at": time_text(usage.resets_at),
+                    }
+                    for window, usage in metrics.usage_windows.items()
+                }
+            ),
+            "skipped_lines": metrics.skipped_lines,
+        }
+        with self._write():
+            if not self._conn.execute(
+                "SELECT 1 FROM attempt WHERE id = ?", (attempt_id,)
+            ).fetchone():
+                raise NoSuchAttempt(session, attempt)
+            self._conn.execute("DELETE FROM build_run WHERE attempt_id = ?", (attempt_id,))
+            self._conn.execute("DELETE FROM attempt_metrics WHERE attempt_id = ?", (attempt_id,))
+            self._conn.execute(_INSERT_METRICS, values)
+            for build in metrics.builds:
+                self._conn.execute(
+                    "INSERT INTO build_run (attempt_id, seq, command, started_at, duration_s,"
+                    " succeeded) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        attempt_id,
+                        build.seq,
+                        self._text(build.command),
+                        time_text(build.started_at),
+                        build.duration_s,
+                        None if build.succeeded is None else int(build.succeeded),
+                    ),
+                )
+
+    def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]:
+        return self._metrics_where("attempt.ticket = ?", (str(ticket),))
+
+    def metrics_of_milestone(
+        self, project: ProjectId, milestone: Milestone
+    ) -> tuple[AttemptWithMetrics, ...]:
+        return self._metrics_where(
+            "attempt.project = ? AND attempt.milestone = ?", (str(project), str(milestone))
+        )
+
+    def metrics_between(
+        self, project: ProjectId, start: datetime, end: datetime
+    ) -> tuple[AttemptWithMetrics, ...]:
+        # The times are text, whose order is not the order of instants when a fraction of a
+        # second is present on one side only: the bounds are compared as datetimes.
+        return tuple(
+            found
+            for found in self._metrics_where("attempt.project = ?", (str(project),))
+            if start <= found.attempt.requested_at < end
+        )
+
+    def _metrics_where(
+        self, condition: str, parameters: tuple[str, ...]
+    ) -> tuple[AttemptWithMetrics, ...]:
+        rows = self._conn.execute(
+            f"SELECT {_ATTEMPT_COLUMNS}, {_METRICS_COLUMNS} FROM attempt"
+            " JOIN attempt_metrics ON attempt_metrics.attempt_id = attempt.id"
+            f" WHERE {condition} ORDER BY attempt.rowid",
+            parameters,
+        ).fetchall()
+        found = []
+        for row in rows:
+            record = _attempt_record(row[:_ATTEMPT_WIDTH])
+            builds = self._conn.execute(
+                "SELECT seq, command, started_at, duration_s, succeeded FROM build_run"
+                " WHERE attempt_id = ? ORDER BY seq",
+                (record.id,),
+            ).fetchall()
+            found.append(
+                AttemptWithMetrics(
+                    attempt=record, metrics=_attempt_metrics(row[_ATTEMPT_WIDTH:], builds)
+                )
+            )
+        return tuple(found)
 
     # Holds, pauses, kill switch
 
@@ -504,6 +626,32 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
         return PublishingAttempt(**common)
     return TicketAttempt(
         **common, ticket=TicketKey(ticket), situation=_TICKET_SITUATIONS[situation]
+    )
+
+
+def _attempt_metrics(row: tuple[Any, ...], builds: list[tuple[Any, ...]]) -> AttemptMetrics:
+    partial, *figures, tool_calls_json, usage_windows_json, skipped_lines = row
+    return AttemptMetrics(
+        partial=bool(partial),
+        **dict(zip(_METRICS_FIGURES, figures, strict=True)),
+        tool_calls=json.loads(tool_calls_json),
+        usage_windows={
+            window: UsageWindow(
+                utilization=usage["utilization"], resets_at=read_time(usage["resets_at"])
+            )
+            for window, usage in json.loads(usage_windows_json).items()
+        },
+        skipped_lines=skipped_lines,
+        builds=tuple(
+            BuildRun(
+                seq=seq,
+                command=command,
+                started_at=read_time(started_at),
+                duration_s=duration,
+                succeeded=None if succeeded is None else bool(succeeded),
+            )
+            for seq, command, started_at, duration, succeeded in builds
+        ),
     )
 
 

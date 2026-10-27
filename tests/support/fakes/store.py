@@ -1,14 +1,16 @@
 """A store keeping everything in memory, with the semantics the protocol states."""
 
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, TicketAttempt
 from orchestrator.core.model.decision import Severity
+from orchestrator.core.model.metrics import AttemptMetrics, AttemptWithMetrics
 from orchestrator.core.model.snapshot import Hold, Pause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
-from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.ports.store import (
     AttemptRefused,
     AttemptTransition,
@@ -26,6 +28,7 @@ type _AttemptKey = tuple[SessionId, Attempt]
 class FakeStore:
     _attempts: dict[_AttemptKey, tuple[ProjectId, AttemptRecord]] = field(default_factory=dict)
     _transitions: dict[_AttemptKey, list[AttemptTransition]] = field(default_factory=dict)
+    _metrics: dict[_AttemptKey, AttemptMetrics] = field(default_factory=dict)
     _holds: dict[TicketKey, tuple[ProjectId, Hold]] = field(default_factory=dict)
     _pauses: dict[ProjectId, Pause] = field(default_factory=dict)
     _kill_switch: bool = False
@@ -109,6 +112,38 @@ class FakeStore:
 
     def transitions(self, session: SessionId, attempt: Attempt) -> tuple[AttemptTransition, ...]:
         return tuple(self._transitions.get((session, attempt), ()))
+
+    def save_metrics(self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics) -> None:
+        self._attempt(session, attempt)
+        self._metrics[(session, attempt)] = metrics
+
+    def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]:
+        return self._with_metrics(
+            lambda _, record: isinstance(record, TicketAttempt) and record.ticket == ticket
+        )
+
+    def metrics_of_milestone(
+        self, project: ProjectId, milestone: Milestone
+    ) -> tuple[AttemptWithMetrics, ...]:
+        return self._with_metrics(
+            lambda owner, record: owner == project and record.milestone == milestone
+        )
+
+    def metrics_between(
+        self, project: ProjectId, start: datetime, end: datetime
+    ) -> tuple[AttemptWithMetrics, ...]:
+        return self._with_metrics(
+            lambda owner, record: owner == project and start <= record.requested_at < end
+        )
+
+    def _with_metrics(
+        self, wanted: Callable[[ProjectId, AttemptRecord], bool]
+    ) -> tuple[AttemptWithMetrics, ...]:
+        return tuple(
+            AttemptWithMetrics(attempt=record, metrics=self._metrics[key])
+            for key, (owner, record) in self._attempts.items()
+            if key in self._metrics and wanted(owner, record)
+        )
 
     def holds(self, project: ProjectId) -> tuple[Hold, ...]:
         return tuple(hold for owner, hold in self._holds.values() if owner == project)

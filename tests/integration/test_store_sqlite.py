@@ -21,6 +21,7 @@ from orchestrator.core.model.decision import (
     Severity,
     StartSession,
 )
+from orchestrator.core.model.metrics import AttemptMetrics, BuildRun, UsageWindow
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import CommentKind, PostComment
@@ -640,3 +641,151 @@ def test_a_tracker_action_of_each_kind_is_read_back(conn: sqlite3.Connection) ->
 
     [stored] = store.attempts(ALPHA)
     assert stored.pending_tracker_actions == (BLOCK, COMMENT)
+
+
+def test_a_build_command_holding_a_secret_is_stored_redacted(
+    conn: sqlite3.Connection, secret_store: SqliteStore
+) -> None:
+    secret_store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED))
+
+    secret_store.save_metrics(
+        SESSION,
+        Attempt(1),
+        AttemptMetrics(
+            partial=False,
+            builds=(BuildRun(seq=1, command=f"make deploy TOKEN={SECRET}", started_at=NOW),),
+        ),
+    )
+
+    assert conn.execute("SELECT command FROM build_run").fetchall() == [
+        ("make deploy TOKEN=[redacted]",)
+    ]
+
+
+def test_a_secret_in_a_tool_name_or_a_usage_window_name_is_stored_redacted(
+    conn: sqlite3.Connection, secret_store: SqliteStore
+) -> None:
+    secret_store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED))
+
+    secret_store.save_metrics(
+        SESSION,
+        Attempt(1),
+        AttemptMetrics(
+            partial=False,
+            tool_calls={f"mcp__{SECRET}__run": 3},
+            usage_windows={f"w-{SECRET}": UsageWindow(utilization=0.5, resets_at=NOW)},
+        ),
+    )
+
+    assert conn.execute(
+        "SELECT tool_calls_json, usage_windows_json FROM attempt_metrics"
+    ).fetchall() == [
+        (
+            '{"mcp__[redacted]__run":3}',
+            '{"w-[redacted]":{"utilization":0.5,"resets_at":"2026-10-15T12:00:00Z"}}',
+        )
+    ]
+
+
+def test_metrics_are_stored_in_the_columns_of_the_table_with_unknown_figures_null(
+    conn: sqlite3.Connection, secret_store: SqliteStore
+) -> None:
+    secret_store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED))
+
+    secret_store.save_metrics(
+        SESSION,
+        Attempt(1),
+        AttemptMetrics(
+            partial=True,
+            wall_time_s=30.5,
+            input_tokens=7,
+            skipped_lines=2,
+            builds=(
+                BuildRun(seq=1, command="make", started_at=NOW, duration_s=4.5, succeeded=False),
+                BuildRun(seq=2, command="make test", started_at=NOW + timedelta(seconds=9)),
+            ),
+        ),
+    )
+
+    assert conn.execute("SELECT * FROM attempt_metrics").fetchall() == [
+        ("ALPHA-10-a1", 1, None, None, None, 30.5, None, 7, None, None, None, None, None,
+         "{}", "{}", 2)
+    ]  # fmt: skip
+    assert conn.execute("SELECT * FROM build_run ORDER BY seq").fetchall() == [
+        ("ALPHA-10-a1", 1, "make", "2026-10-15T12:00:00Z", 4.5, 0),
+        ("ALPHA-10-a1", 2, "make test", "2026-10-15T12:00:09Z", None, None),
+    ]
+
+
+@pytest.mark.parametrize("fail_on", ["INSERT INTO build_run", "COMMIT"])
+def test_an_interrupted_write_of_metrics_leaves_the_earlier_metrics_untouched(
+    tmp_path: Path, fail_on: str
+) -> None:
+    setup = open_store(tmp_path)
+    earlier = AttemptMetrics(
+        partial=False,
+        turns=4,
+        builds=(BuildRun(seq=1, command="make", started_at=NOW, duration_s=1.0, succeeded=True),),
+    )
+    setup_store = SqliteStore(setup, NO_REDACTION, FakeClock())
+    stored = record(state=AttemptState.DELIVERED)
+    setup_store.save_attempt(ALPHA, stored)
+    setup_store.save_metrics(SESSION, Attempt(1), earlier)
+    setup.close()
+    failing = sqlite3.connect(
+        tmp_path / DATABASE_FILE, isolation_level=None, factory=InterruptedConnection
+    )
+    failing.fail_on = fail_on
+    store = SqliteStore(failing, NO_REDACTION, FakeClock())
+    later = AttemptMetrics(
+        partial=True, builds=(BuildRun(seq=1, command="make lint", started_at=NOW),)
+    )
+
+    with pytest.raises(RuntimeError, match="injected failure"):
+        store.save_metrics(SESSION, Attempt(1), later)
+
+    assert not failing.in_transaction
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert (found.attempt, found.metrics) == (stored, earlier)
+    failing.close()
+
+
+def test_metrics_are_there_after_reopening_the_file(tmp_path: Path) -> None:
+    first = open_store(tmp_path)
+    store = SqliteStore(first, NO_REDACTION, FakeClock())
+    stored = record(state=AttemptState.DELIVERED)
+    metrics = AttemptMetrics(
+        partial=False,
+        cost=0.25,
+        usage_windows={"five_hour": UsageWindow(utilization=0.9, resets_at=NOW)},
+        builds=(BuildRun(seq=1, command="make", started_at=NOW),),
+    )
+    store.save_attempt(ALPHA, stored)
+    store.save_metrics(SESSION, Attempt(1), metrics)
+    first.close()
+
+    second = open_store(tmp_path)
+    try:
+        [found] = SqliteStore(second, NO_REDACTION, FakeClock()).metrics_of_ticket(ALPHA_10)
+    finally:
+        second.close()
+
+    assert (found.attempt, found.metrics) == (stored, metrics)
+
+
+def test_a_period_compares_a_time_with_a_fraction_of_a_second_as_an_instant(
+    tmp_path: Path,
+) -> None:
+    conn = open_store(tmp_path)
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+    half_past = replace(
+        record(state=AttemptState.DELIVERED), requested_at=NOW + timedelta(milliseconds=500)
+    )
+    store.save_attempt(ALPHA, half_past)
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=False))
+
+    found = store.metrics_between(ALPHA, NOW, NOW + timedelta(seconds=1))
+    missed = store.metrics_between(ALPHA, NOW + timedelta(seconds=1), NOW + timedelta(seconds=2))
+
+    assert ([f.attempt for f in found], missed) == ([half_past], ())
+    conn.close()

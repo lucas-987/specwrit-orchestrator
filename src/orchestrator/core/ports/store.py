@@ -6,9 +6,16 @@ from typing import Protocol
 
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState
 from orchestrator.core.model.decision import Decision, Severity
+from orchestrator.core.model.metrics import AttemptMetrics, AttemptWithMetrics
 from orchestrator.core.model.snapshot import Hold, Pause
 from orchestrator.core.model.tracker_actions import TrackerAction
-from orchestrator.core.model.values import Attempt, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.values import (
+    Attempt,
+    Milestone,
+    ProjectId,
+    SessionId,
+    TicketKey,
+)
 
 
 class NoSuchAttempt(LookupError):
@@ -96,7 +103,12 @@ class Store(Protocol):
     first pending action equal to the one given (and, for a comment, keeps `status` as its
     `last_refusal`), none when it is not pending, so an action is found by the count it had when
     it was read; `remove_pending`, `record_tracker_refusal` and `record_transition` raise
-    `NoSuchAttempt` for an unknown attempt. `mark_sent` and `mark_failed` raise
+    `NoSuchAttempt` for an unknown attempt. `save_metrics` stores the metrics of an attempt with
+    its builds in one transaction, replacing the metrics and builds it already had, and raises
+    `NoSuchAttempt` for an unknown attempt. The metrics reads return the attempts that have
+    metrics, with their records, in the order the attempts were first saved: the attempts of a
+    ticket, of a milestone of a project, and of a project whose request time is at or after
+    `start` and before `end`. `mark_sent` and `mark_failed` raise
     `NoSuchNotification` for an unknown id.
 
     A durable store also enforces the rules of its tables, which the in-memory fake does not:
@@ -129,6 +141,20 @@ class Store(Protocol):
     def transitions(
         self, session: SessionId, attempt: Attempt
     ) -> tuple[AttemptTransition, ...]: ...
+
+    def save_metrics(
+        self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics
+    ) -> None: ...
+
+    def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]: ...
+
+    def metrics_of_milestone(
+        self, project: ProjectId, milestone: Milestone
+    ) -> tuple[AttemptWithMetrics, ...]: ...
+
+    def metrics_between(
+        self, project: ProjectId, start: datetime, end: datetime
+    ) -> tuple[AttemptWithMetrics, ...]: ...
 
     def holds(self, project: ProjectId) -> tuple[Hold, ...]: ...
 
