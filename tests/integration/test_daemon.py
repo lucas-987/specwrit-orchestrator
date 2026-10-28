@@ -4,14 +4,18 @@ import asyncio
 import logging
 import os
 import signal
+import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
+from orchestrator.adapters.store_sqlite import StoreError
+from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.core.model.attempts import AttemptState
 from orchestrator.core.model.decision import Notify, StartSession
 from orchestrator.core.model.snapshot import Pause, PauseCause
@@ -35,7 +39,7 @@ from support.daemon import (
     without,
 )
 from support.fakes import FakeEngine, FakeTracker
-from support.reconcile_once import ALPHA, with_ready_ticket
+from support.reconcile_once import ALPHA, _toml, config_file, with_ready_ticket
 from support.records import ALPHA_10, NOW, SESSION
 
 BETA = ProjectId("beta")
@@ -179,7 +183,7 @@ async def test_a_request_for_a_project_whose_reconcile_runs_waits_for_it_to_end(
     await until(lambda: tracker.in_flight == 1)
 
     rig.daemon.request_reconcile("alpha")
-    await asyncio.sleep(0.02)
+    await scheduler_turn(rig)
     assert tracker.observed == {"ALPHA": 1}
     tracker.gate.set()
     await until(lambda: tracker.observed.get("ALPHA") == 2)
@@ -216,7 +220,7 @@ async def test_a_runner_exit_brings_its_project_forward_when_the_setting_is_on(
     if second_reconcile:
         await until(lambda: tracker.observed == {"ALPHA": 2})
     else:
-        await asyncio.sleep(0.02)
+        await scheduler_turn(rig)
     await rig.stop()
 
     assert tracker.observed == {"ALPHA": 2 if second_reconcile else 1}
@@ -244,7 +248,10 @@ async def test_the_watchdog_keeps_being_notified_while_one_of_two_projects_hangs
 
 @pytest.mark.scenario("M3-S03")
 async def test_a_reconcile_that_takes_too_long_is_abandoned(
-    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    advance_deadline: Callable[[], None],
 ) -> None:
     """A reconcile that takes too long is abandoned."""
     tracker = ObservedTracker(hanging={"ALPHA"})
@@ -253,7 +260,7 @@ async def test_a_reconcile_that_takes_too_long_is_abandoned(
         tmp_path,
         minimal_toml,
         tracker=tracker,
-        configure=with_max_duration(timedelta(milliseconds=50)),
+        configure=with_max_duration(timedelta(seconds=50)),
     )
     rig.run()
     await until(lambda: tracker.observed == {"ALPHA": 1})
@@ -261,10 +268,12 @@ async def test_a_reconcile_that_takes_too_long_is_abandoned(
     for turn in range(1, 3):
         rig.clock.advance(WATCHDOG)
         await watchdogs(rig, turn + 1)
+    advance_deadline()
     await until(lambda: len(events(caplog, "reconcile.abandoned")) == 1)
     assert tracker.observed == {"ALPHA": 1}
     rig.clock.advance(INTERVAL)
     await until(lambda: tracker.observed == {"ALPHA": 2})
+    advance_deadline()
     await until(lambda: len(events(caplog, "reconcile.abandoned")) == 2)
     await rig.stop()
 
@@ -273,11 +282,14 @@ async def test_a_reconcile_that_takes_too_long_is_abandoned(
     assert [without(a, "duration_ms") for a in abandoned] == [
         {"level": "error", "event": "reconcile.abandoned", "project": "alpha", "stage": "observing"}
     ] * 2
-    assert all(50 <= a["duration_ms"] < 5000 for a in abandoned)
+    assert all(60000 <= a["duration_ms"] < 65000 for a in abandoned)
 
 
 async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_the_deadline(
-    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    advance_deadline: Callable[[], None],
 ) -> None:
     tracker = a_ready_tracker()
     tracker.move_gate = asyncio.Event()
@@ -286,11 +298,11 @@ async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_t
         minimal_toml,
         tracker=tracker,
         engine=HeldEngine(),
-        configure=with_max_duration(timedelta(milliseconds=50)),
+        configure=with_max_duration(timedelta(seconds=50)),
     )
     rig.run()
     await until(tracker.move_entered.is_set)
-    await asyncio.sleep(0.1)
+    advance_deadline()
 
     tracker.move_gate.set()
     await until(lambda: len(events(caplog, "reconcile.abandoned")) == 1)
@@ -300,7 +312,7 @@ async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_t
     assert [without(a, "duration_ms") for a in abandoned] == [
         {"level": "error", "event": "reconcile.abandoned", "project": "alpha", "stage": "acting"}
     ]
-    assert 50 <= abandoned[0]["duration_ms"] < 5000
+    assert 60000 <= abandoned[0]["duration_ms"] < 65000
     assert rig.engine.calls == ["start runner"]
     with rig.store() as store:
         assert store.unsent() == ()
@@ -312,7 +324,7 @@ async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_t
 
 @pytest.mark.scenario("M3-S02")
 async def test_stopping_the_daemon_leaves_the_sessions_running(
-    tmp_path: Path, minimal_toml: str
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Stopping the daemon leaves the sessions running."""
     tracker = a_ready_tracker()
@@ -323,7 +335,7 @@ async def test_stopping_the_daemon_leaves_the_sessions_running(
     await until(tracker.move_entered.is_set)
 
     os.kill(os.getpid(), signal.SIGTERM)
-    await asyncio.sleep(0.05)
+    await until(lambda: bool(events(caplog, "daemon.stopping")))
     assert rig.task is not None and not rig.task.done()
     tracker.move_gate.set()
     code = await rig.task
@@ -535,20 +547,25 @@ async def test_a_reload_whose_tracker_check_fails_for_the_network_keeps_the_conf
 
 
 async def test_a_reload_whose_tracker_check_hangs_is_given_up_at_the_limit_of_a_reconcile(
-    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    advance_deadline: Callable[[], None],
 ) -> None:
     tracker = UnreachableForChecks(hang=True)
     rig = a_rig(
         tmp_path,
         minimal_toml,
         tracker=tracker,
-        configure=with_max_duration(timedelta(milliseconds=50)),
+        configure=with_max_duration(timedelta(seconds=50)),
     )
     rig.run()
     await until(lambda: rig.decided(ALPHA) == 1)
     tracker.unreachable = True
 
     rig.daemon.reload()
+    await until(lambda: tracker.checks_started == 1)
+    advance_deadline()
     await until(lambda: len(events(caplog, "config.reload_unchecked")) == 1)
     await rig.stop()
 
@@ -556,7 +573,7 @@ async def test_a_reload_whose_tracker_check_hangs_is_given_up_at_the_limit_of_a_
         {
             "level": "warning",
             "event": "config.reload_unchecked",
-            "error": "the tracker check took longer than 0:00:00.050000",
+            "error": "the tracker check took longer than 0:00:50",
         }
     ]
 
@@ -602,7 +619,7 @@ async def test_the_reconciles_after_a_reload_use_the_new_configuration(
 
     engine.pushed.put_nowait(RunnerExit(session=SESSION, attempt=Attempt(1), project=ALPHA))
     await engine.settled()
-    await asyncio.sleep(0.02)
+    await scheduler_turn(rig)
     await rig.stop()
 
     assert tracker.observed == {"ALPHA": 1}
@@ -826,7 +843,9 @@ async def test_an_engine_that_stops_answering_is_subscribed_to_again(
 
 
 async def test_every_event_of_the_daemon_validates_against_the_log_schema(
-    tmp_path: Path, minimal_toml: str
+    tmp_path: Path,
+    minimal_toml: str,
+    advance_deadline: Callable[[], None],
 ) -> None:
     tracker = UnreachableForChecks()
     rig = a_rig(
@@ -834,7 +853,7 @@ async def test_every_event_of_the_daemon_validates_against_the_log_schema(
         minimal_toml,
         tracker=tracker,
         extra="[orchestrator]\nstart_paused = true\n",
-        configure=with_max_duration(timedelta(milliseconds=50)),
+        configure=with_max_duration(timedelta(seconds=50)),
     )
     valid = rig.config_path.read_text(encoding="utf-8")
     with json_log(rig.daemon.config) as lines:
@@ -842,6 +861,8 @@ async def test_every_event_of_the_daemon_validates_against_the_log_schema(
         await until(lambda: rig.decided(ALPHA) == 1)
         tracker.hanging.add("ALPHA")
         rig.clock.advance(INTERVAL)
+        await until(lambda: tracker.observed.get("ALPHA") == 2)
+        advance_deadline()
         await until(lambda: "reconcile.abandoned" in {line["event"] for line in lines()})
         tracker.hanging.clear()
         tracker.timeouts = 1
@@ -1018,10 +1039,123 @@ def failing_when_acting(tracker: ObservedTracker) -> Callable[[list[timedelta]],
         async def wait(timeout: timedelta, wake: asyncio.Event) -> None:
             if tracker.move_entered.is_set():
                 assert tracker.move_gate is not None
-                asyncio.get_running_loop().call_later(0.02, tracker.move_gate.set)
+                asyncio.get_running_loop().call_soon(tracker.move_gate.set)
                 raise RuntimeError("the loop broke")
             await asyncio.sleep(0.001)
 
         return wait
 
     return build
+
+
+@pytest.fixture
+async def advance_deadline(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    loop = asyncio.get_running_loop()
+    original = loop.time
+    offset = 0.0
+
+    def now() -> float:
+        return original() + offset
+
+    def advance() -> None:
+        nonlocal offset
+        offset += 60.0
+
+    monkeypatch.setattr(loop, "time", now)
+    return advance
+
+
+async def scheduler_turn(rig: Rig) -> None:
+    before = len(rig.waits)
+    await until(lambda: len(rig.waits) > before)
+
+
+@pytest.mark.parametrize("stage", ["observing", "acting"], ids=["observing", "acting"])
+async def test_reload_waits_for_reconciles_and_removes_the_project_between_them(
+    tmp_path: Path, minimal_toml: str, stage: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracker = a_ready_tracker()
+    tracker.gated = {"ALPHA"} if stage == "observing" else set()
+    tracker.move_gate = asyncio.Event() if stage == "acting" else None
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker, engine=HeldEngine(), extra=beta())
+    rig.run()
+    if stage == "observing":
+        await until(lambda: tracker.in_flight == 1 and rig.decided(BETA) == 1)
+    else:
+        await until(tracker.move_entered.is_set)
+        await until(lambda: rig.decided(BETA) == 1)
+    data = tomllib.loads(minimal_toml)
+    del data["projects"]["alpha"]
+    config_file(tmp_path, _toml(data), beta() + "\n[orchestrator]\ndry_run = true\n")
+    rig.daemon.reload()
+    rig.daemon.request_reconcile("beta")
+    await scheduler_turn(rig)
+    assert (audit_rows(rig), rig.daemon.config.orchestrator.dry_run, rig.decided(BETA)) == (
+        [],
+        False,
+        1,
+    )
+    tracker.gate.set()
+    if tracker.move_gate is not None:
+        tracker.move_gate.set()
+    await until(lambda: len(audit_rows(rig)) == 1 and rig.decided(BETA) == 2)
+    await rig.stop()
+    assert list(rig.daemon.config.projects) == ["beta"]
+    assert rig.daemon.config.orchestrator.dry_run is True
+    assert (rig.decided(ALPHA), rig.engine.calls, events(caplog, "reconcile.failed")) == (
+        1,
+        ["start runner"],
+        [],
+    )
+
+
+async def test_a_final_action_crossing_the_deadline_is_abandoned(
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    advance_deadline: Callable[[], None],
+) -> None:
+    original = SqliteStore.enqueue
+
+    def enqueue(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        advance_deadline()
+
+    monkeypatch.setattr(SqliteStore, "enqueue", enqueue)
+    rig = a_rig(
+        tmp_path,
+        minimal_toml,
+        tracker=a_ready_tracker(),
+        engine=HeldEngine(),
+        configure=with_max_duration(timedelta(seconds=50)),
+    )
+    rig.run()
+    await until(lambda: bool(events(caplog, "reconcile.abandoned", "reconcile.finished")))
+    await rig.stop()
+    assert events(caplog, "reconcile.finished") == []
+    assert [without(e, "duration_ms") for e in events(caplog, "reconcile.abandoned")] == [
+        {"level": "error", "event": "reconcile.abandoned", "project": "alpha", "stage": "acting"}
+    ]
+    with rig.store() as store:
+        assert len(store.unsent()) == 1
+
+
+async def test_a_later_action_failure_keeps_earlier_followers_owned_until_shutdown(
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        raise StoreError("notification storage failed")
+
+    monkeypatch.setattr(SqliteStore, "enqueue", fail)
+    engine = HeldEngine()
+    rig = a_rig(tmp_path, minimal_toml, tracker=a_ready_tracker(), engine=engine)
+    rig.run()
+    await until(lambda: bool(events(caplog, "reconcile.failed")))
+    await engine.follow_entered.wait()
+    await rig.stop()
+    assert engine.follow_cancelled.is_set()
+    assert (engine.stopped, engine.removed) == ([], [])

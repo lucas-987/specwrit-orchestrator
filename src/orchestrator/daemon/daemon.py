@@ -35,7 +35,7 @@ from orchestrator.daemon.service import ServiceManager
 from orchestrator.daemon.signals import install_signal_handlers
 from orchestrator.execution.sessions import SessionSteps
 from orchestrator.exit_codes import EXIT_OK
-from orchestrator.reconcile.steps import UNUSABLE, act_on, decide_and_journal
+from orchestrator.reconcile.steps import UNUSABLE, act_on, decide_and_journal, session_steps
 from orchestrator.redaction import Redactor
 from orchestrator.runtime.shell import Shell
 
@@ -179,7 +179,7 @@ class Daemon:
             now = clock.now()
             self._scheduler.sync(self._enabled(), now)
             self._take_command()
-            if self._command is None:
+            if self._command is None and not self._commands:
                 for project in self._scheduler.due(now):
                     self._start_reconcile(project, store)
             if now - last_watchdog >= self._watchdog_interval:
@@ -195,7 +195,7 @@ class Daemon:
         """Until the watchdog is due or, unless a command holds the reconciles back, a project."""
         due = [last_watchdog + self._watchdog_interval]
         upcoming = self._scheduler.next_wake()
-        if upcoming is not None and self._command is None:
+        if upcoming is not None and self._command is None and not self._commands:
             due.append(upcoming)
         return min(due) - now
 
@@ -278,6 +278,8 @@ class Daemon:
                 overran = loop.time() >= deadline
                 return not overran
 
+            steps = session_steps(config, project, shell, peers, store, already_eligible)
+            self._steps.append(steps)
             acted = await act_on(
                 config,
                 project,
@@ -288,8 +290,9 @@ class Daemon:
                 dry_run=dry_run,
                 eligible_since=already_eligible,
                 keep_going=keep_going,
+                steps=steps,
             )
-            self._steps.append(acted.steps)
+            overran = overran or loop.time() >= deadline
         if overran:
             self._abandoned(project, "acting", began)
         elif acted.completed:
@@ -321,7 +324,7 @@ class Daemon:
     # The commands
 
     def _take_command(self) -> None:
-        if self._command is not None or not self._commands:
+        if self._command is not None or not self._commands or self._tasks:
             return
         command = self._commands.popleft()
         self._command = asyncio.create_task(self._run_command(command))

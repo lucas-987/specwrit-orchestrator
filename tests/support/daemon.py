@@ -78,6 +78,8 @@ class HeldEngine(LiveExits):
     running."""
 
     release: asyncio.Event = field(default_factory=asyncio.Event)
+    follow_entered: asyncio.Event = field(default_factory=asyncio.Event)
+    follow_cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def follow(
         self,
@@ -86,7 +88,12 @@ class HeldEngine(LiveExits):
         on_line: Callable[[str], None],
         since: object = None,
     ) -> None:
-        await self.release.wait()
+        self.follow_entered.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.follow_cancelled.set()
+            raise
         await super().follow(session, role, on_line, since)  # type: ignore[arg-type]
 
 

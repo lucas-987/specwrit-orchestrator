@@ -117,10 +117,12 @@ async def act_on(
     dry_run: bool = False,
     eligible_since: Mapping[TicketKey, datetime] | None = None,
     keep_going: Callable[[], bool] = lambda: True,
+    steps: SessionSteps | None = None,
 ) -> Acted:
     """Executes `decision` (in shadow mode, only its notifications) while `keep_going` says so.
     The session steps are handed back: their followers outlive the call."""
-    steps = session_steps(config, project, shell, peers, store, eligible_since)
+    if steps is None:
+        steps = session_steps(config, project, shell, peers, store, eligible_since)
     actor = Actor(
         tracker=peers.tracker,
         store=store,
