@@ -430,6 +430,7 @@ async def test_a_container_that_is_not_a_runner_gives_no_event_when_it_exits_by_
     finally:
         docker("rm", "-f", f"runner-{marker}", f"maintenance-{maintenance_session}")
 
+    assert seen[-1].session == marker
     assert maintenance_session not in {found.session for found in seen}
 
 
@@ -444,6 +445,7 @@ async def test_the_exit_stream_reports_an_engine_that_is_not_there() -> None:
         [found async for found in engine.exits()]
 
     assert "unix:///nonexistent/docker.sock" in str(caught.value)
+    assert not str(caught.value).startswith("docker events ended")
 
 
 async def test_a_follow_resumed_from_the_second_line_hands_on_the_lines_after_it_once(

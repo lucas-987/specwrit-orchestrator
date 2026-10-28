@@ -7,6 +7,7 @@ from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
 from orchestrator.adapters.engine_docker.events import read_exit
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 from orchestrator.core.ports.engine import RunnerExit
+from support.docker_events import die_event
 
 LABELS = {
     "specwrit-orchestrator.session": "ALPHA-10",
@@ -18,15 +19,8 @@ LABELS = {
 EXIT = RunnerExit(session=SessionId("ALPHA-10"), attempt=Attempt(2), project=ProjectId("alpha"))
 
 
-def event(labels: dict[str, str], name: str = "runner-ALPHA-10") -> str:
-    attributes = {"exitCode": "3", "image": "agent-runner", "name": name, **labels}
-    return json.dumps(
-        {"Type": "container", "Action": "die", "Actor": {"ID": "abc", "Attributes": attributes}}
-    )
-
-
 def test_a_die_event_names_the_session_attempt_and_project_of_the_runner() -> None:
-    assert read_exit(event(LABELS)) == EXIT
+    assert read_exit(die_event(LABELS)) == EXIT
 
 
 @pytest.mark.parametrize(
@@ -58,7 +52,7 @@ def test_an_event_with_a_missing_or_malformed_label_is_left_out_and_logged(
         labels[label] = value
 
     with caplog.at_level(logging.WARNING):
-        found = read_exit(event(labels))
+        found = read_exit(die_event(labels))
 
     assert found is None
     assert [(r.levelno, r.getMessage()) for r in caplog.records] == [

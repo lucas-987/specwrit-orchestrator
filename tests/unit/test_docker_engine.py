@@ -22,6 +22,7 @@ from orchestrator.core.ports.engine import (
     NoSuchContainer,
     RunnerExit,
 )
+from support.docker_events import die_event
 
 SESSION = SessionId("ALPHA-10")
 RUNNER = Container(
@@ -50,11 +51,20 @@ EVENTS_ARGUMENTS = [
     "--format",
     "{{json .}}",
 ]
-DIE = (
-    '{"Type":"container","Action":"die","Actor":{"ID":"abc","Attributes":{"exitCode":"3",'
-    '"name":"runner-ALPHA-10","specwrit-orchestrator.attempt":"1",'
-    '"specwrit-orchestrator.project":"alpha","specwrit-orchestrator.session":"ALPHA-10"}}}'
-)
+
+
+def exit_line(session: str, *, attempt: str = "1") -> str:
+    return die_event(
+        {
+            "specwrit-orchestrator.session": session,
+            "specwrit-orchestrator.attempt": attempt,
+            "specwrit-orchestrator.project": "alpha",
+        },
+        name=f"runner-{session}",
+    )
+
+
+DIE = exit_line("ALPHA-10")
 
 
 @dataclass
@@ -65,6 +75,8 @@ class ScriptedCli:
     calls: list[tuple[list[str], timedelta]] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     streamed: list[list[str]] = field(default_factory=list)
+    handed_on: int = 0
+    closed: int = 0
 
     async def run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         self.calls.append((list(args), timeout))
@@ -73,10 +85,14 @@ class ScriptedCli:
     async def stream(self, args: Sequence[str]) -> AsyncGenerator[str]:
         """The lines, then the failure of `answer` when its code is not zero."""
         self.streamed.append(list(args))
-        for line in self.lines:
-            yield line
-        if self.answer.code != 0:
-            raise CommandFailed(args[0], self.answer.code, self.answer.stderr.strip())
+        try:
+            for line in self.lines:
+                self.handed_on += 1
+                yield line
+            if self.answer.code != 0:
+                raise CommandFailed(args[0], self.answer.code, self.answer.stderr.strip())
+        finally:
+            self.closed += 1
 
 
 def failing(stderr: str, code: int = 1) -> ScriptedCli:
@@ -517,8 +533,7 @@ async def test_exits_filters_the_die_events_of_the_runners_at_the_engine() -> No
 
 
 async def test_exits_hands_on_one_exit_per_event_and_skips_the_unreadable_ones() -> None:
-    unreadable = DIE.replace("ALPHA-10", "a b")
-    cli = ScriptedCli(lines=[DIE, unreadable, DIE.replace("ALPHA-10", "ALPHA-11")])
+    cli = ScriptedCli(lines=[exit_line("ALPHA-10"), exit_line("a b"), exit_line("ALPHA-11")])
     seen: list[RunnerExit] = []
 
     with pytest.raises(EngineUnavailable):
@@ -547,17 +562,30 @@ async def test_exits_refuses_a_line_that_is_not_an_event() -> None:
     assert str(caught.value) == "docker events answered a line that is not an event: 'not json'"
 
 
-async def test_exits_reports_a_failure_of_the_command_with_its_stderr() -> None:
+async def test_exits_reports_a_failure_of_the_command_as_an_engine_that_stopped_answering() -> None:
     cli = failing("boom\n", code=2)
 
-    with pytest.raises(CommandFailed) as caught:
+    with pytest.raises(EngineUnavailable) as caught:
         [found async for found in engine_over(cli).exits()]
 
     assert str(caught.value) == "docker events failed with exit code 2: boom"
+    assert isinstance(caught.value.__cause__, CommandFailed)
+
+
+async def test_exits_never_reports_the_absence_of_a_container() -> None:
+    cli = failing("Error: No such container: runner-ALPHA-10\n")
+
+    with pytest.raises(EngineUnavailable) as caught:
+        [found async for found in engine_over(cli).exits()]
+
+    assert (
+        str(caught.value)
+        == "docker events failed with exit code 1: Error: No such container: runner-ALPHA-10"
+    )
 
 
 async def test_exits_stops_following_when_its_reader_closes_it() -> None:
-    cli = ScriptedCli(lines=[DIE, DIE])
+    cli = ScriptedCli(lines=[DIE, exit_line("ALPHA-11")])
     exits = engine_over(cli).exits()
 
     first = await anext(exits)
@@ -566,6 +594,7 @@ async def test_exits_stops_following_when_its_reader_closes_it() -> None:
     assert first == RunnerExit(
         session=SessionId("ALPHA-10"), attempt=Attempt(1), project=ProjectId("alpha")
     )
+    assert (cli.handed_on, cli.closed) == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -592,3 +621,16 @@ async def test_exits_reports_the_engine_that_cannot_be_reached_when_it_says_so_a
         [found async for found in engine_over(cli).exits()]
 
     assert str(caught.value) == said
+
+
+async def test_a_later_line_of_the_same_microsecond_is_before_the_resumed_start() -> None:
+    """Limit of the one microsecond step: the last kept line, read at microseconds, was stamped
+    `...200000036Z`; a later line stamped `...200000072Z` is before the start the engine is given;
+    a resume does not hand it on."""
+    cli = ScriptedCli()
+
+    await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, lambda line: None, SINCE)
+
+    asked_from = cli.streamed[0][4]
+    assert asked_from == "2026-10-22T10:00:01.200001Z"
+    assert asked_from > "2026-10-22T10:00:01.200000072Z"
