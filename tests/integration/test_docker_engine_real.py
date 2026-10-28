@@ -1,8 +1,10 @@
+import asyncio
+import contextlib
 import json
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -21,7 +23,9 @@ from orchestrator.core.ports.engine import (
     EngineUnavailable,
     Mount,
     NoSuchContainer,
+    RunnerExit,
 )
+from orchestrator.parsers.timestamps import split_timestamp
 from support.docker_engine import (
     build_image,
     docker,
@@ -344,3 +348,116 @@ async def test_every_call_reports_an_engine_that_is_not_there() -> None:
     # The wording around the address is the engine's own and changes between versions.
     address = "unix:///nonexistent/docker.sock"
     assert [address in answer for answer in answers] == [True] * 5
+
+
+@pytest.fixture
+async def exit_events(engine: DockerEngine, image: str) -> AsyncIterator[asyncio.Queue[RunnerExit]]:
+    """The exits the engine reports, once its stream is live: runners that end are started until
+    one of them is reported, since the engine gives no sign that a subscription is in place."""
+    queue: asyncio.Queue[RunnerExit] = asyncio.Queue()
+
+    async def pump() -> None:
+        async for found in engine.exits():
+            queue.put_nowait(found)
+
+    pumping = asyncio.create_task(pump())
+    warm_ups: list[SessionId] = []
+    try:
+        while True:
+            warm_up = SessionId(unique_session())
+            warm_ups.append(warm_up)
+            await engine.start(spec_of(warm_up, image))
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(2):
+                    while (await queue.get()).session != warm_up:
+                        pass
+                break
+        yield queue
+    finally:
+        pumping.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pumping
+        for warm_up in warm_ups:
+            docker("rm", "-f", f"runner-{warm_up}")
+
+
+async def exits_until(queue: asyncio.Queue[RunnerExit], last: SessionId) -> list[RunnerExit]:
+    seen: list[RunnerExit] = []
+    async with asyncio.timeout(30):
+        while not seen or seen[-1].session != last:
+            seen.append(await queue.get())
+    return seen
+
+
+async def test_a_runner_that_exits_gives_one_event_with_its_labels_and_a_sidecar_gives_none(
+    engine: DockerEngine,
+    session: SessionId,
+    image: str,
+    exit_events: asyncio.Queue[RunnerExit],
+) -> None:
+    sidecar_session = SessionId(unique_session())
+    marker = SessionId(unique_session())
+    try:
+        await engine.start(spec_of(sidecar_session, image, SLEEP, role=ContainerRole.SIDECAR))
+        await engine.stop(sidecar_session, ContainerRole.SIDECAR, timedelta(seconds=1))
+        await engine.start(spec_of(session, image, attempt=3))
+        await engine.start(spec_of(marker, image))
+
+        seen = await exits_until(exit_events, marker)
+    finally:
+        docker("rm", "-f", f"runner-{marker}", f"sidecar-{sidecar_session}")
+
+    mine = [found for found in seen if found.session in {session, sidecar_session, marker}]
+    assert mine == [
+        RunnerExit(session=session, attempt=Attempt(3), project=ProjectId("alpha")),
+        RunnerExit(session=marker, attempt=Attempt(1), project=ProjectId("alpha")),
+    ]
+
+
+async def test_a_container_that_is_not_a_runner_gives_no_event_when_it_exits_by_itself(
+    engine: DockerEngine,
+    session: SessionId,
+    image: str,
+    exit_events: asyncio.Queue[RunnerExit],
+) -> None:
+    maintenance_session = SessionId(unique_session())
+    marker = SessionId(unique_session())
+    try:
+        await engine.start(spec_of(maintenance_session, image, role=ContainerRole.MAINTENANCE))
+        await engine.start(spec_of(marker, image))
+
+        seen = await exits_until(exit_events, marker)
+    finally:
+        docker("rm", "-f", f"runner-{marker}", f"maintenance-{maintenance_session}")
+
+    assert maintenance_session not in {found.session for found in seen}
+
+
+async def test_the_exit_stream_reports_an_engine_that_is_not_there() -> None:
+    if shutil.which("docker") is None:
+        unreachable_engine(os.environ)
+    engine = DockerEngine(
+        DockerCli(environ={**os.environ, "DOCKER_HOST": "unix:///nonexistent/docker.sock"})
+    )
+
+    with pytest.raises(EngineUnavailable) as caught:
+        [found async for found in engine.exits()]
+
+    assert "unix:///nonexistent/docker.sock" in str(caught.value)
+
+
+async def test_a_follow_resumed_from_the_second_line_hands_on_the_lines_after_it_once(
+    engine: DockerEngine, session: SessionId, image: str
+) -> None:
+    script = "echo one; sleep 0.2; echo two; sleep 0.2; echo three; sleep 0.2; echo four"
+    await engine.start(spec_of(session, image, ("sh", "-c", script)))
+    docker("wait", f"runner-{session}")
+    written = docker("logs", "--timestamps", f"runner-{session}").stdout.splitlines()
+    second = split_timestamp(written[1])
+    assert second is not None
+    resumed: list[str] = []
+
+    await engine.follow(session, ContainerRole.RUNNER, resumed.append, second[0])
+
+    assert [line.partition(" ")[2] for line in written] == ["one", "two", "three", "four"]
+    assert resumed == written[2:]
