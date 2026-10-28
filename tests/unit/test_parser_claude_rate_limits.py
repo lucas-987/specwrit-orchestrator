@@ -15,21 +15,27 @@ LATER_AT = datetime(2026, 10, 20, 12, 40, 0, tzinfo=UTC)
 def test_a_rejected_event_is_a_usage_limit_until_its_reset_time() -> None:
     parsed = parse_claude_stream_json([rate_limit("rejected", RESET, limit_type="five_hour")], ())
 
-    assert parsed.usage_limit == UsageLimitNotice(
-        message="rate limit rejected: five_hour", reset_at=RESET_AT
+    assert parsed == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected: five_hour", reset_at=RESET_AT),
+        partial=True,
     )
 
 
 def test_a_rejected_event_without_a_type_has_a_plain_message() -> None:
     parsed = parse_claude_stream_json([rate_limit("rejected", RESET)], ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="rate limit rejected", reset_at=RESET_AT)
+    assert parsed == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected", reset_at=RESET_AT),
+        partial=True,
+    )
 
 
 def test_a_rejected_event_without_reset_time_is_a_limit_without_reset_time() -> None:
     parsed = parse_claude_stream_json([rate_limit("rejected")], ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="rate limit rejected")
+    assert parsed == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected"), partial=True
+    )
 
 
 def test_a_later_allowed_event_does_not_cancel_a_rejected_one() -> None:
@@ -37,7 +43,10 @@ def test_a_later_allowed_event_does_not_cancel_a_rejected_one() -> None:
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="rate limit rejected", reset_at=RESET_AT)
+    assert parsed == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected", reset_at=RESET_AT),
+        partial=True,
+    )
 
 
 def test_the_last_rejected_event_gives_the_reset_time() -> None:
@@ -45,7 +54,10 @@ def test_the_last_rejected_event_gives_the_reset_time() -> None:
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="rate limit rejected", reset_at=LATER_AT)
+    assert parsed == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected", reset_at=LATER_AT),
+        partial=True,
+    )
 
 
 def test_a_rejected_event_gives_the_reset_time_of_a_last_result_reporting_the_limit() -> None:
@@ -56,8 +68,9 @@ def test_a_rejected_event_gives_the_reset_time_of_a_last_result_reporting_the_li
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_limit == UsageLimitNotice(
-        message="rate limit rejected: five_hour", reset_at=RESET_AT
+    assert parsed == ParsedOutput(
+        final_message="You've hit your session limit",
+        usage_limit=UsageLimitNotice(message="rate limit rejected: five_hour", reset_at=RESET_AT),
     )
 
 
@@ -87,7 +100,10 @@ def test_two_events_for_one_window_keep_the_last() -> None:
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_windows == {"five_hour": UsageWindow(utilization=0.5, resets_at=LATER_AT)}
+    assert parsed == ParsedOutput(
+        usage_windows={"five_hour": UsageWindow(utilization=0.5, resets_at=LATER_AT)},
+        partial=True,
+    )
 
 
 def test_an_event_keeps_the_windows_it_does_not_mention() -> None:
@@ -98,10 +114,13 @@ def test_an_event_keeps_the_windows_it_does_not_mention() -> None:
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_windows == {
-        "five_hour": UsageWindow(utilization=0.2, resets_at=RESET_AT),
-        "seven_day": UsageWindow(utilization=0.9, resets_at=LATER_AT),
-    }
+    assert parsed == ParsedOutput(
+        usage_windows={
+            "five_hour": UsageWindow(utilization=0.2, resets_at=RESET_AT),
+            "seven_day": UsageWindow(utilization=0.9, resets_at=LATER_AT),
+        },
+        partial=True,
+    )
 
 
 @pytest.mark.parametrize(

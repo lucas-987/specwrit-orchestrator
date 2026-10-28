@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
+
 import pytest
 
-from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.model.output import ParsedBuild, ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.parsers import InvalidPattern, ParserSettings, UnknownOutputFormat, parser_for
 from support.stream_lines import result, stamped, tool_call
 
@@ -12,7 +14,17 @@ def test_claude_stream_json_selects_the_stream_parser_with_the_build_patterns() 
 
     parsed = parse([tool_call("t1", "Bash", "make all"), result(num_turns=2)])
 
-    assert (parsed.usage.turns, [build.command for build in parsed.builds]) == (2, ["make all"])
+    assert parsed == ParsedOutput(
+        final_message="DONE: ALPHA-10 In Review",
+        usage=Usage(turns=2),
+        tool_calls={"Bash": 1},
+        builds=(
+            ParsedBuild(
+                command="make all",
+                started_at=datetime(2026, 10, 27, 10, 0, 0, tzinfo=UTC),
+            ),
+        ),
+    )
 
 
 def test_plain_selects_the_plain_parser_with_the_usage_limit_patterns() -> None:

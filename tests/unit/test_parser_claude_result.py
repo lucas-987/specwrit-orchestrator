@@ -45,7 +45,9 @@ def test_a_result_without_figures_leaves_them_unknown_and_is_not_partial() -> No
 def test_a_result_with_some_usage_counts_leaves_the_others_unknown() -> None:
     parsed = parse_claude_stream_json([result(usage={"output_tokens": 5})], ())
 
-    assert parsed.usage == Usage(output_tokens=5)
+    assert parsed == ParsedOutput(
+        final_message="DONE: ALPHA-10 In Review", usage=Usage(output_tokens=5)
+    )
 
 
 @pytest.mark.scenario("M3-S26")
@@ -69,7 +71,7 @@ def test_figures_missing_from_the_last_result_are_not_taken_from_an_earlier_one(
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert (parsed.usage, parsed.api_time_s) == (Usage(), None)
+    assert parsed == ParsedOutput(final_message="DONE: ALPHA-10 In Review")
 
 
 def test_no_result_line_makes_the_output_partial_with_unknown_figures() -> None:
@@ -90,7 +92,10 @@ def test_a_last_result_reporting_the_usage_limit_is_a_limit_without_reset_time()
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="You've hit your session limit")
+    assert parsed == ParsedOutput(
+        final_message="You've hit your session limit",
+        usage_limit=UsageLimitNotice(message="You've hit your session limit"),
+    )
 
 
 def test_the_usage_limit_notice_falls_back_on_the_error_name_without_a_final_message() -> None:
@@ -98,7 +103,7 @@ def test_the_usage_limit_notice_falls_back_on_the_error_name_without_a_final_mes
 
     parsed = parse_claude_stream_json(lines, ())
 
-    assert parsed.usage_limit == UsageLimitNotice(message="usage_limit_reached")
+    assert parsed == ParsedOutput(usage_limit=UsageLimitNotice(message="usage_limit_reached"))
 
 
 def test_the_usage_limit_of_an_earlier_result_only_is_not_a_limit() -> None:
