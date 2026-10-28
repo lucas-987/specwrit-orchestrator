@@ -366,3 +366,42 @@ def test_a_secret_in_the_parsed_output_is_written_redacted(tmp_path: Path) -> No
         "make TOKEN=[redacted]",
         ["window-[redacted]"],
     )
+
+
+def test_a_carriage_return_inside_a_line_does_not_split_it(tmp_path: Path) -> None:
+    files = files_in(tmp_path)
+    with files.open_output_writer(SESSION, Attempt(1)) as write:
+        write("2026-10-15T10:00:00Z progress 50%\rprogress 100%")
+        write("next")
+
+    assert files.read_output(SESSION, Attempt(1)) == [
+        "2026-10-15T10:00:00Z progress 50%\rprogress 100%",
+        "next",
+    ]
+
+
+def test_the_parsed_output_is_written_indented_by_two_spaces_with_a_final_newline(
+    tmp_path: Path,
+) -> None:
+    files_in(tmp_path).write_parsed(SESSION, Attempt(1), ParsedOutput(final_message="done"))
+
+    assert (tmp_path / DIRECTORY / "parsed.json").read_text() == (
+        "{\n"
+        '  "final_message": "done",\n'
+        '  "usage_limit": null,\n'
+        '  "usage": {\n'
+        '    "input_tokens": null,\n'
+        '    "output_tokens": null,\n'
+        '    "cache_read_tokens": null,\n'
+        '    "cache_creation_tokens": null,\n'
+        '    "turns": null,\n'
+        '    "cost": null\n'
+        "  },\n"
+        '  "api_time_s": null,\n'
+        '  "tool_calls": {},\n'
+        '  "builds": [],\n'
+        '  "usage_windows": {},\n'
+        '  "partial": false,\n'
+        '  "skipped_lines": 0\n'
+        "}\n"
+    )
