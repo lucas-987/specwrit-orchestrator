@@ -68,12 +68,15 @@ async def a_session(
     redactor: Redactor = NO_REDACTION,
     profiles: Mapping[str, Profile] | None = None,
     parser_settings: ParserSettings | None = None,
+    attempt: AttemptRecord | None = None,
+    collected_at: datetime = LATER,
 ) -> Setup:
-    """The attempt is `RUNNING` with the profile `work`, which has the output format `plain`
-    unless `profiles` says otherwise."""
+    """The attempt is `attempt` or else a `RUNNING` one with the profile `work`, which has the
+    output format `plain` unless `profiles` says otherwise; the collection happens at
+    `collected_at`."""
     engine = engine or FakeEngine(output=THREE_LINES)
     store = FakeStore()
-    running = record(state=AttemptState.RUNNING)
+    running = attempt or record(state=AttemptState.RUNNING)
     store.save_attempt(ALPHA, running)
     store.record_transition(SESSION, Attempt(1), AttemptState.RUNNING, NOW, "runner started")
     if sidecar:
@@ -82,7 +85,7 @@ async def a_session(
     collector = SessionCollector(
         engine,
         store,
-        FakeClock(LATER),
+        FakeClock(collected_at),
         SessionFiles(tmp_path, redactor),
         stop_grace=GRACE,
         profiles=PLAIN if profiles is None else profiles,
