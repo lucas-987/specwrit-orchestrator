@@ -54,7 +54,12 @@ class SessionFiles:
 
     def last_timestamp(self, session: SessionId, attempt: Attempt) -> datetime | None:
         """The instant stamped on the last line kept, where a follow resumes; None when no line
-        was kept or the last one carries no timestamp."""
+        was kept or the last one carries no timestamp (the follow then restarts from the beginning).
+
+        A line cut short by a crash stays in the file and the follow appends the whole line after
+        it; a line stamped within the same microsecond as the last kept one, but not yet written
+        when the daemon stopped, is missed. A resumed follow is therefore exact for whole lines
+        stamped at distinct instants, which is what the container engine produces in practice."""
         if not (self.directory(session, attempt) / OUTPUT).exists():
             return None
         lines = self.read_output(session, attempt)
