@@ -55,19 +55,31 @@ class Actor:
 
     The creation times of the notifications queued by one call are strictly increasing. Two
     calls at the same clock instant are not guarded: the outbox, unique on event, subject and
-    creation time, would refuse the second."""
+    creation time, would refuse the second.
+
+    In shadow mode (`dry_run`) nothing is executed but the notifications, whose message is
+    marked `[dry-run]`: no tracker call, no container, no change to the store but the outbox."""
 
     def __init__(
-        self, *, tracker: Tracker, store: Store, clock: Clock, sessions: SessionSteps
+        self,
+        *,
+        tracker: Tracker,
+        store: Store,
+        clock: Clock,
+        sessions: SessionSteps,
+        dry_run: bool = False,
     ) -> None:
         self._tracker = tracker
         self._store = store
         self._clock = clock
         self._sessions = sessions
+        self._dry_run = dry_run
 
     async def act(self, project: ProjectId, decision: Decision) -> None:
-        run = _Run(self._tracker, self._store, self._clock, self._sessions, project)
+        run = _Run(self._tracker, self._store, self._clock, self._sessions, project, self._dry_run)
         for action in decision.actions:
+            if self._dry_run and not isinstance(action, Notify):
+                continue
             logger.info(
                 "decision.made",
                 extra={
@@ -88,7 +100,9 @@ class _Run:
         clock: Clock,
         sessions: SessionSteps,
         project: ProjectId,
+        dry_run: bool,
     ) -> None:
+        self._dry_run = dry_run
         self._tracker = tracker
         self._store = store
         self._clock = clock
@@ -248,7 +262,7 @@ class _Run:
             action.event,
             action.subject,
             action.severity,
-            NotificationPayload(action.message or action.reason),
+            NotificationPayload(_marked(action.message or action.reason, self._dry_run)),
             now,
         )
 
@@ -295,6 +309,10 @@ class _Run:
                 "error": error,
             },
         )
+
+
+def _marked(text: str, dry_run: bool) -> str:
+    return f"[dry-run] {text}" if dry_run else text
 
 
 def _ticket_of(action: TrackerAction) -> TicketKey:
