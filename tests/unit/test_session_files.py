@@ -8,6 +8,13 @@ from typing import Any
 import pytest
 
 from orchestrator.core.model.attempts import AttemptState
+from orchestrator.core.model.output import (
+    ParsedBuild,
+    ParsedOutput,
+    Usage,
+    UsageLimitNotice,
+    UsageWindow,
+)
 from orchestrator.core.model.values import Attempt, SessionId
 from orchestrator.redaction import Redactor
 from orchestrator.sessions.files import SessionFiles
@@ -216,4 +223,146 @@ def test_the_meta_is_written_indented_by_two_spaces_with_a_final_newline(tmp_pat
         '  "container_id": null,\n'
         '  "sidecar_id": null\n'
         "}\n"
+    )
+
+
+def test_the_lines_of_the_output_are_read_back_in_order(tmp_path: Path) -> None:
+    files = files_in(tmp_path)
+    with files.open_output_writer(SESSION, Attempt(1)) as write:
+        write("one")
+        write("")
+        write("three")
+
+    assert files.read_output(SESSION, Attempt(1)) == ["one", "", "three"]
+
+
+def test_an_output_with_no_line_is_read_back_as_no_line(tmp_path: Path) -> None:
+    files = files_in(tmp_path)
+    with files.open_output_writer(SESSION, Attempt(1)):
+        pass
+
+    assert files.read_output(SESSION, Attempt(1)) == []
+
+
+def test_the_parsed_output_is_written_with_every_figure_it_holds(tmp_path: Path) -> None:
+    parsed = ParsedOutput(
+        final_message="DONE: ALPHA-10 In Review",
+        usage_limit=UsageLimitNotice(
+            message="limit reached", reset_at=datetime(2026, 10, 15, 17, 10, tzinfo=UTC)
+        ),
+        usage=Usage(input_tokens=120, output_tokens=8, turns=3, cost=1.5),
+        api_time_s=12.5,
+        tool_calls={"Bash": 2},
+        builds=(
+            ParsedBuild(
+                command="./mvnw verify",
+                started_at=datetime(2026, 10, 15, 10, 0, tzinfo=UTC),
+                duration_s=750.0,
+                succeeded=True,
+            ),
+            ParsedBuild(command="make", started_at=datetime(2026, 10, 15, 11, 0, tzinfo=UTC)),
+        ),
+        usage_windows={
+            "seven_day": UsageWindow(
+                utilization=0.8, resets_at=datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
+            )
+        },
+        partial=False,
+        skipped_lines=1,
+    )
+
+    files_in(tmp_path).write_parsed(SESSION, Attempt(1), parsed)
+
+    assert json.loads((tmp_path / DIRECTORY / "parsed.json").read_text()) == {
+        "final_message": "DONE: ALPHA-10 In Review",
+        "usage_limit": {"message": "limit reached", "reset_at": "2026-10-15T17:10:00+00:00"},
+        "usage": {
+            "input_tokens": 120,
+            "output_tokens": 8,
+            "cache_read_tokens": None,
+            "cache_creation_tokens": None,
+            "turns": 3,
+            "cost": 1.5,
+        },
+        "api_time_s": 12.5,
+        "tool_calls": {"Bash": 2},
+        "builds": [
+            {
+                "command": "./mvnw verify",
+                "started_at": "2026-10-15T10:00:00+00:00",
+                "duration_s": 750.0,
+                "succeeded": True,
+            },
+            {
+                "command": "make",
+                "started_at": "2026-10-15T11:00:00+00:00",
+                "duration_s": None,
+                "succeeded": None,
+            },
+        ],
+        "usage_windows": {
+            "seven_day": {"utilization": 0.8, "resets_at": "2026-10-20T00:00:00+00:00"}
+        },
+        "partial": False,
+        "skipped_lines": 1,
+    }
+
+
+def test_an_empty_parsed_output_is_written_with_unknown_figures_not_zeros(tmp_path: Path) -> None:
+    files_in(tmp_path).write_parsed(SESSION, Attempt(1), ParsedOutput(partial=True))
+
+    assert json.loads((tmp_path / DIRECTORY / "parsed.json").read_text()) == {
+        "final_message": None,
+        "usage_limit": None,
+        "usage": {
+            "input_tokens": None,
+            "output_tokens": None,
+            "cache_read_tokens": None,
+            "cache_creation_tokens": None,
+            "turns": None,
+            "cost": None,
+        },
+        "api_time_s": None,
+        "tool_calls": {},
+        "builds": [],
+        "usage_windows": {},
+        "partial": True,
+        "skipped_lines": 0,
+    }
+
+
+def test_a_secret_in_the_parsed_output_is_written_redacted(tmp_path: Path) -> None:
+    parsed = ParsedOutput(
+        final_message=f"STOPPED: {SECRET} expired",
+        usage_limit=UsageLimitNotice(message=f"limit for {SECRET}"),
+        tool_calls={f"tool-{SECRET}": 1},
+        builds=(
+            ParsedBuild(
+                command=f"make TOKEN={SECRET}", started_at=datetime(2026, 10, 15, tzinfo=UTC)
+            ),
+        ),
+        usage_windows={
+            f"window-{SECRET}": UsageWindow(
+                utilization=0.5, resets_at=datetime(2026, 10, 20, tzinfo=UTC)
+            )
+        },
+    )
+
+    files_in(tmp_path, Redactor(frozenset({SECRET}), ())).write_parsed(SESSION, Attempt(1), parsed)
+
+    text = (tmp_path / DIRECTORY / "parsed.json").read_text()
+    found = json.loads(text)
+    assert SECRET not in text
+    assert (
+        found["final_message"],
+        found["usage_limit"]["message"],
+        found["tool_calls"],
+        found["builds"][0]["command"],
+        list(found["usage_windows"]),
+    ) == (
+        "STOPPED: [redacted] expired",
+        "limit for [redacted]",
+        {"tool-[redacted]": 1},
+        "make TOKEN=[redacted]",
+        ["window-[redacted]"],
     )
