@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -67,10 +67,14 @@ class HeldFollow(FakeEngine):
     on_maintenance: Callable[[], None] = lambda: None
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         await self.release.wait()
-        await super().follow(session, role, on_line)
+        await super().follow(session, role, on_line, since)
 
     async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         self.on_maintenance()
@@ -98,11 +102,15 @@ class FailingEngine(HeldFollow):
         return await super().run_maintenance(spec)
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         if self.failing == "follow":
             raise EngineUnavailable("the engine went away")
-        await super().follow(session, role, on_line)
+        await super().follow(session, role, on_line, since)
 
 
 @dataclass

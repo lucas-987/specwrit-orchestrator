@@ -1,14 +1,15 @@
 """The `ContainerEngine` protocol over the `docker` command line."""
 
 import math
-from collections.abc import Callable, Sequence
-from contextlib import aclosing
-from datetime import timedelta
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from contextlib import aclosing, contextmanager
+from datetime import UTC, datetime, timedelta
 
 from orchestrator.adapters.engine_docker import labels
 from orchestrator.adapters.engine_docker.arguments import maintenance_arguments, run_arguments
 from orchestrator.adapters.engine_docker.cli import Cli, Completed
 from orchestrator.adapters.engine_docker.errors import CommandFailed, UnrecognisedOutput
+from orchestrator.adapters.engine_docker.events import read_exit
 from orchestrator.adapters.engine_docker.listing import read_containers
 from orchestrator.core.model.values import SessionId
 from orchestrator.core.ports.engine import (
@@ -20,6 +21,7 @@ from orchestrator.core.ports.engine import (
     EngineUnavailable,
     MaintenanceRun,
     NoSuchContainer,
+    RunnerExit,
     container_name,
 )
 
@@ -35,7 +37,7 @@ _ABSENT = "No such container"
 class DockerEngine(ContainerEngine):
     """Every call waits `call_timeout`, except `start` and `run_maintenance`, which may pull an
     image and wait `start_timeout`, `stop`, which waits its grace plus `call_timeout`, and
-    `follow` and `wait`, which wait for the container to end."""
+    `follow`, `wait` and `exits`, which wait for the container or the engine to end."""
 
     def __init__(
         self,
@@ -84,35 +86,60 @@ class DockerEngine(ContainerEngine):
         return MaintenanceRun(result.code, result.stdout + result.stderr)
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         name = container_name(session, role)
-        await self._stream(["logs", "--follow", "--timestamps", name], session, role, on_line)
+        await self._stream(
+            ["logs", "--follow", "--timestamps", *_since(since), name],
+            on_line,
+            absent=NoSuchContainer(session, role),
+        )
 
     async def wait(self, session: SessionId, role: ContainerRole) -> int:
         lines: list[str] = []
-        await self._stream(["wait", container_name(session, role)], session, role, lines.append)
+        await self._stream(
+            ["wait", container_name(session, role)],
+            lines.append,
+            absent=NoSuchContainer(session, role),
+        )
         if len(lines) == 1 and lines[0].isdecimal():
             return int(lines[0])
         raise UnrecognisedOutput("\n".join(lines), command="docker wait", expected="an exit code")
 
+    async def exits(self) -> AsyncGenerator[RunnerExit]:
+        """The engine filters on the runner role: a sidecar or a maintenance container that ends
+        sends no event. The stream has no end of its own, so an end is the engine going away."""
+        arguments = [
+            "events",
+            "--filter",
+            f"label={labels.ROLE}={ContainerRole.RUNNER}",
+            "--filter",
+            "event=die",
+            "--format",
+            "{{json .}}",
+        ]
+        with _engine_errors(None):
+            async with aclosing(self._cli.stream(arguments)) as lines:
+                async for line in lines:
+                    if (found := read_exit(line)) is not None:
+                        yield found
+        raise EngineUnavailable("docker events ended: the engine stopped answering")
+
     async def _stream(
         self,
         args: Sequence[str],
-        session: SessionId,
-        role: ContainerRole,
         on_line: Callable[[str], None],
+        *,
+        absent: NoSuchContainer,
     ) -> None:
-        try:
+        with _engine_errors(absent):
             async with aclosing(self._cli.stream(args)) as lines:
                 async for line in lines:
                     on_line(line)
-        except CommandFailed as failed:
-            if any(text in failed.stderr for text in _UNREACHABLE):
-                raise EngineUnavailable(failed.stderr.strip()) from failed
-            if _ABSENT in failed.stderr:
-                raise NoSuchContainer(session, role) from failed
-            raise
 
     async def _run(self, args: Sequence[str], timeout: timedelta) -> Completed:
         result = await self._cli.run(args, timeout)
@@ -131,3 +158,27 @@ def _succeeded(result: Completed, subcommand: str) -> str:
     if result.code != 0:
         raise CommandFailed(subcommand, result.code, result.stderr.strip())
     return result.stdout
+
+
+@contextmanager
+def _engine_errors(absent: NoSuchContainer | None) -> Iterator[None]:
+    try:
+        yield
+    except CommandFailed as failed:
+        if any(text in failed.stderr for text in _UNREACHABLE):
+            raise EngineUnavailable(failed.stderr.strip()) from failed
+        if absent is not None and _ABSENT in failed.stderr:
+            raise absent from failed
+        raise
+
+
+def _since(start: datetime | None) -> list[str]:
+    """`docker logs --since` includes a line written at the very instant, and a datetime keeps
+    microseconds where the engine stamps nanoseconds: the next microsecond leaves out the line
+    the instant belongs to."""
+    if start is None:
+        return []
+    if start.tzinfo is None:
+        raise ValueError("the start of a follow carries no time zone")
+    after = start.astimezone(UTC) + timedelta(microseconds=1)
+    return ["--since", after.isoformat(timespec="microseconds").replace("+00:00", "Z")]

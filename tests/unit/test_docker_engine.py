@@ -2,7 +2,7 @@ import logging
 import stat
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from orchestrator.core.ports.engine import (
     EngineUnavailable,
     MaintenanceRun,
     NoSuchContainer,
+    RunnerExit,
 )
 
 SESSION = SessionId("ALPHA-10")
@@ -39,6 +40,21 @@ PROBE = ContainerSpec(
 GRACE = timedelta(seconds=60)
 DEFAULT_TIMEOUT = timedelta(seconds=30)
 START_TIMEOUT = timedelta(minutes=5)
+SINCE = datetime(2026, 10, 22, 10, 0, 1, 200000, tzinfo=UTC)
+EVENTS_ARGUMENTS = [
+    "events",
+    "--filter",
+    "label=specwrit-orchestrator.role=runner",
+    "--filter",
+    "event=die",
+    "--format",
+    "{{json .}}",
+]
+DIE = (
+    '{"Type":"container","Action":"die","Actor":{"ID":"abc","Attributes":{"exitCode":"3",'
+    '"name":"runner-ALPHA-10","specwrit-orchestrator.attempt":"1",'
+    '"specwrit-orchestrator.project":"alpha","specwrit-orchestrator.session":"ALPHA-10"}}}'
+)
 
 
 @dataclass
@@ -226,6 +242,7 @@ async def test_every_call_reports_an_engine_that_cannot_be_reached(stderr: str) 
         "running": engine.running(["x"]),
         "run_maintenance": engine.run_maintenance(PROBE),
         "follow": engine.follow(SESSION, ContainerRole.RUNNER, lambda line: None),
+        "resumed follow": engine.follow(SESSION, ContainerRole.RUNNER, lambda line: None, SINCE),
         "wait": engine.wait(SESSION, ContainerRole.RUNNER),
     }
     answers: dict[str, str] = {}
@@ -438,3 +455,130 @@ async def test_the_value_of_an_environment_entry_of_the_spec_is_not_logged(
             "'--label', 'specwrit-orchestrator.role=runner', 'agent-runner', 'runner']",
         )
     ]
+
+
+async def test_follow_resumed_asks_for_the_lines_after_the_microsecond_of_the_last_kept() -> None:
+    cli = ScriptedCli()
+
+    await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, lambda line: None, SINCE)
+
+    assert cli.streamed == [
+        [
+            "logs",
+            "--follow",
+            "--timestamps",
+            "--since",
+            "2026-10-22T10:00:01.200001Z",
+            "runner-ALPHA-10",
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("since", "rendered"),
+    [
+        (datetime(2026, 10, 22, 10, 0, 1, tzinfo=UTC), "2026-10-22T10:00:01.000001Z"),
+        (datetime(2026, 10, 22, 10, 0, 1, 999999, tzinfo=UTC), "2026-10-22T10:00:02.000000Z"),
+        (
+            datetime(2026, 10, 22, 12, 0, 1, 5, tzinfo=timezone(timedelta(hours=2))),
+            "2026-10-22T10:00:01.000006Z",
+        ),
+    ],
+    ids=["no fraction", "carry into the second", "offset zone"],
+)
+async def test_the_start_of_a_resumed_follow_is_rendered_in_utc_with_its_fraction(
+    since: datetime, rendered: str
+) -> None:
+    cli = ScriptedCli()
+
+    await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, lambda line: None, since)
+
+    assert cli.streamed[0][3:5] == ["--since", rendered]
+
+
+async def test_a_resumed_follow_from_a_time_without_a_zone_is_refused() -> None:
+    cli = ScriptedCli()
+
+    with pytest.raises(ValueError, match="the start of a follow carries no time zone"):
+        await engine_over(cli).follow(
+            SESSION, ContainerRole.RUNNER, lambda line: None, datetime(2026, 10, 22, 10, 0, 1)
+        )
+
+    assert cli.streamed == []
+
+
+async def test_exits_filters_the_die_events_of_the_runners_at_the_engine() -> None:
+    cli = ScriptedCli(lines=[DIE])
+
+    with pytest.raises(EngineUnavailable):
+        [found async for found in engine_over(cli).exits()]
+
+    assert cli.streamed == [EVENTS_ARGUMENTS]
+
+
+async def test_exits_hands_on_one_exit_per_event_and_skips_the_unreadable_ones() -> None:
+    unreadable = DIE.replace("ALPHA-10", "a b")
+    cli = ScriptedCli(lines=[DIE, unreadable, DIE.replace("ALPHA-10", "ALPHA-11")])
+    seen: list[RunnerExit] = []
+
+    with pytest.raises(EngineUnavailable):
+        async for found in engine_over(cli).exits():
+            seen.append(found)
+
+    assert seen == [
+        RunnerExit(session=SessionId("ALPHA-10"), attempt=Attempt(1), project=ProjectId("alpha")),
+        RunnerExit(session=SessionId("ALPHA-11"), attempt=Attempt(1), project=ProjectId("alpha")),
+    ]
+
+
+async def test_exits_that_ends_cleanly_reports_an_engine_that_stopped_answering() -> None:
+    with pytest.raises(EngineUnavailable) as caught:
+        [found async for found in engine_over(ScriptedCli()).exits()]
+
+    assert str(caught.value) == "docker events ended: the engine stopped answering"
+
+
+async def test_exits_refuses_a_line_that_is_not_an_event() -> None:
+    cli = ScriptedCli(lines=["not json"])
+
+    with pytest.raises(UnrecognisedOutput) as caught:
+        [found async for found in engine_over(cli).exits()]
+
+    assert str(caught.value) == "docker events answered a line that is not an event: 'not json'"
+
+
+async def test_exits_reports_a_failure_of_the_command_with_its_stderr() -> None:
+    cli = failing("boom\n", code=2)
+
+    with pytest.raises(CommandFailed) as caught:
+        [found async for found in engine_over(cli).exits()]
+
+    assert str(caught.value) == "docker events failed with exit code 2: boom"
+
+
+async def test_exits_stops_following_when_its_reader_closes_it() -> None:
+    cli = ScriptedCli(lines=[DIE, DIE])
+    exits = engine_over(cli).exits()
+
+    first = await anext(exits)
+    await exits.aclose()
+
+    assert first == RunnerExit(
+        session=SessionId("ALPHA-10"), attempt=Attempt(1), project=ProjectId("alpha")
+    )
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "Cannot connect to the Docker daemon at unix:///nonexistent. Is the docker daemon "
+        "running?\n",
+        'error during connect: Get "http://bogus:2375/v1.47/events": EOF\n',
+    ],
+    ids=["cannot connect", "error during connect"],
+)
+async def test_exits_reports_an_engine_that_cannot_be_reached(stderr: str) -> None:
+    with pytest.raises(EngineUnavailable) as caught:
+        [found async for found in engine_over(failing(stderr)).exits()]
+
+    assert str(caught.value) == stderr.strip()

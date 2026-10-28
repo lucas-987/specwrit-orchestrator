@@ -252,7 +252,11 @@ class FollowCutShort(FakeEngine):
     """The engine stops answering after the first line."""
 
     async def follow(
-        self, session: object, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: object,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         on_line(self.output[0])
         raise EngineUnavailable("the engine went away")
