@@ -148,7 +148,9 @@ class SessionSteps:
             container_id=container_name(action.session, ContainerRole.RUNNER),
             sidecar_id=sidecar if profile.sidecar else None,
         )
-        task = asyncio.create_task(self._collect_outcome_safely(project, running))
+        task = asyncio.create_task(
+            self._collect_outcome_safely(project, running, result.sidecar_ready_duration)
+        )
         self._following.add(task)
         task.add_done_callback(self._following.discard)
 
@@ -283,9 +285,11 @@ class SessionSteps:
             return seen
         return ResultLost(state=seen.state, entered_at=seen.entered_at)
 
-    async def _collect_outcome_safely(self, project: ProjectId, running: AttemptRecord) -> None:
+    async def _collect_outcome_safely(
+        self, project: ProjectId, running: AttemptRecord, sidecar_ready: timedelta | None
+    ) -> None:
         try:
-            await self._collector.collect(project, running)
+            await self._collector.collect(project, running, sidecar_ready_duration=sidecar_ready)
         except Exception:
             logger.warning(
                 "session.follow_failed",

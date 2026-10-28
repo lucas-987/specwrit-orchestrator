@@ -18,6 +18,7 @@ from orchestrator.core.model.attempts import (
     TicketAttempt,
 )
 from orchestrator.core.model.decision import Decision, StartSession, StopSession
+from orchestrator.core.model.metrics import AttemptMetrics
 from orchestrator.core.model.tracker_actions import (
     CommentKind,
     IssueState,
@@ -439,6 +440,43 @@ async def test_a_started_session_is_followed_and_collected(tmp_path: Path) -> No
     assert (attempt.state, attempt.exit_code) == (AttemptState.COLLECTING, 0)
     assert (rig.directory / "output.log").read_text() == "2026-10-15T12:00:00Z hello\n"
     assert [t.to_state for t in rig.transitions()][-1] is AttemptState.COLLECTING
+
+
+async def test_the_durations_the_orchestrator_measures_are_stored_when_the_session_is_collected(
+    tmp_path: Path,
+) -> None:
+    engine = HeldFollow(maintenance_exit_codes=[0, 1, 0])
+    rig = a_rig(tmp_path, engine=engine, maintenance=steps_of("save"), sidecar=True)
+    runs: list[None] = []
+
+    def the_step_takes_two_seconds() -> None:
+        runs.append(None)
+        if len(runs) == 1:
+            rig.time.advance(timedelta(seconds=2))
+
+    engine.on_maintenance = the_step_takes_two_seconds
+
+    await rig.start(ticket_start(prepare=("save",)))
+    rig.time.advance(timedelta(minutes=5))
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics == AttemptMetrics(
+        partial=False,
+        prepare_duration_s=2.0,
+        sidecar_ready_duration_s=1.0,
+        wall_time_s=300.0,
+    )
+
+
+async def test_a_session_without_sidecar_has_no_readiness_duration(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.sidecar_ready_duration_s is None
 
 
 async def test_a_session_that_cannot_be_followed_is_logged_and_the_attempt_stays_running(
