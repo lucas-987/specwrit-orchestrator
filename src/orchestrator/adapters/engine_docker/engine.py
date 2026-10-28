@@ -125,7 +125,7 @@ class DockerEngine(ContainerEngine):
         with _engine_errors(None):
             async with aclosing(self._cli.stream(arguments)) as lines:
                 async for line in lines:
-                    if (found := read_exit(line)) is not None:
+                    if (found := _exit_or_unreachable(line)) is not None:
                         yield found
         raise EngineUnavailable("docker events ended: the engine stopped answering")
 
@@ -158,6 +158,17 @@ def _succeeded(result: Completed, subcommand: str) -> str:
     if result.code != 0:
         raise CommandFailed(subcommand, result.code, result.stderr.strip())
     return result.stdout
+
+
+def _exit_or_unreachable(line: str) -> RunnerExit | None:
+    """The command writes its errors to the stream the events come on: a line that says the
+    engine is unreachable is that error, before the command ends."""
+    try:
+        return read_exit(line)
+    except UnrecognisedOutput:
+        if any(text in line for text in _UNREACHABLE):
+            raise EngineUnavailable(line.strip()) from None
+        raise
 
 
 @contextmanager

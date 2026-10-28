@@ -582,3 +582,13 @@ async def test_exits_reports_an_engine_that_cannot_be_reached(stderr: str) -> No
         [found async for found in engine_over(failing(stderr)).exits()]
 
     assert str(caught.value) == stderr.strip()
+
+
+async def test_exits_reports_the_engine_that_cannot_be_reached_when_it_says_so_as_a_line() -> None:
+    said = "Cannot connect to the Docker daemon at unix:///nonexistent. Is it running?"
+    cli = ScriptedCli(lines=[said])
+
+    with pytest.raises(EngineUnavailable) as caught:
+        [found async for found in engine_over(cli).exits()]
+
+    assert str(caught.value) == said
