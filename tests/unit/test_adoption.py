@@ -96,6 +96,12 @@ class RemovalFails(FakeEngine):
 
 
 @dataclass
+class StopFails(FakeEngine):
+    async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        raise EngineUnavailable("the engine went away")
+
+
+@dataclass
 class CountingTracker(FakeTracker):
     asked: int = 0
 
@@ -770,6 +776,33 @@ async def test_a_cleanup_the_engine_refuses_is_logged_and_the_others_still_run(
             "attempt": "1",
             "role": "sidecar",
         },
+    ]
+
+
+async def test_a_stop_the_engine_refuses_keeps_what_the_earlier_steps_moved(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = StopFails()
+    engine.leave(sidecar())
+    rig = a_rig(tmp_path, engine)
+    started = record(1, state=AttemptState.STARTING)
+    rig.store.save_attempt(ALPHA, started)
+
+    await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == (
+        replace(started, state=AttemptState.FAILED, ended_at=LATER, outcome_reason="interrupted"),
+    )
+    assert events(caplog, "session.leftover_failed") == [
+        {
+            "level": "warning",
+            "event": "session.leftover_failed",
+            "project": "alpha",
+            "session": "ALPHA-10",
+            "attempt": "1",
+            "role": "sidecar",
+            "error": "EngineUnavailable: the engine went away",
+        }
     ]
 
 
