@@ -22,6 +22,7 @@ from orchestrator.config.core_view import (
 )
 from orchestrator.core.model.decision import Decision
 from orchestrator.core.model.values import ProjectId, TicketKey
+from orchestrator.core.ports.engine import ContainerEngine
 from orchestrator.core.ports.store import DecisionEntry, Store
 from orchestrator.core.rules.decide import decide
 from orchestrator.execution.actor import Actor
@@ -134,6 +135,25 @@ async def act_on(
     return Acted(steps, completed)
 
 
+def session_collector(
+    config: Config, project: str, shell: Shell, engine: ContainerEngine, store: Store
+) -> SessionCollector:
+    """Collects the sessions of `project`, keeping their files under the state directory."""
+    return SessionCollector(
+        engine,
+        store,
+        shell.clock,
+        _session_files(config, shell),
+        stop_grace=config.sessions.stop_grace,
+        profiles=session_runner(config, project).profiles,
+        parser_settings=parser_settings(config, project),
+    )
+
+
+def _session_files(config: Config, shell: Shell) -> SessionFiles:
+    return SessionFiles(config.orchestrator.state_dir, Redactor.from_config(config, shell.environ))
+
+
 def session_steps(
     config: Config,
     project: str,
@@ -143,7 +163,7 @@ def session_steps(
     eligible_since: Mapping[TicketKey, datetime] | None = None,
 ) -> SessionSteps:
     grace = config.sessions.stop_grace
-    files = SessionFiles(config.orchestrator.state_dir, Redactor.from_config(config, shell.environ))
+    files = _session_files(config, shell)
     runner = session_runner(config, project)
     return SessionSteps(
         tracker=peers.tracker,
@@ -152,15 +172,7 @@ def session_steps(
         clock=shell.clock,
         starter=SessionStarter(peers.engine, shell.clock, shell.sleep, stop_grace=grace),
         maintenance=MaintenanceRunner(peers.engine, files),
-        collector=SessionCollector(
-            peers.engine,
-            store,
-            shell.clock,
-            files,
-            stop_grace=grace,
-            profiles=runner.profiles,
-            parser_settings=parser_settings(config, project),
-        ),
+        collector=session_collector(config, project, shell, peers.engine, store),
         stop_grace=grace,
         eligible_since=eligible_since,
         settings={
