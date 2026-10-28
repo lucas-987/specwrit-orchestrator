@@ -28,6 +28,7 @@ from support.daemon import (
     a_rig,
     actions_of,
     events,
+    json_log,
     until,
     with_max_duration,
     without,
@@ -74,9 +75,13 @@ class ObservedTracker(FakeTracker):
     move_entered: asyncio.Event = field(default_factory=asyncio.Event)
     move_gate: asyncio.Event | None = None
     state_of_fails: int = 0
+    timeouts: int = 0
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
         self.observed[project_key] = self.observed.get(project_key, 0) + 1
+        if self.timeouts:
+            self.timeouts -= 1
+            raise PeerUnavailable("jira", "timeout")
         self.in_flight += 1
         self.most_in_flight = max(self.most_in_flight, self.in_flight)
         try:
@@ -641,7 +646,7 @@ def queue_waits(rig: Rig) -> list[float | None]:
 async def test_a_peer_that_does_not_answer_fails_the_reconcile_and_the_next_one_goes_on(
     tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    rig = a_rig(tmp_path, minimal_toml, tracker=FlakyMilestones())
+    rig = a_rig(tmp_path, minimal_toml, tracker=ObservedTracker(timeouts=1))
     rig.run()
     await until(lambda: len(events(caplog, "reconcile.failed")) == 1)
     rig.clock.advance(INTERVAL)
@@ -656,17 +661,6 @@ async def test_a_peer_that_does_not_answer_fails_the_reconcile_and_the_next_one_
             "error": "observation of alpha failed: jira did not answer: timeout",
         }
     ]
-
-
-@dataclass
-class FlakyMilestones(ObservedTracker):
-    failures: int = 1
-
-    async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
-        if self.failures:
-            self.failures -= 1
-            raise PeerUnavailable("jira", "timeout")
-        return await super().milestones(project_key)
 
 
 async def test_a_failure_nobody_expected_is_logged_with_its_traceback_and_the_daemon_goes_on(
@@ -805,4 +799,57 @@ async def test_an_engine_that_stops_answering_is_subscribed_to_again(
 
     assert {e["error"] for e in events(caplog, "engine.exits_unavailable")} == {
         "the fake engine does not answer"
+    }
+
+
+# --- the log
+
+
+async def test_every_event_of_the_daemon_validates_against_the_log_schema(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = UnreachableForChecks()
+    rig = a_rig(
+        tmp_path,
+        minimal_toml,
+        tracker=tracker,
+        extra="[orchestrator]\nstart_paused = true\n",
+        configure=with_max_duration(timedelta(milliseconds=50)),
+    )
+    valid = rig.config_path.read_text(encoding="utf-8")
+    with json_log(rig.daemon.config) as lines:
+        rig.run()
+        await until(lambda: rig.decided(ALPHA) == 1)
+        tracker.hanging.add("ALPHA")
+        rig.clock.advance(INTERVAL)
+        await until(lambda: "reconcile.abandoned" in {line["event"] for line in lines()})
+        tracker.hanging.clear()
+        tracker.timeouts = 1
+        rig.clock.advance(INTERVAL)
+        await until(lambda: "reconcile.failed" in {line["event"] for line in lines()})
+        rig.config_path.write_text(valid + CHANGED, encoding="utf-8")
+        rig.daemon.reload()
+        await until(lambda: len(audit_rows(rig)) == 1)
+        rig.config_path.write_text("[reconcile]\njitter = 99\n", encoding="utf-8")
+        rig.daemon.reload()
+        await until(lambda: len(audit_rows(rig)) == 2)
+        rig.config_path.write_text(valid, encoding="utf-8")
+        tracker.unreachable = True
+        rig.daemon.reload()
+        await until(lambda: "config.reload_unchecked" in {line["event"] for line in lines()})
+        await rig.stop()
+        seen = {line["event"] for line in lines()}
+
+    assert seen >= {
+        "daemon.started",
+        "daemon.stopping",
+        "config.loaded",
+        "config.reloaded",
+        "config.refused",
+        "config.reload_unchecked",
+        "project.paused",
+        "reconcile.started",
+        "reconcile.finished",
+        "reconcile.failed",
+        "reconcile.abandoned",
     }

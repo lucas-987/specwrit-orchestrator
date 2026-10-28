@@ -397,6 +397,35 @@ EVENT = {"ts": CREATED_TS, "level": "info", "event": "x.y", "msg": "hello"}
             ["required:cooldown_s"],
         ),
         (EVENT | {"event": "config.reloaded"}, ["required:changes"]),
+        (EVENT | {"event": "daemon.started"}, ["required:projects"]),
+        (EVENT | {"event": "daemon.stopping"}, ["required:reason"]),
+        (EVENT | {"event": "config.loaded"}, ["required:file"]),
+        (EVENT | {"event": "config.reload_unchecked"}, ["required:error"]),
+        (EVENT | {"event": "reconcile.started"}, ["required:project"]),
+        (
+            EVENT
+            | {"event": "reconcile.finished", "project": "alpha", "decision_id": "d-1"}
+            | {"actions": "2", "phase": {"M1": "done"}, "dry_run": False, "duration_ms": 5.0},
+            ["actions:type"],
+        ),
+        (
+            EVENT | {"event": "reconcile.finished", "project": "alpha", "decision_id": "d-1"},
+            ["required:actions", "required:dry_run", "required:duration_ms", "required:phase"],
+        ),
+        (
+            EVENT | {"event": "reconcile.failed", "project": "alpha"},
+            ["required:error"],
+        ),
+        (
+            EVENT
+            | {"event": "reconcile.abandoned", "project": "alpha", "duration_ms": 5.0}
+            | {"stage": "deciding"},
+            ["stage:enum"],
+        ),
+        (
+            EVENT | {"event": "reconcile.abandoned", "project": "alpha", "stage": "acting"},
+            ["required:duration_ms"],
+        ),
     ],
     ids=[
         "no event",
@@ -415,6 +444,16 @@ EVENT = {"ts": CREATED_TS, "level": "info", "event": "x.y", "msg": "hello"}
         "call_failed without reason",
         "breaker.opened without cooldown",
         "config.reloaded without changes",
+        "daemon.started without projects",
+        "daemon.stopping without reason",
+        "config.loaded without file",
+        "config.reload_unchecked without error",
+        "reconcile.started without project",
+        "reconcile.finished with a text for actions",
+        "reconcile.finished without its fields",
+        "reconcile.failed without error",
+        "reconcile.abandoned at an unknown stage",
+        "reconcile.abandoned without duration",
     ],
 )
 def test_the_schema_refuses_a_line(line: dict[str, Any], refused_by: list[str]) -> None:
@@ -467,6 +506,19 @@ def test_the_schema_refuses_a_line(line: dict[str, Any], refused_by: list[str]) 
         EVENT | {"event": "breaker.opened", "peer": "tracker", "failures": 3, "cooldown_s": 60.0},
         EVENT | {"event": "breaker.closed", "peer": "tracker"},
         EVENT | {"event": "config.reloaded", "changes": []},
+        EVENT | {"event": "daemon.started", "projects": ["alpha", "beta"]},
+        EVENT | {"event": "daemon.stopping", "reason": "SIGTERM"},
+        EVENT | {"event": "config.loaded", "file": "/etc/orchestrator/config.toml"},
+        EVENT | {"event": "config.reload_unchecked", "error": "jira did not answer: timeout"},
+        EVENT | {"event": "reconcile.started", "project": "alpha"},
+        EVENT
+        | {"event": "reconcile.finished", "project": "alpha", "decision_id": "d-1"}
+        | {"actions": 2, "phase": {"M1": "done"}, "dry_run": False, "duration_ms": 5.0},
+        EVENT | {"event": "reconcile.failed", "project": "alpha", "error": "timeout"},
+        EVENT
+        | {"event": "reconcile.abandoned", "project": "alpha", "stage": "acting"}
+        | {"duration_ms": 5.0},
+        EVENT | {"event": "project.paused", "project": "alpha", "until": None},
     ],
     ids=[
         "common fields",
@@ -479,6 +531,15 @@ def test_the_schema_refuses_a_line(line: dict[str, Any], refused_by: list[str]) 
         "breaker.opened",
         "breaker.closed",
         "config.reloaded",
+        "daemon.started",
+        "daemon.stopping",
+        "config.loaded",
+        "config.reload_unchecked",
+        "reconcile.started",
+        "reconcile.finished",
+        "reconcile.failed",
+        "reconcile.abandoned",
+        "project.paused of a manual pause",
     ],
 )
 def test_the_schema_accepts_a_line(line: dict[str, Any]) -> None:
