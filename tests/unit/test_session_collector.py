@@ -199,7 +199,9 @@ async def test_a_secret_in_the_output_and_in_the_meta_is_written_redacted(
         ALPHA, dataclasses.replace(session.running, argv=("run", f"--token={SECRET}"))
     )
 
-    await session.collector.collect(ALPHA, session.store.attempts(ALPHA)[0])
+    await session.collector.collect(
+        ALPHA, session.store.attempts(ALPHA)[0], sidecar_ready_duration=None
+    )
 
     assert session.read("output.log") == "2026-10-15T14:00:00Z key [redacted]\n"
     assert json.loads(session.read("meta.json"))["argv"] == ["run", "--token=[redacted]"]

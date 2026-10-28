@@ -16,11 +16,13 @@ from orchestrator.core.model.output import ParsedOutput, Usage, UsageLimitNotice
 from orchestrator.core.model.values import Attempt
 from orchestrator.core.ports.engine import ContainerRole, NoSuchContainer
 from orchestrator.parsers import ParserSettings
+from orchestrator.redaction import Redactor
 from support.collecting import DIRECTORY, PLAIN, STREAM_JSON, Setup, a_session
 from support.fakes import FakeEngine
 from support.records import ALPHA, ALPHA_10, NOW, SESSION
 from support.stream_lines import line, rate_limit, result, stamped, tool_call, tool_result
 
+SECRET = "s3cret-token"
 BUILDS = ParserSettings(build_patterns=(r"mvnw .*verify",))
 EMPTY_PARSED: dict[str, Any] = {
     "final_message": None,
@@ -62,9 +64,25 @@ def metrics_of(session: Setup) -> AttemptMetrics:
     return found.metrics
 
 
-def parsed_log(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+def parsed_log(caplog: pytest.LogCaptureFixture) -> tuple[int, dict[str, Any]]:
+    """The level and the fields of the one `session.parsed` line."""
     [found] = [r for r in caplog.records if r.getMessage() == "session.parsed"]
-    return found
+    keys = ("event", "project", "session", "attempt", "format", "partial", "skipped_lines")
+    return found.levelno, {key: found.__dict__[key] for key in keys}
+
+
+def parsed_line(
+    level: int, output_format: str, *, partial: bool = False, skipped_lines: int = 0
+) -> tuple[int, dict[str, Any]]:
+    return level, {
+        "event": "session.parsed",
+        "project": "alpha",
+        "session": "ALPHA-10",
+        "attempt": "1",
+        "format": output_format,
+        "partial": partial,
+        "skipped_lines": skipped_lines,
+    }
 
 
 async def test_the_final_message_and_figures_of_a_stream_json_output_are_on_the_attempt(
@@ -136,7 +154,7 @@ async def test_a_profile_no_longer_configured_is_parsed_as_plain(
     collected = await session.collect()
 
     assert collected.output == ParsedOutput()
-    assert parsed_log(caplog).__dict__["format"] == "plain"
+    assert parsed_log(caplog) == parsed_line(logging.INFO, "plain")
 
 
 async def test_the_profile_of_the_attempt_chooses_the_format_among_the_configured_ones(
@@ -153,7 +171,7 @@ async def test_the_profile_of_the_attempt_chooses_the_format_among_the_configure
     collected = await session.collect()
 
     assert collected.output == ParsedOutput()
-    assert parsed_log(caplog).__dict__["format"] == "plain"
+    assert parsed_log(caplog) == parsed_line(logging.INFO, "plain")
 
 
 async def test_the_parsed_output_is_written_to_parsed_json(tmp_path: Path) -> None:
@@ -285,13 +303,9 @@ async def test_an_output_whose_every_line_fails_to_parse_counts_them_all_and_war
 
     assert collected.output == ParsedOutput(partial=True, skipped_lines=3)
     assert metrics_of(session) == AttemptMetrics(partial=True, wall_time_s=9000.0, skipped_lines=3)
-    found = parsed_log(caplog)
-    assert (found.levelno, found.__dict__["format"], found.__dict__["partial"]) == (
-        logging.WARNING,
-        "claude-stream-json",
-        True,
+    assert parsed_log(caplog) == parsed_line(
+        logging.WARNING, "claude-stream-json", partial=True, skipped_lines=3
     )
-    assert found.__dict__["skipped_lines"] == 3
 
 
 async def test_a_parsed_output_is_logged_at_info_with_its_format_and_figures(
@@ -302,20 +316,7 @@ async def test_a_parsed_output_is_logged_at_info_with_its_format_and_figures(
 
     await session.collect()
 
-    found = parsed_log(caplog)
-    assert (found.name, found.levelno) == ("orchestrator.sessions.collector", logging.INFO)
-    assert {
-        key: found.__dict__[key]
-        for key in ("event", "project", "session", "attempt", "format", "partial", "skipped_lines")
-    } == {
-        "event": "session.parsed",
-        "project": "alpha",
-        "session": "ALPHA-10",
-        "attempt": "1",
-        "format": "claude-stream-json",
-        "partial": False,
-        "skipped_lines": 0,
-    }
+    assert parsed_log(caplog) == parsed_line(logging.INFO, "claude-stream-json")
 
 
 async def test_a_line_of_an_unknown_type_is_neither_skipped_nor_warned(
@@ -330,8 +331,47 @@ async def test_a_line_of_an_unknown_type_is_neither_skipped_nor_warned(
 
     await session.collect()
 
-    found = parsed_log(caplog)
-    assert (found.levelno, found.__dict__["skipped_lines"]) == (logging.INFO, 0)
+    assert parsed_log(caplog) == parsed_line(logging.INFO, "claude-stream-json")
+
+
+async def test_the_metrics_are_stored_before_the_attempt_moves_to_collecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = await a_session(tmp_path)
+
+    def crash(*_: object) -> None:
+        raise RuntimeError("the daemon died here")
+
+    monkeypatch.setattr(session.store, "save_attempt", crash)
+
+    with pytest.raises(RuntimeError, match="the daemon died here"):
+        await session.collect()
+
+    assert session.store.metrics_of_ticket(ALPHA_10) == (
+        AttemptWithMetrics(
+            attempt=session.running,
+            metrics=AttemptMetrics(partial=False, wall_time_s=9000.0),
+        ),
+    )
+
+
+async def test_a_secret_in_the_output_is_redacted_in_the_parsed_output_and_parsed_json(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(
+        tmp_path,
+        FakeEngine(output=[stamped(f"quota exhausted for {SECRET}")]),
+        redactor=Redactor(frozenset({SECRET}), ()),
+        parser_settings=ParserSettings(usage_limit_patterns=("quota exhausted",)),
+    )
+
+    collected = await session.collect()
+
+    redacted = UsageLimitNotice(message="quota exhausted for [redacted]")
+    assert collected.output == ParsedOutput(usage_limit=redacted)
+    assert json.loads(session.read("parsed.json")) == EMPTY_PARSED | {
+        "usage_limit": {"message": "quota exhausted for [redacted]", "reset_at": None}
+    }
 
 
 async def test_nothing_is_parsed_nor_measured_when_the_follow_fails(tmp_path: Path) -> None:

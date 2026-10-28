@@ -137,7 +137,7 @@ async def test_the_output_and_the_exit_code_are_kept_after_the_containers_are_go
     await collection.engine.start(spec_of(session, server_image, role=ContainerRole.SIDECAR))
     await collection.engine.start(spec_of(session, runner_image))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert without_timestamps(lines_of(collection.directory / "output.log")) == [
         "line one",
@@ -153,7 +153,7 @@ async def test_a_runner_exiting_with_3_gives_an_exit_file_holding_3(
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], env={"EXIT_CODE": "3"}))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert (collection.directory / "exit").read_text() == "3\n"
 
@@ -163,7 +163,7 @@ async def test_a_runner_printing_no_line_gives_an_empty_output_and_its_exit_code
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], ("sh", "-c", "exit 4")))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert (
         (collection.directory / "output.log").read_bytes(),
@@ -180,7 +180,7 @@ async def test_the_output_on_the_error_stream_is_kept_too_with_its_timestamp(
     script = "echo on-out; sleep 1; echo on-err >&2"
     await collection.engine.start(spec_of(collection.session, images[0], ("sh", "-c", script)))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     lines = lines_of(collection.directory / "output.log")
     assert without_timestamps(lines) == ["on-out", "on-err"]
@@ -192,7 +192,7 @@ async def test_after_collection_the_store_holds_the_attempt_collecting_and_the_m
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], env={"EXIT_CODE": "3"}))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     [stored] = SqliteStore(collection.conn, Redactor(frozenset(), ()), FakeClock()).attempts(ALPHA)
     ended_at = FakeClock().now()

@@ -57,7 +57,7 @@ class SessionCollector:
         project: ProjectId,
         running: AttemptRecord,
         *,
-        sidecar_ready_duration: timedelta | None = None,
+        sidecar_ready_duration: timedelta | None,
     ) -> AttemptRecord:
         session, attempt = running.session, running.attempt
         with self._files.open_output_writer(session, attempt) as write:
@@ -70,6 +70,9 @@ class SessionCollector:
         metrics = measure(
             parsed, self._store.transitions(session, attempt), now, sidecar_ready_duration
         )
+        # The metrics go first: a crash after the attempt is `collecting` would leave it with none,
+        # and nothing redoes the collection of an attempt in that state.
+        self._store.save_metrics(session, attempt, metrics)
         collecting = dataclasses.replace(
             running,
             state=AttemptState.COLLECTING,
@@ -83,7 +86,6 @@ class SessionCollector:
         self._store.record_transition(
             session, attempt, AttemptState.COLLECTING, now, "container exited"
         )
-        self._store.save_metrics(session, attempt, metrics)
         await self._remove_both(session)
         return collecting
 
