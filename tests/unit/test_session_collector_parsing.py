@@ -353,6 +353,10 @@ async def test_the_metrics_are_stored_before_the_attempt_moves_to_collecting(
             metrics=AttemptMetrics(partial=False, wall_time_s=9000.0),
         ),
     )
+    assert session.store.attempts(ALPHA) == (session.running,)
+    assert [step.to_state for step in session.store.transitions(SESSION, Attempt(1))] == [
+        AttemptState.RUNNING
+    ]
 
 
 async def test_a_secret_in_the_output_is_redacted_in_the_parsed_output_and_parsed_json(
@@ -369,6 +373,8 @@ async def test_a_secret_in_the_output_is_redacted_in_the_parsed_output_and_parse
 
     redacted = UsageLimitNotice(message="quota exhausted for [redacted]")
     assert collected.output == ParsedOutput(usage_limit=redacted)
+    [stored] = session.store.attempts(ALPHA)
+    assert stored.output == ParsedOutput(usage_limit=redacted)
     assert json.loads(session.read("parsed.json")) == EMPTY_PARSED | {
         "usage_limit": {"message": "quota exhausted for [redacted]", "reset_at": None}
     }

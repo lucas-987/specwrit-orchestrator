@@ -12,7 +12,7 @@ from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.values import ProjectId, SessionId
 from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuchContainer
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.store import NoSuchAttempt, Store
+from orchestrator.core.ports.store import Store
 from orchestrator.parsers import ParserSettings, parser_for
 from orchestrator.sessions.files import SessionFiles
 from orchestrator.sessions.measures import measure
@@ -114,10 +114,8 @@ class SessionCollector:
         """A stop writes its cause while the follow holds the record it started with: the cause
         is read again, so that saving the collected attempt does not erase it."""
         stored = {(one.session, one.attempt): one for one in self._store.attempts(project)}
-        try:
-            return stored[(running.session, running.attempt)].stop_cause
-        except KeyError:
-            raise NoSuchAttempt(running.session, running.attempt) from None
+        # `save_metrics` ran first and refused an attempt the store does not hold.
+        return stored[(running.session, running.attempt)].stop_cause
 
     async def _remove_both(self, session: SessionId) -> None:
         """Both removals are attempted whatever the first does; the first error is raised."""
