@@ -18,6 +18,8 @@ def measure(
     """The preparation lasts from `preparing` to `starting`, the wall time from `running` to the
     collection; a duration whose start was not recorded is unknown. A clock that stepped back
     gives 0, never a negative figure the store would refuse."""
+    # Transitions come oldest first; walking them backwards lets the earliest entry into a state
+    # overwrite the later ones, so a state entered twice counts from its first entry.
     entered = {transition.to_state: transition.at for transition in reversed(transitions)}
     preparing = entered.get(AttemptState.PREPARING)
     starting = entered.get(AttemptState.STARTING)

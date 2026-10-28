@@ -71,6 +71,19 @@ def test_a_clock_that_stepped_back_never_gives_a_negative_duration() -> None:
     assert (metrics.prepare_duration_s, metrics.wall_time_s) == (0.0, 0.0)
 
 
+def test_a_state_entered_twice_counts_from_its_first_entry() -> None:
+    entered_twice = (
+        transition(1, AttemptState.PREPARING, T0),
+        transition(2, AttemptState.STARTING, T0 + timedelta(seconds=10)),
+        transition(3, AttemptState.RUNNING, T0 + timedelta(seconds=20)),
+        transition(4, AttemptState.RUNNING, T0 + timedelta(seconds=50)),
+    )
+
+    metrics = measure(ParsedOutput(), entered_twice, COLLECTED, None)
+
+    assert metrics.wall_time_s == 1780.0
+
+
 def test_every_figure_of_the_parsed_output_is_carried_over() -> None:
     reset = datetime(2026, 10, 20, tzinfo=UTC)
     parsed = ParsedOutput(
