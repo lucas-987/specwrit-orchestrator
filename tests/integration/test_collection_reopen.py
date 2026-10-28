@@ -7,8 +7,9 @@ from pathlib import Path
 from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.core.model.attempts import AttemptState
-from orchestrator.core.model.decision import PauseProject
-from orchestrator.core.model.output import UsageLimitNotice
+from orchestrator.core.model.decision import Notify, PauseProject, RecordOutcome, Severity
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice
+from orchestrator.core.model.values import Attempt, SessionId, TicketKey
 from orchestrator.core.ports.engine import ContainerRole
 from orchestrator.core.rules.decide import decide
 from orchestrator.parsers import ParserSettings
@@ -49,7 +50,7 @@ async def test_a_usage_limit_collected_before_the_store_was_reopened_pauses_the_
         profiles=STREAM_JSON,
         parser_settings=ParserSettings(),
     )
-    await collector.collect(snapshot.project, running)
+    await collector.collect(snapshot.project, running, sidecar_ready_duration=None)
     first.close()
 
     second = open_store(tmp_path / "state")
@@ -58,9 +59,32 @@ async def test_a_usage_limit_collected_before_the_store_was_reopened_pauses_the_
     finally:
         second.close()
 
-    assert stored.output is not None
-    assert stored.output.usage_limit == UsageLimitNotice(
-        message="rate limit rejected: five_hour", reset_at=RESET
+    assert stored.output == ParsedOutput(
+        usage_limit=UsageLimitNotice(message="rate limit rejected: five_hour", reset_at=RESET)
     )
     actions = decide(dataclasses.replace(snapshot, attempts=(stored,)), a_project_config()).actions
-    assert [a.until for a in actions if isinstance(a, PauseProject)] == [RESET]
+    assert actions == (
+        RecordOutcome(
+            rule="attempt.collect",
+            reason="ALPHA-10-a1 ended usage_limited",
+            ticket=TicketKey("ALPHA-10"),
+            session=SessionId("ALPHA-10"),
+            attempt=Attempt(1),
+            outcome=AttemptState.USAGE_LIMITED,
+            tracker_actions=(),
+        ),
+        PauseProject(
+            rule="project.pause",
+            reason=f"ALPHA-10-a1 ended usage_limited: paused until {RESET.isoformat()}",
+            until=RESET,
+        ),
+        Notify(
+            rule="project.paused",
+            reason="ALPHA-10-a1 ended usage_limited",
+            event="project.paused",
+            severity=Severity.WARNING,
+            subject="alpha:usage_limit",
+            one_time=False,
+            message=f"alpha is paused until {RESET.isoformat()}: usage limit reached",
+        ),
+    )

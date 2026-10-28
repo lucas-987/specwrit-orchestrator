@@ -46,6 +46,8 @@ class SessionFiles:
     def read_output(self, session: SessionId, attempt: Attempt) -> list[str]:
         """The lines of `output.log`, as written: redacted, each with its container timestamp."""
         path = self.directory(session, attempt) / OUTPUT
+        # The writer ends every line with "\n", so the last piece of the split is empty. A file cut
+        # in the middle of a line by a crash would lose that partial line here.
         with path.open(encoding="utf-8", newline="") as file:
             return file.read().split("\n")[:-1]
 
