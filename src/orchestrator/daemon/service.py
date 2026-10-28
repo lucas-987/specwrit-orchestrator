@@ -1,5 +1,7 @@
 """What the daemon tells the service manager (`sd_notify`)."""
 
+from collections.abc import Mapping
+from datetime import timedelta
 from typing import Protocol
 
 import sdnotify
@@ -41,3 +43,15 @@ class SdNotifyService(ServiceManager):
 
 def system_service() -> ServiceManager:
     return SdNotifyService(sdnotify.SystemdNotifier())
+
+
+DEFAULT_WATCHDOG_INTERVAL = timedelta(seconds=10)
+
+
+def watchdog_interval(environ: Mapping[str, str]) -> timedelta:
+    """Half the watchdog timeout the service manager gave in `WATCHDOG_USEC`, which is how often
+    `WATCHDOG=1` has to be sent; ten seconds when it set none."""
+    microseconds = environ.get("WATCHDOG_USEC", "")
+    if microseconds.isdigit() and int(microseconds) > 0:
+        return timedelta(microseconds=int(microseconds)) / 2
+    return DEFAULT_WATCHDOG_INTERVAL
