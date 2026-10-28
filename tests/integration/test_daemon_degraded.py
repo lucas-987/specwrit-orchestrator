@@ -222,11 +222,14 @@ async def test_nothing_starts_before_the_tracker_mapping_is_validated(
 
     assert [action.ticket for action in started(rig, 1)] == [ALPHA_10]
     assert tracker.read == ["ALPHA"]
+    assert tracker.checks == 3
 
 
+@pytest.mark.scenario("M3-S41")
 async def test_a_mapping_the_tracker_refuses_keeps_the_project_degraded_and_logs_its_problems(
     tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A refused tracker mapping degrades the project at startup."""
     tracker = Outage()
     tracker.projects["ALPHA"] = workflow(statuses=STATUSES_WITHOUT_READY)
     with_ready_ticket(tracker)
@@ -259,11 +262,20 @@ async def test_a_mapping_the_tracker_refuses_keeps_the_project_degraded_and_logs
     tracker.projects["ALPHA"] = workflow()
     rig.clock.advance(INTERVAL)
     await until(lambda: rig.decided(ALPHA) == 1)
+    await until(lambda: len(outbox(rig)) == 2)
+    assert outbox(rig)[1] == (
+        "project.recovered",
+        "alpha:mapping_invalid",
+        Severity.INFO,
+        "alpha recovered",
+    )
+    assert started(rig, 0) == []
+    rig.clock.advance(INTERVAL)
+    await until(lambda: rig.decided(ALPHA) == 2)
     await rig.stop()
 
-    assert [event for event, *_ in outbox(rig)] == ["project.degraded", "project.recovered"]
-    assert outbox(rig)[1][1] == "alpha:mapping_invalid"
-    assert started(rig, 0) == []
+    assert [action.ticket for action in started(rig, 1)] == [ALPHA_10]
+    assert len(rig.engine.started) == 1
 
 
 @pytest.mark.scenario("M3-S05")
@@ -303,9 +315,11 @@ async def test_a_code_host_outage_only_stops_publishing_and_finishing(
     assert outbox(rig)[0][:2] == ("milestone.started", "alpha:M4")
 
 
+@pytest.mark.scenario("M3-S40")
 async def test_code_host_outages_lasting_the_threshold_degrade_the_project(
     tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A sustained code host outage degrades the project and recovery resumes starts."""
     tracker = Outage()
     code_host = CodeHostOutage(down=True)
     rig = a_rig(
@@ -313,33 +327,44 @@ async def test_code_host_outages_lasting_the_threshold_degrade_the_project(
         minimal_toml,
         tracker=tracker,
         code_host=code_host,
-        extra="[health]\ndegraded_after = 2\n",
+        extra="[health]\ndegraded_after = 3\n",
     )
     tracker.milestones_of = {
         "ALPHA": [TrackedMilestone(key=Milestone("M1"), issue=TicketKey("ALPHA-900"), tickets=())]
     }
     rig.run()
     await until(lambda: rig.decided(ALPHA) == 1)
-    assert outbox(rig) == []
-    rig.clock.advance(INTERVAL)
-    await until(lambda: rig.decided(ALPHA) == 2)
-
-    assert outbox(rig) == [
-        (
-            "project.degraded",
-            "alpha:codehost_unreachable",
-            Severity.CRITICAL,
-            "alpha is degraded (codehost_unreachable): the code host did not answer",
-        )
-    ]
-
+    notifications = [outbox(rig)]
+    for _ in range(2, 6):
+        rig.clock.advance(INTERVAL)
+        await until(lambda: rig.decided(ALPHA) == len(notifications) + 1)
+        notifications.append(outbox(rig))
+    degraded = (
+        "project.degraded",
+        "alpha:codehost_unreachable",
+        Severity.CRITICAL,
+        "alpha is degraded (codehost_unreachable): the code host did not answer",
+    )
+    assert notifications == [[], [], [degraded], [degraded], [degraded]]
     with_ready_ticket(tracker)
     rig.clock.advance(INTERVAL)
-    await until(lambda: rig.decided(ALPHA) == 3)
-    await rig.stop()
-
-    assert started(rig, 2) == []
+    await until(lambda: rig.decided(ALPHA) == 6)
+    assert started(rig, 5) == []
     assert rig.engine.calls == []
+    code_host.down = False
+    rig.clock.advance(INTERVAL)
+    await until(lambda: rig.decided(ALPHA) == 7)
+    await until(lambda: len(outbox(rig)) == 2)
+    assert outbox(rig) == [
+        degraded,
+        ("project.recovered", "alpha:codehost_unreachable", Severity.INFO, "alpha recovered"),
+    ]
+    assert started(rig, 6) == []
+    rig.clock.advance(INTERVAL)
+    await until(lambda: rig.decided(ALPHA) == 8)
+    await rig.stop()
+    assert [action.ticket for action in started(rig, 7)] == [ALPHA_10]
+    assert len(rig.engine.started) == 1
 
 
 async def test_a_mapping_check_that_takes_longer_than_a_reconcile_degrades_the_project_at_once(
@@ -568,14 +593,25 @@ async def test_a_mapping_found_invalid_at_a_reconcile_degrades_the_project_at_th
     await failed_reconciles(caplog, 3)
     await rig.stop()
 
-    [(event, subject, severity, message)] = outbox(rig)
-    assert (event, subject, severity) == (
-        "project.degraded",
-        "alpha:mapping_invalid",
-        Severity.CRITICAL,
+    problems = (
+        'tracker.states.ready_to_pick: unknown reference: "Ready" does not exist in "ALPHA"; '
+        'tracker.states.changes_to_address: unknown reference: "Changes Requested" does not exist '
+        'in "ALPHA"'
     )
-    assert message.startswith("alpha is degraded (mapping_invalid): tracker.states.ready_to_pick")
-    assert events(caplog, "reconcile.failed")[2]["project"] == "alpha"
+    assert outbox(rig) == [
+        (
+            "project.degraded",
+            "alpha:mapping_invalid",
+            Severity.CRITICAL,
+            f"alpha is degraded (mapping_invalid): {problems}",
+        )
+    ]
+    assert events(caplog, "reconcile.failed")[2] == {
+        "level": "error",
+        "event": "reconcile.failed",
+        "project": "alpha",
+        "error": problems,
+    }
 
 
 async def test_a_reconcile_abandoned_while_acting_counts_as_a_failed_reconcile(
