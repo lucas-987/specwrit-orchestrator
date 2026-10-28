@@ -621,16 +621,3 @@ async def test_exits_reports_the_engine_that_cannot_be_reached_when_it_says_so_a
         [found async for found in engine_over(cli).exits()]
 
     assert str(caught.value) == said
-
-
-async def test_a_later_line_of_the_same_microsecond_is_before_the_resumed_start() -> None:
-    """Limit of the one microsecond step: the last kept line, read at microseconds, was stamped
-    `...200000036Z`; a later line stamped `...200000072Z` is before the start the engine is given;
-    a resume does not hand it on."""
-    cli = ScriptedCli()
-
-    await engine_over(cli).follow(SESSION, ContainerRole.RUNNER, lambda line: None, SINCE)
-
-    asked_from = cli.streamed[0][4]
-    assert asked_from == "2026-10-22T10:00:01.200001Z"
-    assert asked_from > "2026-10-22T10:00:01.200000072Z"

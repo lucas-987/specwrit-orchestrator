@@ -125,13 +125,15 @@ class DockerEngine(ContainerEngine):
             "{{json .}}",
         ]
         try:
-            with _engine_errors(None):
-                async with aclosing(self._cli.stream(arguments)) as lines:
-                    async for line in lines:
-                        if (found := _exit_or_unreachable(line)) is not None:
-                            yield found
+            async with aclosing(self._cli.stream(arguments)) as lines:
+                async for line in lines:
+                    if (found := _exit_or_unreachable(line)) is not None:
+                        yield found
         except CommandFailed as failed:
-            raise EngineUnavailable(str(failed)) from failed
+            unreachable = any(text in failed.stderr for text in _UNREACHABLE)
+            raise EngineUnavailable(
+                failed.stderr.strip() if unreachable else str(failed)
+            ) from failed
         raise EngineUnavailable("docker events ended: the engine stopped answering")
 
     async def _stream(
@@ -177,13 +179,13 @@ def _exit_or_unreachable(line: str) -> RunnerExit | None:
 
 
 @contextmanager
-def _engine_errors(absent: NoSuchContainer | None) -> Iterator[None]:
+def _engine_errors(absent: NoSuchContainer) -> Iterator[None]:
     try:
         yield
     except CommandFailed as failed:
         if any(text in failed.stderr for text in _UNREACHABLE):
             raise EngineUnavailable(failed.stderr.strip()) from failed
-        if absent is not None and _ABSENT in failed.stderr:
+        if _ABSENT in failed.stderr:
             raise absent from failed
         raise
 
