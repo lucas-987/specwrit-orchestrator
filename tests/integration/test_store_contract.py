@@ -230,6 +230,63 @@ def test_the_first_attempt_of_a_session_cannot_be_numbered_above_one(store: Stor
     assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(2))
 
 
+def test_a_rebuilt_attempt_keeps_its_number_though_the_earlier_ones_are_lost(
+    store: Store,
+) -> None:
+    store.save_rebuilt_attempt(ALPHA, record(3))
+
+    assert store.attempts(ALPHA) == (record(3),)
+
+
+def test_the_numbers_after_a_rebuilt_attempt_grow_by_one(store: Store) -> None:
+    store.save_rebuilt_attempt(ALPHA, record(3, state=AttemptState.FAILED))
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_attempt(ALPHA, record(5))
+    store.save_attempt(ALPHA, record(4))
+
+    assert str(caught.value) == (
+        "attempt 5 of the session ALPHA-10 cannot be saved: the next attempt is 4"
+    )
+    assert [a.attempt for a in store.attempts(ALPHA)] == [Attempt(3), Attempt(4)]
+
+
+@pytest.mark.parametrize("number", [1, 2], ids=["below the last", "the last"])
+def test_a_rebuilt_attempt_not_above_the_last_of_its_session_is_refused_and_replaces_nothing(
+    store: Store, number: int
+) -> None:
+    store.save_attempt(ALPHA, record(1, state=AttemptState.FAILED))
+    store.save_attempt(ALPHA, record(2, state=AttemptState.FAILED))
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_rebuilt_attempt(ALPHA, record(number, outcome_reason="rebuilt"))
+
+    assert str(caught.value) == (
+        f"attempt {number} of the session ALPHA-10 cannot be saved: the last attempt is 2"
+    )
+    assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(number))
+    assert store.attempts(ALPHA) == (
+        record(1, state=AttemptState.FAILED),
+        record(2, state=AttemptState.FAILED),
+    )
+
+
+def test_a_rebuilt_attempt_cannot_be_active_beside_another_one_of_its_milestone(
+    store: Store,
+) -> None:
+    store.save_attempt(ALPHA, record(1))
+    other = record(3, session=SessionId("ALPHA-11"), ticket=ALPHA_11)
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_rebuilt_attempt(ALPHA, other)
+
+    assert str(caught.value) == (
+        "attempt 3 of the session ALPHA-11 cannot be saved: "
+        "the attempt ALPHA-10-a1 of the milestone M1 is still active"
+    )
+    assert store.attempts(ALPHA) == (record(1),)
+
+
 def test_a_second_attempt_of_a_milestone_cannot_start_while_one_is_active(store: Store) -> None:
     store.save_attempt(ALPHA, record(1))
     other = record(1, session=SessionId("ALPHA-11"), ticket=ALPHA_11)

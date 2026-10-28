@@ -181,15 +181,29 @@ class SqliteStore(Store):
                 self._check_milestone_free(project, record)
             self._conn.execute(_UPSERT_ATTEMPT, values)
 
+    def save_rebuilt_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
+        values = self._attempt_values(project, record)
+        with self._write():
+            last = self._last_attempt(record)
+            if record.attempt.number <= last:
+                raise AttemptRefused(record.session, record.attempt, f"the last attempt is {last}")
+            if not record.state.is_terminal:
+                self._check_milestone_free(project, record)
+            self._conn.execute(_UPSERT_ATTEMPT, values)
+
     def _check_number(self, record: AttemptRecord) -> None:
         if self._conn.execute("SELECT 1 FROM attempt WHERE id = ?", (record.id,)).fetchone():
             return
+        last = self._last_attempt(record)
+        if record.attempt.number != last + 1:
+            raise AttemptRefused(record.session, record.attempt, f"the next attempt is {last + 1}")
+
+    def _last_attempt(self, record: AttemptRecord) -> int:
         (last,) = self._conn.execute(
             "SELECT COALESCE(MAX(attempt), 0) FROM attempt WHERE session = ?",
             (str(record.session),),
         ).fetchone()
-        if record.attempt.number != last + 1:
-            raise AttemptRefused(record.session, record.attempt, f"the next attempt is {last + 1}")
+        return int(last)
 
     def _check_milestone_free(self, project: ProjectId, record: AttemptRecord) -> None:
         terminal = ", ".join(f"'{state.value}'" for state in AttemptState if state.is_terminal)

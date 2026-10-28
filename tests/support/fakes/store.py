@@ -41,13 +41,26 @@ class FakeStore:
     def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
         key = (record.session, record.attempt)
         if key not in self._attempts:
-            last = max((n.number for s, n in self._attempts if s == record.session), default=0)
+            last = self._last_attempt(record)
             if record.attempt.number != last + 1:
                 raise AttemptRefused(
                     record.session,
                     record.attempt,
                     f"the next attempt is {last + 1}",
                 )
+        self._store(project, record)
+
+    def save_rebuilt_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
+        last = self._last_attempt(record)
+        if record.attempt.number <= last:
+            raise AttemptRefused(record.session, record.attempt, f"the last attempt is {last}")
+        self._store(project, record)
+
+    def _last_attempt(self, record: AttemptRecord) -> int:
+        return max((n.number for s, n in self._attempts if s == record.session), default=0)
+
+    def _store(self, project: ProjectId, record: AttemptRecord) -> None:
+        key = (record.session, record.attempt)
         if not record.state.is_terminal:
             for owner, other in self._attempts.values():
                 if (

@@ -92,8 +92,12 @@ class Store(Protocol):
     outcome and pending actions are stored together. A new record must be numbered one above
     the last attempt of its session (1 for the first), and a record in a non-terminal state must
     be the only one of its project's milestone: `save_attempt` raises `AttemptRefused` otherwise
-    and stores nothing. `remove_pending` drops the first pending action equal to the one given,
-    none when it is not pending; `record_tracker_refusal` adds one to the `refusals` of the
+    and stores nothing. `save_rebuilt_attempt` inserts a record rebuilt from the labels of a
+    container, whose attempt directory carries its number: the earlier attempts of the session
+    may be lost, so the number only has to be above the session's last (any number for the first
+    one), and it never replaces a stored record; the milestone rule is the same.
+    `remove_pending` drops the first pending action equal to the one given, none when it is not
+    pending; `record_tracker_refusal` adds one to the `refusals` of the
     first pending action equal to the one given (and, for a comment, keeps `status` as its
     `last_refusal`), none when it is not pending, so an action is found by the count it had when
     it was read; `remove_pending`, `record_tracker_refusal` and `record_transition` raise
@@ -116,6 +120,8 @@ class Store(Protocol):
     def attempts(self, project: ProjectId) -> tuple[AttemptRecord, ...]: ...
 
     def save_attempt(self, project: ProjectId, record: AttemptRecord) -> None: ...
+
+    def save_rebuilt_attempt(self, project: ProjectId, record: AttemptRecord) -> None: ...
 
     def remove_pending(
         self, session: SessionId, attempt: Attempt, action: TrackerAction
