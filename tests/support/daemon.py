@@ -69,7 +69,7 @@ class LiveExits(FakeEngine):
             self.pushed.task_done()
 
     async def settled(self) -> None:
-        await self.pushed.join()
+        await asyncio.wait_for(self.pushed.join(), timeout=3)
 
 
 @dataclass

@@ -1159,3 +1159,108 @@ async def test_a_later_action_failure_keeps_earlier_followers_owned_until_shutdo
     await rig.stop()
     assert engine.follow_cancelled.is_set()
     assert (engine.stopped, engine.removed) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ["before action", "final action", "finished duration"],
+    ids=["before-action", "final-action", "finished-duration"],
+)
+async def test_deadline_boundaries_and_durations_use_the_exact_monotonic_time(
+    tmp_path: Path,
+    minimal_toml: str,
+    boundary: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracker = a_ready_tracker()
+    engine = HeldEngine()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker, engine=engine)
+    instant = 0.0
+    original_observe = tracker.milestones
+    original_enqueue = SqliteStore.enqueue
+
+    async def observe(project_key: str) -> Sequence[TrackedMilestone]:
+        nonlocal instant
+        result = await original_observe(project_key)
+        if boundary == "before action":
+            instant = 10.0
+        return result
+
+    def enqueue(self: SqliteStore, *args: Any, **kwargs: Any) -> None:
+        nonlocal instant
+        original_enqueue(self, *args, **kwargs)
+        instant = 1.25 if boundary == "finished duration" else 10.0
+
+    monkeypatch.setattr(tracker, "milestones", observe)
+    monkeypatch.setattr(SqliteStore, "enqueue", enqueue)
+    with rig.store() as store:
+        with monkeypatch.context() as timing:
+            timing.setattr(asyncio.get_running_loop(), "time", lambda: instant)
+            await rig.daemon._reconcile_within("alpha", store, rig.daemon.config, 10.0, 0.0)
+        for steps in rig.daemon._steps:
+            await steps.abandon_followers()
+        assert len(store.unsent()) == (0 if boundary == "before action" else 1)
+    assert engine.calls == ([] if boundary == "before action" else ["start runner"])
+    if boundary == "finished duration":
+        assert events(caplog, "reconcile.abandoned") == []
+        assert events(caplog, "reconcile.finished") == [
+            {
+                "level": "info",
+                "event": "reconcile.finished",
+                "project": "alpha",
+                "decision_id": "d-1",
+                "actions": 2,
+                "phase": {"M1": "implementing"},
+                "dry_run": False,
+                "duration_ms": 1250.0,
+            }
+        ]
+    else:
+        assert events(caplog, "reconcile.finished") == []
+        assert events(caplog, "reconcile.abandoned") == [
+            {
+                "level": "error",
+                "event": "reconcile.abandoned",
+                "project": "alpha",
+                "stage": "acting",
+                "duration_ms": 10000.0,
+            }
+        ]
+
+
+async def test_shutdown_waits_for_a_cancelled_commands_cleanup_acknowledgement(
+    tmp_path: Path,
+    minimal_toml: str,
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    @dataclass
+    class CleaningTracker(UnreachableForChecks):
+        async def statuses(self, project_key: str) -> list[str]:
+            try:
+                return await super().statuses(project_key)
+            except asyncio.CancelledError:
+                entered.set()
+                await release.wait()
+                finished.set()
+                raise
+
+    tracker = CleaningTracker(hang=True)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    tracker.unreachable = True
+    rig.daemon.reload()
+    await until(lambda: tracker.checks_started == 1)
+    rig.daemon.stop()
+    await until(entered.is_set)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert rig.task is not None and not rig.task.done()
+    assert rig.service.calls == ["READY=1", "STATUS=running", "WATCHDOG=1"]
+    release.set()
+    assert await rig.task == 0
+    assert finished.is_set()

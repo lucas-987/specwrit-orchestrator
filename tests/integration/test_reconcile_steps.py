@@ -5,13 +5,15 @@ from pathlib import Path
 
 from orchestrator.config import load
 from orchestrator.core.model.attempts import AttemptState, StopCause
-from orchestrator.core.model.decision import StopSession
+from orchestrator.core.model.decision import Decision, RecordOutcome, StopSession
+from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, TicketKey
 from orchestrator.core.ports.engine import ContainerRole
 from orchestrator.execution.sessions import SessionSteps
-from orchestrator.reconcile.steps import session_steps
-from support.fakes import FakeEngine, FakeStore, FakeTracker, Stopped
+from orchestrator.reconcile.steps import act_on, session_steps
+from support.fakes import CommentMade, FakeEngine, FakeStore, FakeTracker, Stopped
 from support.reconcile_once import ALPHA, a_shell, config_file, fake_peers
+from support.records import record
 from support.sessions import SESSION, a_start
 
 GRACE = timedelta(seconds=90)
@@ -148,3 +150,71 @@ async def test_a_maintenance_step_runs_in_its_own_container_and_keeps_its_output
     assert {log.name: log.read_text(encoding="utf-8") for log in logs} == {
         "reset.log": "workspace reset"
     }
+
+
+async def test_act_on_defaults_build_follow_and_collect_a_real_session(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = FakeTracker()
+    tracker.add_issue(TicketKey("ALPHA-10"), "In Progress", tracker.now)
+    engine = FakeEngine(output=["finished output"], exit_code=3)
+    peers = fake_peers(tracker, engine)
+    shell = a_shell(peers)
+    store = FakeStore()
+    config = load(config_file(tmp_path, minimal_toml))
+    decision = Decision(actions=(a_start(profile="work"),), phases={})
+
+    acted = await act_on(
+        config,
+        "alpha",
+        shell,
+        peers,
+        store,
+        decision,
+        eligible_since={TicketKey("ALPHA-10"): shell.clock.now() - timedelta(seconds=7)},
+    )
+    await acted.steps.wait_until_collected()
+
+    assert acted.completed is True
+    [attempt] = store.attempts(ALPHA)
+    assert (attempt.state, attempt.exit_code, engine.calls) == (
+        AttemptState.COLLECTING,
+        3,
+        ["start runner", "follow runner", "wait runner", "remove runner", "stop sidecar"],
+    )
+    [metrics] = store.metrics_of_ticket(TicketKey("ALPHA-10"))
+    assert metrics.metrics.queue_wait_s == 7.0
+    output = tmp_path / "state" / "sessions" / "ALPHA-10-a1" / "output.log"
+    assert output.read_text(encoding="utf-8") == "finished output\n"
+
+
+async def test_act_on_defaults_send_the_collected_outcomes_tracker_action(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = FakeTracker()
+    ticket = TicketKey("ALPHA-10")
+    tracker.add_issue(ticket, "In Progress", tracker.now)
+    peers = fake_peers(tracker, FakeEngine())
+    shell = a_shell(peers)
+    store = FakeStore()
+    store.save_attempt(ALPHA, record(state=AttemptState.COLLECTING))
+    config = load(config_file(tmp_path, minimal_toml))
+    action = RecordOutcome(
+        rule="attempt.collect",
+        reason="delivered",
+        ticket=ticket,
+        session=SESSION,
+        attempt=Attempt(1),
+        outcome=AttemptState.DELIVERED,
+        tracker_actions=(
+            PostComment(issue=ticket, kind=CommentKind.REVIEW_REPLIES, text="review answered"),
+        ),
+    )
+
+    acted = await act_on(
+        config, "alpha", shell, peers, store, Decision(actions=(action,), phases={})
+    )
+
+    assert (acted.completed, tracker.written) == (True, [CommentMade(ticket, "review answered")])
+    [attempt] = store.attempts(ALPHA)
+    assert (attempt.state, attempt.pending_tracker_actions) == (AttemptState.DELIVERED, ())

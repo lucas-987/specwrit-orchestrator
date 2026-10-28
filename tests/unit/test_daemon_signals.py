@@ -23,7 +23,7 @@ class Recorder:
 async def heard_after(recorder: Recorder, number: signal.Signals) -> None:
     recorder.heard.clear()
     os.kill(os.getpid(), number)
-    await recorder.heard.wait()
+    await asyncio.wait_for(recorder.heard.wait(), timeout=3)
 
 
 async def test_each_signal_reaches_the_daemon_with_its_name() -> None:
