@@ -145,6 +145,7 @@ async def test_a_daemon_stopped_between_a_tickets_move_and_its_container_resumes
     with rig.store() as store:
         assert store.holds(ALPHA) == ()
 
+    assert engine.started == []
     rig.clock.advance(BACKOFF)
     rig.daemon.request_reconcile("alpha")
     await until(lambda: len(engine.started) == 1)
@@ -260,8 +261,13 @@ argv = ["run", "{ticket}"]
     ] == [(timedelta(seconds=90), "alpha")]
 
 
-async def test_a_dry_run_adopts_nothing(tmp_path: Path, minimal_toml: str) -> None:
+async def test_a_dry_run_adopts_nothing_and_cleans_nothing(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+) -> None:
     engine = HeldEngine()
+    engine.leave(runner_of())
+    engine.leave(runner_of("ALPHA-11"))
+    engine.leave(replace(runner_of("ALPHA-12"), role=ContainerRole.SIDECAR))
     rig = a_rig(
         tmp_path,
         minimal_toml,
@@ -270,12 +276,20 @@ async def test_a_dry_run_adopts_nothing(tmp_path: Path, minimal_toml: str) -> No
         extra="[orchestrator]\ndry_run = true\n",
     )
     given_attempt(rig, attempt(AttemptState.RUNNING))
+    finished = record(1, session=SessionId("ALPHA-11"), ticket=TicketKey("ALPHA-11"))
+    given_attempt(rig, replace(finished, state=AttemptState.FAILED, ended_at=NOW))
 
     rig.run()
     await until(lambda: rig.decided() == 1)
     await rig.stop()
 
-    assert [a.state for a in stored(rig)] == [AttemptState.RUNNING]
+    assert [(a.session, a.state) for a in stored(rig)] == [
+        (SESSION, AttemptState.RUNNING),
+        (SessionId("ALPHA-11"), AttemptState.FAILED),
+    ]
+    assert (engine.removed, engine.stopped, engine.started) == ([], [], [])
+    assert events(caplog, "session.adopted", "session.leftover_removed") == []
+    assert not engine.follow_entered.is_set()
 
 
 BETA_TOML = """
@@ -310,7 +324,16 @@ async def test_the_sessions_of_a_disabled_project_are_adopted_too(
     await until(engine.follow_entered.is_set)
     await rig.stop()
 
-    assert [e["project"] for e in events(caplog, "session.adopted")] == ["beta"]
+    assert events(caplog, "session.adopted") == [
+        {
+            "level": "info",
+            "event": "session.adopted",
+            "project": "beta",
+            "session": "BETA-1",
+            "attempt": "1",
+            "rebuilt": False,
+        }
+    ]
 
 
 async def test_an_engine_that_does_not_answer_at_start_fails_the_daemon_before_it_is_ready(
@@ -332,6 +355,9 @@ async def test_an_engine_that_does_not_answer_at_start_fails_the_daemon_before_i
 async def test_every_event_of_the_adoption_validates_against_the_log_schema(
     tmp_path: Path, minimal_toml: str
 ) -> None:
+    """The log schema is checked on every line the logger writes during the run (`json_log`);
+    the assertion names the adoption events that were produced, not their fields, which the
+    unit tests of the adopter assert."""
     engine = HeldEngine()
     engine.leave(runner_of())
     engine.leave(runner_of("ALPHA-99"))
