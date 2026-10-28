@@ -30,6 +30,7 @@ from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
 from orchestrator.execution.sessions import SessionSteps
+from orchestrator.execution.transitions import save_and_log_transition
 
 logger = logging.getLogger(__name__)
 
@@ -121,11 +122,18 @@ class _Run:
 
     async def _record_outcome(self, action: RecordOutcome) -> None:
         stored = stored_attempt(self._store, self._project, action.session, action.attempt)
-        self._store.save_attempt(
+        save_and_log_transition(
+            self._store,
+            self._clock,
             self._project,
             dataclasses.replace(
-                stored, state=action.outcome, pending_tracker_actions=action.tracker_actions
+                stored,
+                state=action.outcome,
+                pending_tracker_actions=action.tracker_actions,
+                outcome_reason=action.reason,
             ),
+            action.reason,
+            stored.state,
         )
         for tracker_action in action.tracker_actions:
             await self._send_tracker_action_or_keep_pending(

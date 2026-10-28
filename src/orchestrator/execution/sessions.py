@@ -41,6 +41,7 @@ from orchestrator.core.ports.tracker import Tracker
 from orchestrator.core.session.preparation import MaintenanceStep, Preparation, prepare
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
+from orchestrator.execution.transitions import save_and_log_transition
 from orchestrator.observation.observer import ENGINE_UNREACHABLE
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.maintenance import MaintenanceRunner
@@ -304,20 +305,7 @@ class SessionSteps:
         reason: str,
         previous: AttemptState | None,
     ) -> AttemptRecord:
-        self._store.save_attempt(project, attempt)
-        self._store.record_transition(
-            attempt.session, attempt.attempt, attempt.state, self._clock.now(), reason
-        )
-        logger.info(
-            "session.transition",
-            extra={
-                **_fields("session.transition", project, attempt),
-                "from": None if previous is None else previous.value,
-                "to": attempt.state.value,
-                "reason": reason,
-            },
-        )
-        return attempt
+        return save_and_log_transition(self._store, self._clock, project, attempt, reason, previous)
 
     def _transition_to(
         self,
