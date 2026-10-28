@@ -26,11 +26,12 @@ from support.daemon import (
     a_rig,
     actions_of,
     events,
+    json_log,
     until,
 )
 from support.fakes import FakeTracker, MoveMade
 from support.reconcile_once import ALPHA, READY_SINCE, a_ticket
-from support.records import ALPHA_10, SESSION, SUBMIT, record
+from support.records import ALPHA_10, NOW, SESSION, SUBMIT, record
 
 BETA = ProjectId("beta")
 BEFORE_START = READY_SINCE - timedelta(days=1)
@@ -290,3 +291,32 @@ async def test_an_engine_that_does_not_answer_at_start_fails_the_daemon_before_i
     assert str(caught.value) == f"adoption failed: {expected}"
     assert rig.service.calls == ["STOPPING=1"]
     assert rig.decided() == 0
+
+
+async def test_every_event_of_the_adoption_validates_against_the_log_schema(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    engine = HeldEngine()
+    engine.leave(runner_of())
+    engine.leave(runner_of("ALPHA-99"))
+    engine.leave(runner_of("ALPHA-11"))
+    rig = a_rig(tmp_path, minimal_toml, tracker=worked_tracker(), engine=engine)
+    finished = record(1, session=SessionId("ALPHA-11"), ticket=TicketKey("ALPHA-11"))
+    given_attempt(rig, replace(finished, state=AttemptState.FAILED, ended_at=NOW))
+    given_attempt(rig, attempt(AttemptState.STARTING), ALPHA)
+
+    with json_log(rig.daemon.config) as lines:
+        rig.run()
+        await until(lambda: rig.decided() == 1)
+        await rig.stop()
+
+    adoption = {
+        line["event"]
+        for line in lines()
+        if line["event"].startswith(("session.adopt", "session.leftover"))
+    }
+    assert adoption == {
+        "session.adopted",
+        "session.adoption_skipped",
+        "session.leftover_removed",
+    }
