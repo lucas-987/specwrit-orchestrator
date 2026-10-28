@@ -110,9 +110,10 @@ def polling_wait(waits: list[timedelta]) -> Wait:
 
 
 async def until(condition: Callable[[], bool]) -> None:
-    """Waits for `condition`; a test that never gets it is stopped by the test timeout."""
-    while not condition():
-        await asyncio.sleep(0.001)
+    """Waits for `condition`, failing when the outcome never arrives."""
+    async with asyncio.timeout(3):
+        while not condition():
+            await asyncio.sleep(0.001)
 
 
 def a_clock_drawing_no_jitter() -> Callable[[], float]:
