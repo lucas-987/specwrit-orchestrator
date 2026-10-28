@@ -14,7 +14,12 @@ from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.credentials import MissingCredential
 from orchestrator.adapters.tracker_jira.errors import JiraError
 from orchestrator.config import Config, Problem
-from orchestrator.config.core_view import project_config, required_containers, session_runner
+from orchestrator.config.core_view import (
+    parser_settings,
+    project_config,
+    required_containers,
+    session_runner,
+)
 from orchestrator.config.tracker_check import read_workflows, validate_against_workflows
 from orchestrator.core.model.values import ProjectId
 from orchestrator.core.ports.store import DecisionEntry, Store
@@ -157,6 +162,7 @@ def session_steps(
 ) -> SessionSteps:
     grace = config.sessions.stop_grace
     files = SessionFiles(config.orchestrator.state_dir, Redactor.from_config(config, shell.environ))
+    runner = session_runner(config, project)
     return SessionSteps(
         tracker=peers.tracker,
         engine=peers.engine,
@@ -164,11 +170,19 @@ def session_steps(
         clock=shell.clock,
         starter=SessionStarter(peers.engine, shell.clock, shell.sleep, stop_grace=grace),
         maintenance=MaintenanceRunner(peers.engine, files),
-        collector=SessionCollector(peers.engine, store, shell.clock, files, stop_grace=grace),
+        collector=SessionCollector(
+            peers.engine,
+            store,
+            shell.clock,
+            files,
+            stop_grace=grace,
+            profiles=runner.profiles,
+            parser_settings=parser_settings(config, project),
+        ),
         stop_grace=grace,
         settings={
             ProjectId(project): SessionSettings(
-                runner=session_runner(config, project),
+                runner=runner,
                 required_containers=required_containers(config, project),
             )
         },

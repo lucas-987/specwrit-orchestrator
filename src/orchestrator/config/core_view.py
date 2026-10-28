@@ -8,6 +8,7 @@ from orchestrator.config.model import Config, Runner
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.values import ProjectId
+from orchestrator.parsers import ParserSettings
 
 
 def project_config(config: Config, project_id: str) -> ProjectConfig:
@@ -66,3 +67,13 @@ def required_containers(config: Config, project_id: str) -> tuple[str, ...]:
         effective(config, project_id).settings[("preconditions", "containers")].value
     )
     return containers
+
+
+def parser_settings(config: Config, project_id: str) -> ParserSettings:
+    """The patterns the output parsers take for the project's sessions. Raises `UnknownProject`."""
+    build_patterns: tuple[str, ...] = (
+        effective(config, project_id).settings[("metrics", "build_patterns")].value
+    )
+    return ParserSettings(
+        build_patterns=build_patterns, usage_limit_patterns=config.usage_limit.extra_patterns
+    )

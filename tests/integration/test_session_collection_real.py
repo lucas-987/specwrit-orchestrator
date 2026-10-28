@@ -14,10 +14,12 @@ from orchestrator.adapters.engine_docker.cli import DockerCli
 from orchestrator.adapters.engine_docker.engine import DockerEngine
 from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
+from orchestrator.config.model import Profile
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 from orchestrator.core.ports.engine import Container, ContainerRole, ContainerSpec
 from orchestrator.core.session.preparation import MaintenanceStep
+from orchestrator.parsers import ParserSettings
 from orchestrator.redaction import Redactor
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.files import SessionFiles
@@ -86,6 +88,8 @@ def collection(session: SessionId, tmp_path: Path) -> Iterator[Collection]:
         FakeClock(),
         SessionFiles(tmp_path / "state", redactor),
         stop_grace=timedelta(seconds=1),
+        profiles={"work": Profile(image="agent-runner")},
+        parser_settings=ParserSettings(),
     )
     yield Collection(session, engine, conn, tmp_path / "state", running, collector)
     conn.close()

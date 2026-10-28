@@ -3,16 +3,23 @@
 import contextlib
 import dataclasses
 import logging
+from collections.abc import Mapping
 from datetime import timedelta
 
+from orchestrator.config.model import Profile
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState, StopCause
+from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.values import ProjectId, SessionId
 from orchestrator.core.ports.engine import ContainerEngine, ContainerRole, NoSuchContainer
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import NoSuchAttempt, Store
+from orchestrator.parsers import ParserSettings, parser_for
 from orchestrator.sessions.files import SessionFiles
+from orchestrator.sessions.measures import measure
 
 logger = logging.getLogger(__name__)
+
+PLAIN = "plain"
 
 
 class SessionCollector:
@@ -34,25 +41,41 @@ class SessionCollector:
         files: SessionFiles,
         *,
         stop_grace: timedelta,
+        profiles: Mapping[str, Profile],
+        parser_settings: ParserSettings,
     ) -> None:
         self._engine = engine
         self._store = store
         self._clock = clock
         self._files = files
         self._stop_grace = stop_grace
+        self._profiles = profiles
+        self._parser_settings = parser_settings
 
-    async def collect(self, project: ProjectId, running: AttemptRecord) -> AttemptRecord:
+    async def collect(
+        self,
+        project: ProjectId,
+        running: AttemptRecord,
+        *,
+        sidecar_ready_duration: timedelta | None = None,
+    ) -> AttemptRecord:
         session, attempt = running.session, running.attempt
         with self._files.open_output_writer(session, attempt) as write:
             await self._engine.follow(session, ContainerRole.RUNNER, write)
         code = await self._engine.wait(session, ContainerRole.RUNNER)
         self._files.write_exit(session, attempt, code)
+        parsed = self._parse(project, running)
+        self._files.write_parsed(session, attempt, parsed)
         now = self._clock.now()
+        metrics = measure(
+            parsed, self._store.transitions(session, attempt), now, sidecar_ready_duration
+        )
         collecting = dataclasses.replace(
             running,
             state=AttemptState.COLLECTING,
             exit_code=code,
             ended_at=now,
+            output=parsed,
             stop_cause=self._stored_stop_cause(project, running),
         )
         self._files.write_meta(collecting)
@@ -60,8 +83,30 @@ class SessionCollector:
         self._store.record_transition(
             session, attempt, AttemptState.COLLECTING, now, "container exited"
         )
+        self._store.save_metrics(session, attempt, metrics)
         await self._remove_both(session)
         return collecting
+
+    def _parse(self, project: ProjectId, running: AttemptRecord) -> ParsedOutput:
+        profile = self._profiles.get(running.profile)
+        output_format = PLAIN if profile is None else profile.output_format
+        parsed = parser_for(output_format, self._parser_settings)(
+            self._files.read_output(running.session, running.attempt)
+        )
+        logger.log(
+            logging.WARNING if parsed.skipped_lines else logging.INFO,
+            "session.parsed",
+            extra={
+                "event": "session.parsed",
+                "project": str(project),
+                "session": str(running.session),
+                "attempt": str(running.attempt),
+                "format": output_format,
+                "partial": parsed.partial,
+                "skipped_lines": parsed.skipped_lines,
+            },
+        )
+        return parsed
 
     def _stored_stop_cause(self, project: ProjectId, running: AttemptRecord) -> StopCause | None:
         """A stop writes its cause while the follow holds the record it started with: the cause

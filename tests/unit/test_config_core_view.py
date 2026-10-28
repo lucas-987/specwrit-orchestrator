@@ -5,12 +5,18 @@ from typing import Any
 import pytest
 
 from orchestrator.config import from_mapping
-from orchestrator.config.core_view import project_config, required_containers, session_runner
+from orchestrator.config.core_view import (
+    parser_settings,
+    project_config,
+    required_containers,
+    session_runner,
+)
 from orchestrator.config.effective import UnknownProject
 from orchestrator.config.model import Maintenance, Profile
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.values import ProjectId
+from orchestrator.parsers import ParserSettings
 
 BETA = {"tracker_key": "BETA", "repositories": ["beta", "beta-docs"]}
 
@@ -274,3 +280,36 @@ def test_a_project_requires_the_containers_of_its_own_list_else_the_global_one(
 
     assert required_containers(config, "alpha") == ("cache", "db")
     assert required_containers(config, "beta") == ("registry",)
+
+
+def test_a_project_has_no_build_nor_usage_limit_pattern_by_default(
+    minimal_config: dict[str, Any],
+) -> None:
+    assert parser_settings(from_mapping(minimal_config), "alpha") == ParserSettings()
+
+
+def test_the_parsers_read_the_global_build_and_usage_limit_patterns(
+    minimal_config: dict[str, Any],
+) -> None:
+    minimal_config["metrics"] = {"build_patterns": ["mvnw .*verify"]}
+    minimal_config["usage_limit"] = {"extra_patterns": ["quota exhausted"]}
+
+    assert parser_settings(from_mapping(minimal_config), "alpha") == ParserSettings(
+        build_patterns=("mvnw .*verify",), usage_limit_patterns=("quota exhausted",)
+    )
+
+
+def test_the_build_patterns_of_a_project_replace_the_global_ones(
+    minimal_config: dict[str, Any],
+) -> None:
+    minimal_config["metrics"] = {"build_patterns": ["mvnw .*verify"]}
+    minimal_config["projects"]["alpha"]["metrics"] = {"build_patterns": ["make test"]}
+
+    assert parser_settings(from_mapping(minimal_config), "alpha").build_patterns == ("make test",)
+
+
+def test_the_parser_settings_of_an_unknown_project_are_refused(
+    minimal_config: dict[str, Any],
+) -> None:
+    with pytest.raises(UnknownProject):
+        parser_settings(from_mapping(minimal_config), "gamma")
