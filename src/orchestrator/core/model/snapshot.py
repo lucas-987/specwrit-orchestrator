@@ -103,7 +103,11 @@ class Preconditions:
 
 @dataclass(frozen=True, kw_only=True)
 class Snapshot:
-    """`holds` maps each held ticket to its hold: a ticket is held at most once."""
+    """`holds` maps each held ticket to its hold: a ticket is held at most once.
+
+    `code_host_known` is False when the code host did not answer: the pull requests are then
+    not known, and nothing is published nor finished. `degraded` is the reason the daemon holds
+    the project degraded (the overlay that starts nothing), None when it is not."""
 
     project: ProjectId
     now: datetime
@@ -114,6 +118,8 @@ class Snapshot:
     pause: Pause | None
     kill_switch: bool
     preconditions: Preconditions
+    code_host_known: bool = True
+    degraded: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "holds", MappingProxyType(dict(self.holds)))

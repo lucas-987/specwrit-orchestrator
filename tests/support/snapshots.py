@@ -197,6 +197,8 @@ class SnapshotBuilder:
         self._pause: Pause | None = None
         self._kill_switch = False
         self._failures: list[str] = []
+        self._code_host_known = True
+        self._degraded: str | None = None
         self._milestone: _Milestone | None = None
         self._ticket: _Ticket | None = None
         self._attempt: _Attempt | None = None
@@ -392,6 +394,14 @@ class SnapshotBuilder:
         self._kill_switch = True
         return self
 
+    def code_host_unknown(self) -> Self:
+        self._code_host_known = False
+        return self
+
+    def degraded_by(self, reason: str) -> Self:
+        self._degraded = reason
+        return self
+
     def failing_precondition(self, name: str) -> Self:
         self._failures.append(name)
         return self
@@ -413,6 +423,8 @@ class SnapshotBuilder:
             pause=self._pause,
             kill_switch=self._kill_switch,
             preconditions=Preconditions(failures=tuple(self._failures)),
+            code_host_known=self._code_host_known,
+            degraded=self._degraded,
         )
 
     def _in_state(self, state: WorkflowState) -> Self:

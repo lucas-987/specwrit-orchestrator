@@ -39,7 +39,7 @@ def test_the_digest_of_a_snapshot_is_the_same_in_every_process() -> None:
 
     assert (
         snapshot_digest(snapshot)
-        == "1e2e504fc7e8a606809a23915d6689ba8ddb33dc05d822c1e6af21378a6012d2"
+        == "b2c085b15442e23d35bc522dcbe2ad0a1c4d7cdba8a49921e73766a6b4557548"
     )
 
 
@@ -48,6 +48,20 @@ def test_a_hold_changes_the_digest() -> None:
     held = given().milestone("M1").ticket("ALPHA-10").ready().held(HoldReason.ORPHAN).build()
 
     assert snapshot_digest(free) != snapshot_digest(held)
+
+
+def test_an_unknown_code_host_changes_the_digest() -> None:
+    known = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    unknown = given().milestone("M1").ticket("ALPHA-10").ready().code_host_unknown().build()
+
+    assert snapshot_digest(known) != snapshot_digest(unknown)
+
+
+def test_the_degraded_overlay_changes_the_digest() -> None:
+    free = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    degraded = given().milestone("M1").ticket("ALPHA-10").ready().degraded_by("x").build()
+
+    assert snapshot_digest(free) != snapshot_digest(degraded)
 
 
 def test_every_hold_changes_the_digest() -> None:
