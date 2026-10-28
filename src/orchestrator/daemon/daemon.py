@@ -33,8 +33,9 @@ from orchestrator.daemon.eligibility import EligibleSince
 from orchestrator.daemon.schedule import Scheduler
 from orchestrator.daemon.service import ServiceManager
 from orchestrator.daemon.signals import install_signal_handlers
-from orchestrator.execution.sessions import SessionSteps
+from orchestrator.execution.followers import Following
 from orchestrator.exit_codes import EXIT_OK
+from orchestrator.reconcile.adoption import adopt_sessions
 from orchestrator.reconcile.steps import UNUSABLE, act_on, decide_and_journal, session_steps
 from orchestrator.redaction import Redactor
 from orchestrator.runtime.shell import Shell
@@ -93,7 +94,7 @@ class Daemon:
         self._command: asyncio.Task[None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._observing: set[str] = set()
-        self._steps: list[SessionSteps] = []
+        self._steps: list[Following] = []
         self._audit: AuditLog | None = None
 
     @property
@@ -129,6 +130,8 @@ class Daemon:
         remove_handlers = install_signal_handlers(self) if self._handle_signals else None
         exits = asyncio.create_task(self._watch_exits())
         try:
+            if not config.orchestrator.dry_run:
+                await adopt_sessions(config, self._shell, store, self._steps)
             self._start(store)
             await self._serve(store)
         finally:

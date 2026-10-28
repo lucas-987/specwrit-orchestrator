@@ -246,6 +246,14 @@ async def test_inventory_lists_the_same_containers_with_their_image() -> None:
     assert cli.calls[0] == cli.calls[1]
 
 
+async def test_a_container_without_the_session_label_is_never_in_the_inventory() -> None:
+    foreign = json.dumps({"Names": "billing-db", "Image": "postgres:16", "Labels": "team=billing"})
+    unlabelled = json.dumps({"Names": "bare", "Image": "alpine", "Labels": ""})
+    cli = ScriptedCli(Completed(code=0, stdout=f"{foreign}\n{unlabelled}\n", stderr=""))
+
+    assert await engine_over(cli).inventory() == []
+
+
 async def test_running_asks_the_engine_for_the_running_names_and_keeps_the_requested_ones() -> None:
     cli = ScriptedCli(Completed(code=0, stdout="egress-proxy\nother\n", stderr=""))
 

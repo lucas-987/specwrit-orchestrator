@@ -829,7 +829,7 @@ async def test_a_stop_cancels_a_reload_that_has_not_ended(
 async def test_an_engine_that_stops_answering_is_subscribed_to_again(
     tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    rig = a_rig(tmp_path, minimal_toml, engine=FakeEngine(unreachable=True))
+    rig = a_rig(tmp_path, minimal_toml, engine=FakeEngine())
     rig.run()
     await until(lambda: len(events(caplog, "engine.exits_unavailable")) >= 2)
     await rig.stop()

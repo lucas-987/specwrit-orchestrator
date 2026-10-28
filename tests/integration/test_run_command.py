@@ -13,7 +13,7 @@ from orchestrator.adapters.store_sqlite import StoreError
 from orchestrator.cli import main
 from orchestrator.daemon.service import watchdog_interval
 from support.daemon import FakeService
-from support.fakes import FakeTracker
+from support.fakes import FakeEngine, FakeTracker
 from support.reconcile_once import a_shell, config_file, fake_peers, journal
 
 
@@ -78,6 +78,24 @@ def test_a_store_that_cannot_be_opened_exits_one(
         "",
         "cannot open the store: database unavailable\n",
         [],
+    )
+
+
+def test_sessions_that_cannot_be_adopted_exit_one_before_the_daemon_is_ready(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = config_file(tmp_path, minimal_toml)
+    service = FakeService()
+    shell = a_shell(fake_peers(engine=FakeEngine(unreachable=True)))
+
+    code = main(["run", "--config", str(config)], shell, service)
+
+    captured = capsys.readouterr()
+    assert (code, captured.out, captured.err, service.calls) == (
+        1,
+        "",
+        "adoption failed: the fake engine does not answer\n",
+        ["STOPPING=1"],
     )
 
 

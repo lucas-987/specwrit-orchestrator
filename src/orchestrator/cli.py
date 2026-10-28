@@ -12,6 +12,7 @@ from orchestrator.daemon.daemon import Daemon
 from orchestrator.daemon.service import ServiceManager, system_service, watchdog_interval
 from orchestrator.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 from orchestrator.logs import configure_logging
+from orchestrator.reconcile.adoption import AdoptionFailed
 from orchestrator.reconcile.command import reconcile_once
 from orchestrator.runtime.shell import Shell, system_shell
 
@@ -76,7 +77,7 @@ def _run(args: argparse.Namespace, shell: Shell, service: ServiceManager | None)
     )
     try:
         return asyncio.run(daemon.run())
-    except StoreError as error:
+    except (StoreError, AdoptionFailed) as error:
         print(error, file=sys.stderr)
         return EXIT_FAILED
 

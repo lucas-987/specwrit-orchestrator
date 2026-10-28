@@ -169,6 +169,7 @@ def a_rig(
     ids: Iterator[int] | None = None,
     watchdog_interval: timedelta = WATCHDOG,
     wait: Callable[[list[timedelta]], Wait] = polling_wait,
+    service: FakeService | None = None,
 ) -> Rig:
     """A daemon over the minimal configuration with the tables of `extra` merged in, reconciling
     every 3 minutes without jitter and notifying its watchdog every 10 seconds of the clock;
@@ -178,7 +179,7 @@ def a_rig(
     tracker = tracker or FakeTracker()
     engine = engine or LiveExits()
     time = clock or ManualTime()
-    service = FakeService()
+    service = service or FakeService()
     ids = ids or itertools.count(1)
     waits: list[timedelta] = []
     connects: list[tuple[Config, str, Mapping[str, str], Clock]] = []
