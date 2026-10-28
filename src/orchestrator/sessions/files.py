@@ -11,6 +11,7 @@ from typing import Any, TextIO
 from orchestrator.core.model.attempts import AttemptRecord, TicketAttempt
 from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.values import Attempt, SessionId
+from orchestrator.parsers.timestamps import split_timestamp
 from orchestrator.redaction import Redactor
 
 OUTPUT = "output.log"
@@ -50,6 +51,15 @@ class SessionFiles:
         # in the middle of a line by a crash would lose that partial line here.
         with path.open(encoding="utf-8", newline="") as file:
             return file.read().split("\n")[:-1]
+
+    def last_timestamp(self, session: SessionId, attempt: Attempt) -> datetime | None:
+        """The instant stamped on the last line kept, where a follow resumes; None when no line
+        was kept or the last one carries no timestamp."""
+        if not (self.directory(session, attempt) / OUTPUT).exists():
+            return None
+        lines = self.read_output(session, attempt)
+        stamped = split_timestamp(lines[-1]) if lines else None
+        return None if stamped is None else stamped[0]
 
     def write_exit(self, session: SessionId, attempt: Attempt, code: int) -> None:
         (self._created(session, attempt) / EXIT).write_text(f"{code}\n", encoding="utf-8")

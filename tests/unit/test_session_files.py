@@ -405,3 +405,45 @@ def test_the_parsed_output_is_written_indented_by_two_spaces_with_a_final_newlin
         '  "skipped_lines": 0\n'
         "}\n"
     )
+
+
+def test_a_session_that_wrote_nothing_has_no_last_timestamp(tmp_path: Path) -> None:
+    assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) is None
+
+
+def test_an_empty_output_has_no_last_timestamp(tmp_path: Path) -> None:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)):
+        pass
+
+    assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) is None
+
+
+def test_the_last_timestamp_is_the_instant_of_the_last_line_to_the_microsecond(
+    tmp_path: Path,
+) -> None:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)) as write:
+        write("2026-10-22T10:00:00.000000001Z one")
+        write("2026-10-22T11:00:01.123456789+01:00 two")
+
+    assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) == datetime(
+        2026, 10, 22, 10, 0, 1, 123456, tzinfo=UTC
+    )
+
+
+def test_a_last_line_that_starts_with_no_timestamp_gives_none(tmp_path: Path) -> None:
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)) as write:
+        write("2026-10-22T10:00:00.5Z one")
+        write("two")
+
+    assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) is None
+
+
+def test_a_line_cut_short_by_a_crash_is_not_the_last_line(tmp_path: Path) -> None:
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / DIRECTORY / "output.log").write_text(
+        "2026-10-22T10:00:00.5Z one\n2026-10-22T10:00:01.5Z tw"
+    )
+
+    assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) == datetime(
+        2026, 10, 22, 10, 0, 0, 500000, tzinfo=UTC
+    )

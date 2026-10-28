@@ -30,6 +30,9 @@ class SessionCollector:
     removals are attempted even when the first fails, and the first error is raised. A sidecar
     already gone is no failure. The outcome is not computed here: the next reconcile does.
 
+    The follow starts after the last line `output.log` already holds, so that a collection taken
+    up again after a restart repeats no line and misses none.
+
     The collector owns the state, exit code and end time of the attempt; it keeps the stop cause
     the store holds when it saves, since a stop writes it while the session runs."""
 
@@ -61,8 +64,9 @@ class SessionCollector:
         queue_wait: timedelta | None = None,
     ) -> AttemptRecord:
         session, attempt = running.session, running.attempt
+        since = self._files.last_timestamp(session, attempt)
         with self._files.open_output_writer(session, attempt) as write:
-            await self._engine.follow(session, ContainerRole.RUNNER, write)
+            await self._engine.follow(session, ContainerRole.RUNNER, write, since)
         code = await self._engine.wait(session, ContainerRole.RUNNER)
         self._files.write_exit(session, attempt, code)
         parsed = self._parse(project, running)

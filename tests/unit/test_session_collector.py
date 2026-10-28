@@ -45,6 +45,32 @@ async def test_the_output_and_the_exit_code_are_kept(tmp_path: Path) -> None:
     assert session.read("exit") == "3\n"
 
 
+async def test_a_collection_that_resumes_keeps_each_line_once_and_misses_none(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(tmp_path, FakeEngine(output=THREE_LINES))
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / DIRECTORY / "output.log").write_text(
+        "".join(f"{line}\n" for line in THREE_LINES[:2])
+    )
+
+    await session.collect()
+
+    assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
+
+
+async def test_a_collection_that_resumes_after_the_whole_output_adds_nothing(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(tmp_path, FakeEngine(output=THREE_LINES))
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / DIRECTORY / "output.log").write_text("".join(f"{line}\n" for line in THREE_LINES))
+
+    await session.collect()
+
+    assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
+
+
 async def test_a_runner_that_printed_nothing_leaves_an_empty_output_and_its_exit_code(
     tmp_path: Path,
 ) -> None:
