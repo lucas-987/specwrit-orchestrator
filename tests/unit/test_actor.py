@@ -1064,6 +1064,34 @@ async def test_ending_a_pause_clears_it_and_is_logged(caplog: pytest.LogCaptureF
     ]
 
 
+# --- a decision cut short
+
+
+async def test_actions_after_the_one_that_stops_the_decision_are_not_executed() -> None:
+    store = FakeStore()
+    allowed = iter([True, False])
+    decision = Decision(
+        actions=(notify(reason="first"), notify(reason="second"), notify(reason="third")),
+        phases={},
+    )
+
+    completed = await an_actor(store=store).act(ALPHA, decision, lambda: next(allowed))
+
+    assert [entry.payload.message for entry in store.unsent()] == ["first"]
+    assert completed is False
+
+
+async def test_a_decision_nobody_cuts_short_is_completed() -> None:
+    store = FakeStore()
+
+    completed = await an_actor(store=store).act(
+        ALPHA, Decision(actions=(notify(reason="only"),), phases={})
+    )
+
+    assert [entry.payload.message for entry in store.unsent()] == ["only"]
+    assert completed is True
+
+
 # --- notifications
 
 

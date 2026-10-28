@@ -9,7 +9,7 @@ from orchestrator.core.model.decision import StopSession
 from orchestrator.core.model.values import Attempt, TicketKey
 from orchestrator.core.ports.engine import ContainerRole
 from orchestrator.execution.sessions import SessionSteps
-from orchestrator.reconcile.command import session_steps
+from orchestrator.reconcile.steps import session_steps
 from support.fakes import FakeEngine, FakeStore, FakeTracker, Stopped
 from support.reconcile_once import ALPHA, a_shell, config_file, fake_peers
 from support.sessions import SESSION, a_start

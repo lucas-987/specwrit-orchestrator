@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from orchestrator.adapters.http.errors import PeerUnavailable
@@ -75,9 +76,19 @@ class Actor:
         self._sessions = sessions
         self._dry_run = dry_run
 
-    async def act(self, project: ProjectId, decision: Decision) -> None:
+    async def act(
+        self,
+        project: ProjectId,
+        decision: Decision,
+        keep_going: Callable[[], bool] = lambda: True,
+    ) -> bool:
+        """Executes the actions in order; `keep_going` is asked before each one and the rest of
+        the decision is left unexecuted once it says no. False when some action was left out
+        that way."""
         run = _Run(self._tracker, self._store, self._clock, self._sessions, project, self._dry_run)
         for action in decision.actions:
+            if not keep_going():
+                return False
             if self._dry_run and not isinstance(action, Notify):
                 continue
             logger.info(
@@ -90,6 +101,7 @@ class Actor:
                 },
             )
             await run.execute(action)
+        return True
 
 
 class _Run:
