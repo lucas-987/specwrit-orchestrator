@@ -3,7 +3,7 @@ behind their ports and a shell with a manual clock."""
 
 import json
 import tomllib
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from orchestrator.config import Config
 from orchestrator.core.model.snapshot import Ticket
 from orchestrator.core.model.values import Milestone, ProjectId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.ports.engine import ContainerEngine
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import DecisionEntry
 from orchestrator.core.ports.tracker import TrackedMilestone
@@ -106,6 +107,8 @@ def a_shell(
     *,
     clock: ManualTime | None = None,
     environ: Mapping[str, str] | None = None,
+    new_id: Callable[[], str] | None = None,
+    engine: ContainerEngine | None = None,
 ) -> Shell:
     time = clock or ManualTime()
 
@@ -120,7 +123,8 @@ def a_shell(
         clock=time,
         sleep=time.sleep,
         connect=connect,
-        new_id=lambda: "d-1",
+        new_id=new_id or (lambda: "d-1"),
+        engine=lambda: engine or peers.engine,
     )
 
 

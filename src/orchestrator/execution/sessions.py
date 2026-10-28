@@ -160,6 +160,18 @@ class SessionSteps:
         self._following.add(task)
         task.add_done_callback(self._following.discard)
 
+    def is_following(self) -> bool:
+        """Whether some session started so far is still being followed."""
+        return bool(self._following)
+
+    async def abandon_followers(self) -> None:
+        """Stops following the sessions started so far; their runners keep running and the
+        attempts stay as they are, for whoever follows them next."""
+        followers = list(self._following)
+        for task in followers:
+            task.cancel()
+        await asyncio.gather(*followers, return_exceptions=True)
+
     async def wait_until_collected(self) -> None:
         """Waits until every session started so far is collected, or could not be."""
         await asyncio.gather(*self._following)

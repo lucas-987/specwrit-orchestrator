@@ -521,6 +521,18 @@ async def test_a_session_without_sidecar_has_no_readiness_duration(tmp_path: Pat
     assert found.metrics.sidecar_ready_duration_s is None
 
 
+async def test_abandoning_the_followers_leaves_the_session_running(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+    await rig.start()
+
+    assert rig.steps.is_following()
+    await rig.steps.abandon_followers()
+
+    assert not rig.steps.is_following()
+    assert rig.attempt().state is AttemptState.RUNNING
+    assert (rig.engine.stopped, rig.engine.removed) == ([], [])
+
+
 async def test_a_session_that_cannot_be_followed_is_logged_and_the_attempt_stays_running(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

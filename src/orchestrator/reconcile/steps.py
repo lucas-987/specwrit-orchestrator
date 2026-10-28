@@ -3,6 +3,7 @@ journal the decision, then act."""
 
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 
 from orchestrator.adapters.codehost_github.errors import GithubError
@@ -97,6 +98,14 @@ async def decide_and_journal(
     return entry
 
 
+@dataclass(frozen=True)
+class Acted:
+    """`completed` is False when `keep_going` cut the decision short."""
+
+    steps: SessionSteps
+    completed: bool
+
+
 async def act_on(
     config: Config,
     project: str,
@@ -108,9 +117,9 @@ async def act_on(
     dry_run: bool = False,
     eligible_since: Mapping[TicketKey, datetime] | None = None,
     keep_going: Callable[[], bool] = lambda: True,
-) -> SessionSteps:
-    """Executes `decision` (in shadow mode, only its notifications) while `keep_going` says so,
-    and returns the session steps, whose followers the caller may still have to stop."""
+) -> Acted:
+    """Executes `decision` (in shadow mode, only its notifications) while `keep_going` says so.
+    The session steps are handed back: their followers outlive the call."""
     steps = session_steps(config, project, shell, peers, store, eligible_since)
     actor = Actor(
         tracker=peers.tracker,
@@ -119,8 +128,8 @@ async def act_on(
         sessions=steps,
         dry_run=dry_run,
     )
-    await actor.act(ProjectId(project), decision, keep_going=keep_going)
-    return steps
+    completed = await actor.act(ProjectId(project), decision, keep_going)
+    return Acted(steps, completed)
 
 
 def session_steps(

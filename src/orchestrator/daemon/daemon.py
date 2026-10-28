@@ -1,0 +1,414 @@
+"""The daemon: one `asyncio` loop that reconciles every enabled project on its own schedule.
+
+The loop never waits on a peer: a reconcile runs as a task, a command (a reload) as another,
+and the loop only starts them, notifies the watchdog and sleeps until the next time something
+is due. A reconcile that overruns `reconcile.max_duration` is abandoned: its observation and
+its decision are cancelled, and once it acts, the action in flight finishes and the following
+ones are not executed. Everything is written from this one thread, so the store and the
+running configuration have one writer.
+"""
+
+import asyncio
+import contextlib
+import logging
+import random
+from collections import deque
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+
+from orchestrator.adapters.http.errors import PeerUnavailable
+from orchestrator.adapters.store_sqlite import open_store
+from orchestrator.adapters.store_sqlite.audit import SqliteAuditLog
+from orchestrator.adapters.store_sqlite.store import SqliteStore
+from orchestrator.adapters.tracker_jira.errors import JiraError
+from orchestrator.config import Config
+from orchestrator.config.effective import effective
+from orchestrator.config.reload import AuditLog, RunningConfig
+from orchestrator.core.model.snapshot import Pause, PauseCause
+from orchestrator.core.model.values import ProjectId
+from orchestrator.core.ports.engine import EngineUnavailable, RunnerExit
+from orchestrator.core.ports.store import Store
+from orchestrator.daemon.eligibility import EligibleSince
+from orchestrator.daemon.schedule import Scheduler
+from orchestrator.daemon.service import ServiceManager
+from orchestrator.daemon.signals import install_signal_handlers
+from orchestrator.execution.sessions import SessionSteps
+from orchestrator.exit_codes import EXIT_OK
+from orchestrator.reconcile.steps import UNUSABLE, act_on, decide_and_journal
+from orchestrator.redaction import Redactor
+from orchestrator.runtime.shell import Shell
+
+logger = logging.getLogger(__name__)
+
+type Wait = Callable[[timedelta, asyncio.Event], Awaitable[None]]
+
+START_PAUSED_REASON = "orchestrator.start_paused"
+
+# Why a decision was cut short: the reconcile overran its limit, or the daemon is stopping.
+DEADLINE = "deadline"
+STOP = "stop"
+
+
+class Stage(StrEnum):
+    OBSERVING = "observing"
+    ACTING = "acting"
+
+
+def _describe(error: Exception) -> str:
+    """The name of the exception and what it says, when it says something."""
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+
+
+async def wait_for_wake(timeout: timedelta, wake: asyncio.Event) -> None:
+    """Sleeps for `timeout`, less if `wake` is set meanwhile."""
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(wake.wait(), timeout.total_seconds())
+
+
+class Daemon:
+    """`path` is the configuration file a reload reads again. `watchdog_interval` is the delay
+    between two `WATCHDOG=1`; `draw` gives the jitter of the schedule (from 0 up to 1);
+    `exits_retry` is the delay before the stream of runner exits is subscribed again;
+    `handle_signals` installs the handlers of `SIGTERM`, `SIGINT` and `SIGHUP`, which `run`
+    removes when it ends."""
+
+    def __init__(
+        self,
+        *,
+        config: Config,
+        path: Path,
+        shell: Shell,
+        service: ServiceManager,
+        watchdog_interval: timedelta = timedelta(seconds=10),
+        draw: Callable[[], float] = random.random,
+        wait: Wait = wait_for_wake,
+        exits_retry: timedelta = timedelta(seconds=5),
+        handle_signals: bool = True,
+    ) -> None:
+        self._running = RunningConfig(config)
+        self._path = path
+        self._shell = shell
+        self._service = service
+        self._watchdog_interval = watchdog_interval
+        self._wait = wait
+        self._exits_retry = exits_retry
+        self._handle_signals = handle_signals
+        self._scheduler = Scheduler(draw)
+        self._eligible = EligibleSince()
+        self._wake = asyncio.Event()
+        self._stopping = False
+        self._commands: deque[Callable[[], Awaitable[None]]] = deque()
+        self._command: asyncio.Task[None] | None = None
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._stages: dict[str, Stage] = {}
+        self._steps: list[SessionSteps] = []
+        self._audit: AuditLog | None = None
+
+    @property
+    def config(self) -> Config:
+        """The running configuration."""
+        return self._running.config
+
+    def stop(self, reason: str = "SIGTERM") -> None:
+        """Asks the daemon to stop: no reconcile starts, the one acting finishes its action."""
+        if self._stopping:
+            return
+        self._stopping = True
+        logger.info("daemon.stopping", extra={"event": "daemon.stopping", "reason": reason})
+        self._wake.set()
+
+    def reload(self) -> None:
+        """Queues a reload of the configuration file, applied before the next reconcile starts."""
+        self._commands.append(self._reload)
+        self._wake.set()
+
+    def request_reconcile(self, project: str) -> None:
+        """Brings the next reconcile of `project` forward; one that runs is followed by another."""
+        self._scheduler.bring_forward(project, self._shell.clock.now())
+        self._wake.set()
+
+    async def run(self) -> int:
+        """Serves until `stop`; the exit code."""
+        config = self.config
+        conn = open_store(config.orchestrator.state_dir)
+        redactor = Redactor.from_config(config, self._shell.environ)
+        store = SqliteStore(conn, redactor, self._shell.clock)
+        self._audit = SqliteAuditLog(conn, redactor, self._shell.clock)
+        remove_handlers = install_signal_handlers(self) if self._handle_signals else None
+        exits = asyncio.create_task(self._watch_exits())
+        try:
+            self._start(store)
+            await self._serve(store)
+        finally:
+            if remove_handlers is not None:
+                remove_handlers()
+            await self._shut_down(exits)
+            conn.close()
+            self._service.stopping()
+        return EXIT_OK
+
+    def _start(self, store: Store) -> None:
+        config = self.config
+        if config.orchestrator.start_paused:
+            self._pause_every_project(store, config)
+        logger.info("config.loaded", extra={"event": "config.loaded", "file": str(self._path)})
+        logger.info(
+            "daemon.started",
+            extra={"event": "daemon.started", "projects": list(config.projects)},
+        )
+        self._service.ready()
+        self._service.status("running")
+
+    def _pause_every_project(self, store: Store, config: Config) -> None:
+        """The operator's pause wins over a usage-limit pause already in the store."""
+        now = self._shell.clock.now()
+        for project in config.projects:
+            store.set_pause(
+                ProjectId(project),
+                Pause(cause=PauseCause.MANUAL, since=now, reason=START_PAUSED_REASON),
+            )
+            logger.warning(
+                "project.paused",
+                extra={
+                    "event": "project.paused",
+                    "project": project,
+                    "until": None,
+                    "cause": PauseCause.MANUAL.value,
+                },
+            )
+
+    # The loop
+
+    async def _serve(self, store: Store) -> None:
+        clock = self._shell.clock
+        last_watchdog = clock.now()
+        self._service.watchdog()
+        while not self._stopping:
+            now = clock.now()
+            self._scheduler.sync(self._enabled(), now)
+            self._take_command()
+            if self._command is None:
+                for project in self._scheduler.due(now):
+                    self._start_reconcile(project, store)
+            if now - last_watchdog >= self._watchdog_interval:
+                self._service.watchdog()
+                last_watchdog = now
+            await self._wait(self._sleep(now, last_watchdog), self._wake)
+            self._wake.clear()
+
+    def _enabled(self) -> list[str]:
+        return [name for name, project in self.config.projects.items() if project.enabled]
+
+    def _sleep(self, now: datetime, last_watchdog: datetime) -> timedelta:
+        """Until the watchdog is due or, unless a command holds the reconciles back, a project."""
+        due = [last_watchdog + self._watchdog_interval]
+        upcoming = self._scheduler.next_wake()
+        if upcoming is not None and self._command is None:
+            due.append(upcoming)
+        return max(timedelta(0), min(due) - now)
+
+    # The reconciles
+
+    def _start_reconcile(self, project: str, store: Store) -> None:
+        self._scheduler.started(project)
+        task = asyncio.create_task(self._reconcile(project, store))
+        self._tasks[project] = task
+
+    async def _reconcile(self, project: str, store: Store) -> None:
+        config = self.config
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        deadline = began + config.reconcile.max_duration.total_seconds()
+        extra = {"project": project}
+        logger.debug("reconcile.started", extra={"event": "reconcile.started", **extra})
+        try:
+            await self._reconcile_within(project, store, config, deadline, began)
+        except asyncio.CancelledError:
+            raise
+        except UNUSABLE as error:
+            logger.error(
+                "reconcile.failed",
+                extra={"event": "reconcile.failed", "error": str(error), **extra},
+            )
+        except Exception as error:
+            logger.error(
+                "reconcile.failed",
+                extra={
+                    "event": "reconcile.failed",
+                    "error": _describe(error),
+                    **extra,
+                },
+                exc_info=True,
+            )
+        finally:
+            self._stages.pop(project, None)
+            self._tasks.pop(project, None)
+            self._steps = [steps for steps in self._steps if steps.is_following()]
+            self._finished(project)
+
+    def _finished(self, project: str) -> None:
+        """The next reconcile of the project is scheduled whatever came of this one."""
+        config = self.config
+        interval = effective(config, project).settings[("reconcile", "interval")].value
+        self._scheduler.finished(
+            project, self._shell.clock.now(), interval, config.reconcile.jitter
+        )
+        self._wake.set()
+
+    async def _reconcile_within(
+        self, project: str, store: Store, config: Config, deadline: float, began: float
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        shell = self._shell
+        dry_run = config.orchestrator.dry_run
+        self._stages[project] = Stage.OBSERVING
+        async with shell.connect(config, project, shell.environ, shell.clock) as peers:
+            limit = asyncio.timeout_at(deadline)
+            try:
+                async with limit:
+                    entry = await decide_and_journal(
+                        config, project, shell, peers, store, dry_run=dry_run
+                    )
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+                self._abandoned(project, Stage.OBSERVING, began)
+                return
+            self._stages[project] = Stage.ACTING
+            already_eligible = self._eligible.of(entry.project)
+            self._eligible.update(entry.project, entry.decision, entry.at)
+            cut: list[str] = []
+
+            def keep_going() -> bool:
+                if self._stopping:
+                    cut.append(STOP)
+                elif loop.time() >= deadline:
+                    cut.append(DEADLINE)
+                return not cut
+
+            acted = await act_on(
+                config,
+                project,
+                shell,
+                peers,
+                store,
+                entry.decision,
+                dry_run=dry_run,
+                eligible_since=already_eligible,
+                keep_going=keep_going,
+            )
+            self._steps.append(acted.steps)
+        if cut == [DEADLINE]:
+            self._abandoned(project, Stage.ACTING, began)
+        elif not cut:
+            logger.info(
+                "reconcile.finished",
+                extra={
+                    "event": "reconcile.finished",
+                    "project": project,
+                    "decision_id": entry.id,
+                    "actions": len(entry.decision.actions),
+                    "phase": {str(m): p.value for m, p in entry.decision.phases.items()},
+                    "dry_run": dry_run,
+                    "duration_ms": (loop.time() - began) * 1000,
+                },
+            )
+
+    def _abandoned(self, project: str, stage: Stage, began: float) -> None:
+        loop = asyncio.get_running_loop()
+        logger.error(
+            "reconcile.abandoned",
+            extra={
+                "event": "reconcile.abandoned",
+                "project": project,
+                "stage": stage.value,
+                "duration_ms": (loop.time() - began) * 1000,
+            },
+        )
+
+    # The commands
+
+    def _take_command(self) -> None:
+        if self._command is not None or not self._commands:
+            return
+        command = self._commands.popleft()
+        self._command = asyncio.create_task(self._run_command(command))
+
+    async def _run_command(self, command: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await command()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error(
+                "command.failed",
+                extra={"event": "command.failed", "error": _describe(error)},
+                exc_info=True,
+            )
+        finally:
+            self._command = None
+            self._wake.set()
+
+    async def _reload(self) -> None:
+        """Validates the file against the tracker and applies it; a check the tracker could not
+        answer leaves the running configuration as it is, neither accepted nor refused."""
+        assert self._audit is not None
+        config = self.config
+        shell = self._shell
+        limit = config.reconcile.max_duration
+        try:
+            async with asyncio.timeout(limit.total_seconds()):
+                project = next(iter(config.projects))
+                async with shell.connect(config, project, shell.environ, shell.clock) as peers:
+                    await self._running.reload(self._path, peers.tracker, self._audit)
+        except TimeoutError:
+            self._unchecked(f"the tracker check took longer than {limit}")
+        except (PeerUnavailable, JiraError) as error:
+            self._unchecked(str(error))
+
+    def _unchecked(self, error: str) -> None:
+        logger.warning(
+            "config.reload_unchecked",
+            extra={"event": "config.reload_unchecked", "error": error},
+        )
+
+    # The exits of the runners
+
+    async def _watch_exits(self) -> None:
+        """Brings the reconcile of a project forward when one of its runners exits, if
+        `reconcile.on_container_exit` says so; subscribes again when the engine fails."""
+        engine = self._shell.engine()
+        while True:
+            try:
+                async with contextlib.aclosing(engine.exits()) as exits:
+                    async for exit_ in exits:
+                        self._on_exit(exit_)
+            except EngineUnavailable as error:
+                logger.warning(
+                    "engine.exits_unavailable",
+                    extra={"event": "engine.exits_unavailable", "error": str(error)},
+                )
+            await asyncio.sleep(self._exits_retry.total_seconds())
+
+    def _on_exit(self, exit_: RunnerExit) -> None:
+        if self.config.reconcile.on_container_exit:
+            self.request_reconcile(str(exit_.project))
+
+    # The stop
+
+    async def _shut_down(self, exits: asyncio.Task[None]) -> None:
+        """What a stop leaves: no reconcile in its observation, no command, no stream of exits,
+        no follower; a reconcile that acts has finished its action. Sessions keep running."""
+        self._stopping = True
+        exits.cancel()
+        if self._command is not None:
+            self._command.cancel()
+        for project, stage in self._stages.items():
+            if stage is Stage.OBSERVING:
+                self._tasks[project].cancel()
+        pending = [*self._tasks.values(), exits, *([self._command] if self._command else [])]
+        await asyncio.gather(*pending, return_exceptions=True)
+        for steps in self._steps:
+            await steps.abandon_followers()
