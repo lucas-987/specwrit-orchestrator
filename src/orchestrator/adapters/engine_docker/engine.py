@@ -37,7 +37,8 @@ _ABSENT = "No such container"
 class DockerEngine(ContainerEngine):
     """Every call waits `call_timeout`, except `start` and `run_maintenance`, which may pull an
     image and wait `start_timeout`, `stop`, which waits its grace plus `call_timeout`, and
-    `follow`, `wait` and `exits`, which wait for the container or the engine to end."""
+    `follow` and `wait`, which wait for the container to end, and `exits`, which waits for the
+    engine to stop answering."""
 
     def __init__(
         self,
@@ -112,7 +113,8 @@ class DockerEngine(ContainerEngine):
 
     async def exits(self) -> AsyncGenerator[RunnerExit]:
         """The engine filters on the runner role: a sidecar or a maintenance container that ends
-        sends no event. The stream has no end of its own, so an end is the engine going away."""
+        sends no event. The stream has no end of its own: a command that ends or fails, whatever it
+        prints, is the engine going away."""
         arguments = [
             "events",
             "--filter",
@@ -122,11 +124,14 @@ class DockerEngine(ContainerEngine):
             "--format",
             "{{json .}}",
         ]
-        with _engine_errors(None):
-            async with aclosing(self._cli.stream(arguments)) as lines:
-                async for line in lines:
-                    if (found := _exit_or_unreachable(line)) is not None:
-                        yield found
+        try:
+            with _engine_errors(None):
+                async with aclosing(self._cli.stream(arguments)) as lines:
+                    async for line in lines:
+                        if (found := _exit_or_unreachable(line)) is not None:
+                            yield found
+        except CommandFailed as failed:
+            raise EngineUnavailable(str(failed)) from failed
         raise EngineUnavailable("docker events ended: the engine stopped answering")
 
     async def _stream(
