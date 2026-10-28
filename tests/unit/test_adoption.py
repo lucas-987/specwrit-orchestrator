@@ -18,6 +18,7 @@ from orchestrator.core.model.attempts import (
     TicketAttempt,
 )
 from orchestrator.core.model.decision import RecordOutcome, StartSession
+from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import Snapshot
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
@@ -60,6 +61,14 @@ CONFIG = with_situation(
     Situation.PUBLISH_MILESTONE,
     profile="publish",
     argv=("/publish", "{milestone}"),
+)
+RESUME_AND_REVIEW = with_situation(
+    with_situation(
+        CONFIG, Situation.RESUME_TICKET, profile="resume", argv=("/resume-ticket", "{ticket}")
+    ),
+    Situation.ADDRESS_REVIEW,
+    profile="review",
+    argv=("/address-review", "{ticket}", "{milestone}"),
 )
 
 
@@ -131,6 +140,7 @@ def a_rig(
     tmp_path: Path,
     engine: FakeEngine | None = None,
     tracker: FakeTracker | None = None,
+    config: ProjectConfig = CONFIG,
 ) -> Rig:
     engine = engine or FakeEngine(output=THREE_LINES)
     tracker = tracker or FakeTracker(milestones_of=tracking())
@@ -153,7 +163,7 @@ def a_rig(
 
     adopter = Adopter(
         project=ALPHA,
-        config=CONFIG,
+        config=config,
         tracker_key="ALPHA",
         tracker=connect,
         engine=engine,
@@ -383,6 +393,35 @@ async def test_a_runner_with_no_record_gets_one_rebuilt_from_its_labels_and_is_f
 
 
 @pytest.mark.parametrize(
+    ("situation", "profile", "argv"),
+    [
+        (
+            Situation.START_TICKET,
+            "implement",
+            ("/implement-ticket", "ALPHA-10", "M2", "m2", "alpha-ALPHA-10-3"),
+        ),
+        (Situation.RESUME_TICKET, "resume", ("/resume-ticket", "ALPHA-10")),
+        (Situation.ADDRESS_REVIEW, "review", ("/address-review", "ALPHA-10", "M2")),
+    ],
+    ids=["start", "resume", "address review"],
+)
+async def test_a_rebuilt_ticket_record_takes_its_situation_profile_and_arguments_from_the_label(
+    tmp_path: Path, situation: Situation, profile: str, argv: tuple[str, ...]
+) -> None:
+    engine = HeldEngine()
+    engine.leave(container(attempt=3, situation=situation), image="agent-runner:2")
+    rig = a_rig(tmp_path, engine, config=RESUME_AND_REVIEW)
+
+    await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == (
+        rebuilt_ticket_attempt(situation=situation, profile=profile, argv=argv),
+    )
+    engine.release.set()
+    await rig.followers.wait_until_collected()
+
+
+@pytest.mark.parametrize(
     ("with_sidecar", "sidecar_id"),
     [(False, None), (True, "sidecar-alpha-m3-publish")],
     ids=["no sidecar", "a sidecar"],
@@ -478,6 +517,120 @@ async def test_a_runner_that_cannot_be_given_a_record_is_left_alone_with_a_warni
     ]
 
 
+async def test_the_sidecar_of_a_runner_left_alone_is_left_alone_too(tmp_path: Path) -> None:
+    engine = FakeEngine()
+    engine.leave(container(SessionId("ALPHA-99")))
+    engine.leave(container(SessionId("ALPHA-99"), role=ContainerRole.SIDECAR))
+    rig = a_rig(tmp_path, engine)
+
+    await rig.adopter.adopt()
+
+    assert (engine.stopped, engine.removed, engine.calls) == ([], [], [])
+
+
+def without_situation(situation: Situation) -> ProjectConfig:
+    return replace(
+        CONFIG, situations={s: c for s, c in CONFIG.situations.items() if s is not situation}
+    )
+
+
+@pytest.mark.parametrize(
+    ("situation", "config", "reason"),
+    [
+        (
+            Situation.RESUME_TICKET,
+            without_situation(Situation.RESUME_TICKET),
+            "the situation resume_ticket is not configured",
+        ),
+        (
+            Situation.PUBLISH_MILESTONE,
+            without_situation(Situation.PUBLISH_MILESTONE),
+            "the situation publish_milestone is not configured",
+        ),
+        (
+            Situation.START_TICKET,
+            with_situation(CONFIG, Situation.START_TICKET, argv=("{nothing}",)),
+            "unknown placeholder {nothing}",
+        ),
+        (
+            Situation.PUBLISH_MILESTONE,
+            with_situation(CONFIG, Situation.PUBLISH_MILESTONE, argv=("{ticket}",)),
+            "no value for the placeholder {ticket}",
+        ),
+    ],
+    ids=[
+        "ticket situation removed",
+        "publish situation removed",
+        "unknown placeholder",
+        "no value",
+    ],
+)
+async def test_a_runner_whose_situation_the_configuration_cannot_serve_is_left_alone(
+    tmp_path: Path,
+    situation: Situation,
+    config: ProjectConfig,
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = PUBLISH if situation is Situation.PUBLISH_MILESTONE else SESSION
+    engine = FakeEngine()
+    engine.leave(container(session, situation=situation))
+    rig = a_rig(tmp_path, engine, config=config)
+
+    await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == ()
+    assert rig.followers.is_following() is False
+    assert events(caplog, "session.adoption_skipped") == [
+        {
+            "level": "warning",
+            "event": "session.adoption_skipped",
+            "project": "alpha",
+            "session": str(session),
+            "attempt": "1",
+            "role": "runner",
+            "reason": reason,
+        }
+    ]
+
+
+async def test_a_runner_the_store_refuses_is_left_alone_and_the_next_one_is_rebuilt(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = HeldEngine()
+    engine.leave(container(attempt=3))
+    engine.leave(container(PUBLISH, attempt=2, situation=Situation.PUBLISH_MILESTONE))
+    rig = a_rig(tmp_path, engine)
+    other = record(
+        1,
+        session=SessionId("ALPHA-11"),
+        ticket=TicketKey("ALPHA-11"),
+        state=AttemptState.COLLECTING,
+        milestone=Milestone("M2"),
+    )
+    rig.store.save_attempt(ALPHA, other)
+
+    await rig.adopter.adopt()
+
+    assert [a.session for a in rig.store.attempts(ALPHA)] == [SessionId("ALPHA-11"), PUBLISH]
+    assert events(caplog, "session.adoption_skipped") == [
+        {
+            "level": "warning",
+            "event": "session.adoption_skipped",
+            "project": "alpha",
+            "session": "ALPHA-10",
+            "attempt": "3",
+            "role": "runner",
+            "reason": (
+                "attempt 3 of the session ALPHA-10 cannot be saved: "
+                "the attempt ALPHA-11-a1 of the milestone M2 is still active"
+            ),
+        }
+    ]
+    engine.release.set()
+    await rig.followers.wait_until_collected()
+
+
 async def test_a_runner_left_alone_does_not_stop_the_rebuild_of_the_ones_after_it(
     tmp_path: Path,
 ) -> None:
@@ -504,6 +657,23 @@ async def test_a_rebuild_the_tracker_cannot_answer_fails_and_stores_nothing(
         await rig.adopter.adopt()
 
     assert rig.store.attempts(ALPHA) == ()
+
+
+async def test_a_failure_of_the_tracker_keeps_the_attempts_already_ended_as_interrupted(
+    tmp_path: Path,
+) -> None:
+    engine = FakeEngine()
+    engine.leave(container(SessionId("ALPHA-11"), attempt=3))
+    rig = a_rig(tmp_path, engine, DownTracker())
+    started = record(1, state=AttemptState.STARTING)
+    rig.store.save_attempt(ALPHA, started)
+
+    with pytest.raises(PeerUnavailable):
+        await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == (
+        replace(started, state=AttemptState.FAILED, ended_at=LATER, outcome_reason="interrupted"),
+    )
 
 
 # --- what a failed removal left

@@ -16,7 +16,7 @@ from orchestrator.core.model.attempts import (
     TicketAttempt,
     TicketSituation,
 )
-from orchestrator.core.model.project_config import ProjectConfig
+from orchestrator.core.model.project_config import ProjectConfig, SituationConfig
 from orchestrator.core.model.snapshot import Ticket
 from orchestrator.core.model.values import (
     Attempt,
@@ -34,9 +34,9 @@ from orchestrator.core.ports.engine import (
     container_name,
 )
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.core.ports.store import Store
+from orchestrator.core.ports.store import AttemptRefused, Store
 from orchestrator.core.ports.tracker import Tracker
-from orchestrator.core.session.profiles import Value, render
+from orchestrator.core.session.profiles import PlaceholderError, Value, render
 from orchestrator.execution.adoption_plan import plan_adoption
 from orchestrator.execution.fields import attempt_fields
 from orchestrator.execution.followers import SessionFollowers
@@ -62,8 +62,10 @@ class Adopter:
     running attempt is followed again, and so is a runner with no record once it has one, rebuilt
     from its labels. An engine or a tracker that does not answer fails the adoption: a session
     that is not followed would be forgotten. A runner that cannot be given a record is left alone
-    and logged. A leftover container the engine refuses to remove or stop is logged, and the other
-    leftovers are still cleaned.
+    and logged: no ticket in the tracker, a name that is not a session's, a situation the
+    configuration no longer has, arguments it cannot render, a number the store refuses. A
+    leftover container the engine refuses to remove or stop is logged, and the other leftovers
+    are still cleaned.
 
     A rebuilt record takes its image from the listing and its profile and arguments from the
     project's current resolution of the situation; a ticket session also takes its milestone and
@@ -171,19 +173,25 @@ class Adopter:
                     record: AttemptRecord = self._rebuilt_publication(listed, has_sidecar)
                 else:
                     record = self._rebuilt_ticket_session(listed, has_sidecar, tickets)
-            except NotRebuilt as why:
-                logger.warning(
-                    "session.adoption_skipped",
-                    extra={
-                        **_container_fields("session.adoption_skipped", self._project, container),
-                        "reason": str(why),
-                    },
+                save_and_log_transition(
+                    self._store, self._clock, self._project, record, REBUILT, None, rebuilt=True
                 )
+            except AttemptRefused as refused:
+                self._skipped(container, str(refused))
                 continue
-            save_and_log_transition(
-                self._store, self._clock, self._project, record, REBUILT, None, rebuilt=True
-            )
+            except NotRebuilt as why:
+                self._skipped(container, str(why))
+                continue
             self._adopted(record, rebuilt=True)
+
+    def _skipped(self, container: Container, reason: str) -> None:
+        logger.warning(
+            "session.adoption_skipped",
+            extra={
+                **_container_fields("session.adoption_skipped", self._project, container),
+                "reason": reason,
+            },
+        )
 
     async def _tracked_tickets(
         self, runners: Sequence[ListedContainer]
@@ -237,7 +245,18 @@ class Adopter:
         }
 
     def _argv(self, listed: ListedContainer, values: dict[str, Value]) -> tuple[str, ...]:
-        return tuple(render(self._config.situations[listed.container.situation].argv, values))
+        try:
+            return tuple(render(self._situation(listed.container).argv, values))
+        except PlaceholderError as error:
+            raise NotRebuilt(str(error)) from error
+
+    def _situation(self, container: Container) -> SituationConfig:
+        try:
+            return self._config.situations[container.situation]
+        except KeyError:
+            raise NotRebuilt(
+                f"the situation {container.situation.value} is not configured"
+            ) from None
 
     def _common(self, listed: ListedContainer, sidecar: bool) -> dict[str, Any]:
         container = listed.container
@@ -248,7 +267,7 @@ class Adopter:
             "state": AttemptState.RUNNING,
             "requested_at": now,
             "started_at": now,
-            "profile": self._config.situations[container.situation].profile,
+            "profile": self._situation(container).profile,
             "image": listed.image,
             "container_id": container_name(container.session, ContainerRole.RUNNER),
             "sidecar_id": container_name(container.session, ContainerRole.SIDECAR)
