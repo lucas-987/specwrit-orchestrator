@@ -106,6 +106,16 @@ async def test_a_started_container_is_listed_with_every_label_read_back(
     ]
 
 
+async def test_the_inventory_holds_the_image_the_container_was_started_from(
+    engine: DockerEngine, session: SessionId, image: str
+) -> None:
+    await engine.start(spec_of(session, image, SLEEP))
+
+    [found] = [c for c in await engine.inventory() if c.container.session == session]
+
+    assert found.image == image
+
+
 async def test_an_exited_runner_is_still_listed(
     engine: DockerEngine, session: SessionId, image: str
 ) -> None:

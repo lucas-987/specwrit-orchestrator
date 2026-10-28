@@ -29,6 +29,14 @@ class Container:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ListedContainer:
+    """A container the engine lists: what its labels say, and the image it was created from."""
+
+    container: Container
+    image: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunnerExit:
     """A runner container ended: whose it was."""
 
@@ -115,9 +123,13 @@ class ContainerEngine(Protocol):
     cancels them. `exits` hands on one `RunnerExit` per runner container that ends, none for a
     sidecar or a maintenance container, with no time limit; it never ends by itself: it raises
     `EngineUnavailable` when the engine stops answering, and the caller subscribes again.
-    A runner that ends while no one is subscribed is not reported."""
+    A runner that ends while no one is subscribed is not reported. `containers` lists every
+    container that carries the session label, exited ones included; `inventory` lists the same
+    containers with their image."""
 
     async def containers(self) -> Sequence[Container]: ...
+
+    async def inventory(self) -> Sequence[ListedContainer]: ...
 
     async def start(self, spec: ContainerSpec) -> None: ...
 

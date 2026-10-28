@@ -11,15 +11,19 @@ from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
 from orchestrator.adapters.validation import Wire, parse
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
-from orchestrator.core.ports.engine import Container, ContainerRole
+from orchestrator.core.ports.engine import Container, ContainerRole, ListedContainer
 
 logger = logging.getLogger(__name__)
 
 
 def read_containers(output: str) -> list[Container]:
+    return [listed.container for listed in read_listing(output)]
+
+
+def read_listing(output: str) -> list[ListedContainer]:
     """A container without the session label is not ours and is skipped silently; one of ours
     whose labels cannot be read is skipped and logged, so one bad container hides no other."""
-    containers: list[Container] = []
+    containers: list[ListedContainer] = []
     for line in output.splitlines():
         if not line.strip():
             continue
@@ -28,7 +32,9 @@ def read_containers(output: str) -> list[Container]:
         if labels.SESSION not in container_labels:
             continue
         try:
-            containers.append(_container(container_labels))
+            containers.append(
+                ListedContainer(container=_container(container_labels), image=row.image)
+            )
         except UnreadableLabel as error:
             logger.warning("container %s left out: %s", row.names, error)
     return containers
@@ -50,6 +56,7 @@ def read_label[T](found: Mapping[str, str], key: str, parse: Callable[[str], T])
 class _Row(Wire):
     # A row without them is not one of ours.
     names: str = Field("", alias="Names")
+    image: str = Field("", alias="Image")
     labels: str = Field("", alias="Labels")
 
 

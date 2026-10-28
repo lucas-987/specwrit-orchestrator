@@ -12,6 +12,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     Mount,
     NoSuchContainer,
@@ -51,6 +52,28 @@ async def test_a_started_container_is_recorded_and_listed() -> None:
 
     assert engine.started == [runner]
     assert await engine.containers() == [container()]
+
+
+async def test_the_inventory_lists_a_started_container_with_its_image() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container(), image="agent-runner:2"))
+
+    assert await engine.inventory() == [
+        ListedContainer(container=container(), image="agent-runner:2")
+    ]
+
+
+async def test_a_container_left_by_an_earlier_daemon_is_listed_and_running() -> None:
+    engine = FakeEngine()
+
+    engine.leave(container(), image="agent-runner:2")
+
+    assert await engine.inventory() == [
+        ListedContainer(container=container(), image="agent-runner:2")
+    ]
+    assert await engine.containers() == [container()]
+    assert await engine.running(["runner-ALPHA-10"]) == frozenset({"runner-ALPHA-10"})
+    assert (engine.started, engine.calls) == ([], [])
 
 
 async def test_a_second_container_with_the_same_session_name_is_refused() -> None:
@@ -292,13 +315,15 @@ async def test_follow_and_wait_refuse_an_absent_container(call: str) -> None:
             await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER)
 
 
-@pytest.mark.parametrize("call", ["containers", "running"])
+@pytest.mark.parametrize("call", ["containers", "inventory", "running"])
 async def test_an_unreachable_engine_answers_no_read(call: str) -> None:
     engine = FakeEngine(unreachable=True, running_names={"egress-proxy"})
 
     with pytest.raises(EngineUnavailable):
         if call == "containers":
             await engine.containers()
+        elif call == "inventory":
+            await engine.inventory()
         else:
             await engine.running(["egress-proxy"])
 

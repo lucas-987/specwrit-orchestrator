@@ -1,3 +1,4 @@
+import json
 import logging
 import stat
 from collections.abc import AsyncGenerator, Sequence
@@ -18,6 +19,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     NoSuchContainer,
     RunnerExit,
@@ -220,6 +222,30 @@ async def test_containers_lists_with_the_all_flag_and_the_session_label_filter()
     ]
 
 
+async def test_inventory_lists_the_same_containers_with_their_image() -> None:
+    row = json.dumps(
+        {
+            "Names": "runner-ALPHA-10",
+            "Image": "agent-runner:2",
+            "Labels": ",".join(
+                [
+                    "specwrit-orchestrator.session=ALPHA-10",
+                    "specwrit-orchestrator.attempt=1",
+                    "specwrit-orchestrator.project=alpha",
+                    "specwrit-orchestrator.situation=start_ticket",
+                    "specwrit-orchestrator.role=runner",
+                ]
+            ),
+        }
+    )
+    cli = ScriptedCli(Completed(code=0, stdout=row + "\n", stderr=""))
+    engine = engine_over(cli)
+
+    assert await engine.inventory() == [ListedContainer(container=RUNNER, image="agent-runner:2")]
+    assert await engine.containers() == [RUNNER]
+    assert cli.calls[0] == cli.calls[1]
+
+
 async def test_running_asks_the_engine_for_the_running_names_and_keeps_the_requested_ones() -> None:
     cli = ScriptedCli(Completed(code=0, stdout="egress-proxy\nother\n", stderr=""))
 
@@ -252,6 +278,7 @@ async def test_every_call_reports_an_engine_that_cannot_be_reached(stderr: str) 
     engine = engine_over(failing(stderr))
     calls = {
         "containers": engine.containers(),
+        "inventory": engine.inventory(),
         "start": engine.start(SPEC),
         "stop": engine.stop(SESSION, ContainerRole.RUNNER, GRACE),
         "remove": engine.remove(SESSION, ContainerRole.RUNNER),
@@ -290,6 +317,7 @@ async def test_an_unexpected_failure_raises_with_the_stderr_of_the_command() -> 
     ("call", "verb"),
     [
         ("containers", "ps"),
+        ("inventory", "ps"),
         ("running", "ps"),
         ("remove", "rm"),
         ("stop", "stop"),
@@ -304,6 +332,8 @@ async def test_an_unexpected_failure_of_any_call_names_its_subcommand(call: str,
         match call:
             case "containers":
                 await engine.containers()
+            case "inventory":
+                await engine.inventory()
             case "running":
                 await engine.running(["x"])
             case "remove":

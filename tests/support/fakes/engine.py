@@ -11,6 +11,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     NoSuchContainer,
     RunnerExit,
@@ -38,7 +39,7 @@ class FakeEngine:
     which therefore all begin with a timestamp.
     `exit_events` are what `exits` hands over, then it raises `EngineUnavailable`, as the real
     stream does when the engine stops answering.
-    `unreachable` makes `containers`, `running` and `exits` raise `EngineUnavailable`.
+    `unreachable` makes `containers`, `inventory`, `running` and `exits` raise `EngineUnavailable`.
     `running_names` are the containers running whatever their session: started containers join
     them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
     """
@@ -55,9 +56,19 @@ class FakeEngine:
     maintenance: list[ContainerSpec] = field(default_factory=list)
     running_names: set[str] = field(default_factory=set)
     calls: list[str] = field(default_factory=list)
-    _present: dict[tuple[SessionId, ContainerRole], Container] = field(default_factory=dict)
+    _present: dict[tuple[SessionId, ContainerRole], ListedContainer] = field(default_factory=dict)
+
+    def leave(self, container: Container, image: str = "agent-runner") -> None:
+        """A running container started before the test, by an earlier daemon: no call is
+        recorded."""
+        identity = (container.session, container.role)
+        self._present[identity] = ListedContainer(container=container, image=image)
+        self.running_names.add(container_name(*identity))
 
     async def containers(self) -> list[Container]:
+        return [listed.container for listed in await self.inventory()]
+
+    async def inventory(self) -> list[ListedContainer]:
         self._reach()
         return list(self._present.values())
 
@@ -66,7 +77,7 @@ class FakeEngine:
         identity = (spec.container.session, spec.container.role)
         if identity in self._present:
             raise ContainerExists(spec.container.session, spec.container.role)
-        self._present[identity] = spec.container
+        self._present[identity] = ListedContainer(container=spec.container, image=spec.image)
         self.running_names.add(container_name(*identity))
         self.started.append(spec)
 

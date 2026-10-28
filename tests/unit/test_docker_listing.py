@@ -5,10 +5,10 @@ from dataclasses import replace
 import pytest
 
 from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
-from orchestrator.adapters.engine_docker.listing import read_containers
+from orchestrator.adapters.engine_docker.listing import read_containers, read_listing
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
-from orchestrator.core.ports.engine import Container, ContainerRole
+from orchestrator.core.ports.engine import Container, ContainerRole, ListedContainer
 
 OWN = {
     "specwrit-orchestrator.session": "ALPHA-10",
@@ -26,13 +26,48 @@ OWN_CONTAINER = Container(
 )
 
 
-def line(labels: dict[str, str], name: str = "runner-ALPHA-10") -> str:
+def line(labels: dict[str, str], name: str = "runner-ALPHA-10", image: str | None = None) -> str:
     row = {"Names": name, "Labels": ",".join(f"{k}={v}" for k, v in labels.items())}
+    if image is not None:
+        row["Image"] = image
     return json.dumps(row)
 
 
 def test_a_labelled_container_is_read_back_into_a_container() -> None:
     assert read_containers(line(OWN) + "\n") == [OWN_CONTAINER]
+
+
+def test_the_listing_hands_the_image_of_each_container_with_its_labels() -> None:
+    second = {**OWN, "specwrit-orchestrator.role": "sidecar"}
+
+    listing = read_listing(
+        line(OWN, image="agent-runner:2") + "\n" + line(second, "sidecar-ALPHA-10", "docker:dind")
+    )
+
+    assert listing == [
+        ListedContainer(container=OWN_CONTAINER, image="agent-runner:2"),
+        ListedContainer(
+            container=replace(OWN_CONTAINER, role=ContainerRole.SIDECAR), image="docker:dind"
+        ),
+    ]
+
+
+def test_a_row_with_no_image_column_is_listed_with_an_empty_image() -> None:
+    assert read_listing(line(OWN)) == [ListedContainer(container=OWN_CONTAINER, image="")]
+
+
+def test_a_container_of_ours_with_unreadable_labels_is_left_out_of_the_listing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    broken = {**OWN, "specwrit-orchestrator.attempt": "x"}
+
+    with caplog.at_level(logging.WARNING):
+        listing = read_listing(line(broken, "runner-ALPHA-10") + "\n" + line(OWN))
+
+    assert listing == [ListedContainer(container=OWN_CONTAINER, image="")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "container runner-ALPHA-10 left out: label specwrit-orchestrator.attempt is 'x'"
+    ]
 
 
 def test_every_line_is_read_and_blank_lines_are_ignored() -> None:

@@ -10,7 +10,7 @@ from orchestrator.adapters.engine_docker.arguments import maintenance_arguments,
 from orchestrator.adapters.engine_docker.cli import Cli, Completed
 from orchestrator.adapters.engine_docker.errors import CommandFailed, UnrecognisedOutput
 from orchestrator.adapters.engine_docker.events import read_exit
-from orchestrator.adapters.engine_docker.listing import read_containers
+from orchestrator.adapters.engine_docker.listing import read_listing
 from orchestrator.core.model.values import SessionId
 from orchestrator.core.ports.engine import (
     Container,
@@ -19,6 +19,7 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     NoSuchContainer,
     RunnerExit,
@@ -52,11 +53,14 @@ class DockerEngine(ContainerEngine):
         self._start_timeout = start_timeout
 
     async def containers(self) -> list[Container]:
+        return [listed.container for listed in await self.inventory()]
+
+    async def inventory(self) -> list[ListedContainer]:
         result = await self._run(
             ["ps", "-a", "--filter", f"label={labels.SESSION}", "--format", "{{json .}}"],
             self._call_timeout,
         )
-        return read_containers(_succeeded(result, "ps"))
+        return read_listing(_succeeded(result, "ps"))
 
     async def start(self, spec: ContainerSpec) -> None:
         result = await self._run(run_arguments(spec), self._start_timeout)
