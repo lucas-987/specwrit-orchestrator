@@ -38,7 +38,7 @@ from orchestrator.core.model.metrics import (
     AttemptWithMetrics,
     BuildRun,
 )
-from orchestrator.core.model.output import ParsedOutput, UsageWindow
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.ports.store import (
@@ -119,6 +119,30 @@ def test_every_field_of_a_ticket_attempt_is_stored(store: Store) -> None:
     store.save_attempt(ALPHA, full)
 
     assert store.attempts(ALPHA) == (full,)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        ParsedOutput(
+            usage_limit=UsageLimitNotice(
+                message="5-hour limit reached", reset_at=NOW + timedelta(hours=5)
+            )
+        ),
+        ParsedOutput(usage_limit=UsageLimitNotice(message="quota exhausted")),
+        ParsedOutput(
+            final_message="STOPPED: limit",
+            usage_limit=UsageLimitNotice(message="limit", reset_at=NOW + timedelta(minutes=30)),
+        ),
+    ],
+    ids=["limit-with-reset", "limit-without-reset", "limit-and-final-message"],
+)
+def test_the_usage_limit_of_an_attempt_is_read_back(store: Store, output: ParsedOutput) -> None:
+    limited = replace(record(state=AttemptState.COLLECTING), output=output)
+
+    store.save_attempt(ALPHA, limited)
+
+    assert store.attempts(ALPHA) == (limited,)
 
 
 def test_a_publishing_attempt_is_stored_without_a_ticket(store: Store) -> None:

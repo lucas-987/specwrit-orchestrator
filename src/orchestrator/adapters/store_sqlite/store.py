@@ -36,7 +36,7 @@ from orchestrator.core.model.metrics import (
     AttemptWithMetrics,
     BuildRun,
 )
-from orchestrator.core.model.output import ParsedOutput, UsageWindow
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
@@ -66,12 +66,13 @@ INSERT INTO attempt (
     id, session, attempt, project, milestone, ticket, situation, profile, image, argv_json,
     state, outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
     pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
-    exit_code, container_id, sidecar_id, final_message
+    exit_code, container_id, sidecar_id, final_message, usage_limit_message, usage_limit_reset_at
 ) VALUES (
     :id, :session, :attempt, :project, :milestone, :ticket, :situation, :profile, :image,
     :argv_json, :state, :outcome_reason, :request_state_entered_at, :moved_state_entered_at,
     :stop_cause, :pending_tracker_actions_json, :counts_against_budget, :requested_at,
-    :started_at, :ended_at, :exit_code, :container_id, :sidecar_id, :final_message
+    :started_at, :ended_at, :exit_code, :container_id, :sidecar_id, :final_message,
+    :usage_limit_message, :usage_limit_reset_at
 )
 ON CONFLICT (id) DO UPDATE SET
     project = excluded.project, milestone = excluded.milestone, ticket = excluded.ticket,
@@ -86,14 +87,17 @@ ON CONFLICT (id) DO UPDATE SET
     requested_at = excluded.requested_at, started_at = excluded.started_at,
     ended_at = excluded.ended_at, exit_code = excluded.exit_code,
     container_id = excluded.container_id, sidecar_id = excluded.sidecar_id,
-    final_message = excluded.final_message
+    final_message = excluded.final_message,
+    usage_limit_message = excluded.usage_limit_message,
+    usage_limit_reset_at = excluded.usage_limit_reset_at
 """
 
 _ATTEMPT_COLUMNS = """
     session, attempt, milestone, ticket, situation, profile, image, argv_json, state,
     outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
     pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
-    exit_code, container_id, sidecar_id, final_message
+    exit_code, container_id, sidecar_id, final_message, usage_limit_message,
+    usage_limit_reset_at
 """
 
 # The width is the number of columns of `_ATTEMPT_COLUMNS` (no comma inside a column): the metrics
@@ -203,7 +207,9 @@ class SqliteStore(Store):
 
     def _attempt_values(self, project: ProjectId, record: AttemptRecord) -> dict[str, Any]:
         ticket = record.ticket if isinstance(record, TicketAttempt) else None
-        final_message = None if record.output is None else record.output.final_message
+        output = record.output
+        final_message = None if output is None else output.final_message
+        notice = None if output is None else output.usage_limit
         return {
             "id": record.id,
             "session": str(record.session),
@@ -231,6 +237,8 @@ class SqliteStore(Store):
             "container_id": record.container_id,
             "sidecar_id": record.sidecar_id,
             "final_message": self._optional_text(final_message),
+            "usage_limit_message": None if notice is None else self._text(notice.message),
+            "usage_limit_reset_at": None if notice is None else optional_time_text(notice.reset_at),
         }
 
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
@@ -593,6 +601,7 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
         session, number, milestone, ticket, situation, profile, image, argv_json, state,
         outcome_reason, request_entered, moved_entered, stop_cause, pending_json, counts,
         requested_at, started_at, ended_at, exit_code, container_id, sidecar_id, final_message,
+        limit_message, limit_reset_at,
     ) = row  # fmt: skip
     common: dict[str, Any] = {
         "session": SessionId(session),
@@ -615,7 +624,7 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
         "exit_code": exit_code,
         "container_id": container_id,
         "sidecar_id": sidecar_id,
-        "output": None if final_message is None else ParsedOutput(final_message=final_message),
+        "output": _stored_output(final_message, limit_message, limit_reset_at),
         "stop_cause": None if stop_cause is None else StopCause(stop_cause),
     }
     if situation == Situation.PUBLISH_MILESTONE.value:
@@ -623,6 +632,19 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
     return TicketAttempt(
         **common, ticket=TicketKey(ticket), situation=_TICKET_SITUATIONS[situation]
     )
+
+
+def _stored_output(
+    final_message: str | None, limit_message: str | None, limit_reset_at: str | None
+) -> ParsedOutput | None:
+    if final_message is None and limit_message is None:
+        return None
+    notice = (
+        None
+        if limit_message is None
+        else UsageLimitNotice(message=limit_message, reset_at=optional_time(limit_reset_at))
+    )
+    return ParsedOutput(final_message=final_message, usage_limit=notice)
 
 
 def _attempt_metrics(row: tuple[Any, ...], builds: list[tuple[Any, ...]]) -> AttemptMetrics:

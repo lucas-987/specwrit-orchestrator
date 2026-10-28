@@ -22,7 +22,7 @@ from orchestrator.core.model.decision import (
     StartSession,
 )
 from orchestrator.core.model.metrics import AttemptMetrics, BuildRun
-from orchestrator.core.model.output import ParsedOutput, UsageWindow
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import CommentKind, PostComment
 from orchestrator.core.model.values import Attempt, Milestone
@@ -105,6 +105,41 @@ def test_an_attempt_with_its_outcome_and_actions_is_there_after_reopening_the_fi
         assert SqliteStore(second, NO_REDACTION, FakeClock()).attempts(ALPHA) == (delivered,)
     finally:
         second.close()
+
+
+def test_the_usage_limit_of_an_attempt_is_there_after_reopening_the_file(tmp_path: Path) -> None:
+    first = open_store(tmp_path)
+    limited = replace(
+        record(state=AttemptState.COLLECTING),
+        output=ParsedOutput(
+            usage_limit=UsageLimitNotice(
+                message="5-hour limit reached", reset_at=NOW + timedelta(hours=5)
+            )
+        ),
+    )
+    SqliteStore(first, NO_REDACTION, FakeClock()).save_attempt(ALPHA, limited)
+    first.close()
+
+    second = open_store(tmp_path)
+    try:
+        assert SqliteStore(second, NO_REDACTION, FakeClock()).attempts(ALPHA) == (limited,)
+    finally:
+        second.close()
+
+
+def test_a_secret_in_a_usage_limit_message_is_stored_redacted(
+    conn: sqlite3.Connection, secret_store: SqliteStore
+) -> None:
+    leaky = replace(
+        record(state=AttemptState.COLLECTING),
+        output=ParsedOutput(usage_limit=UsageLimitNotice(message=f"limit for {SECRET}")),
+    )
+
+    secret_store.save_attempt(ALPHA, leaky)
+
+    assert conn.execute(
+        "SELECT usage_limit_message, usage_limit_reset_at FROM attempt"
+    ).fetchall() == [("limit for [redacted]", None)]
 
 
 @pytest.mark.parametrize("fail_on", ["INSERT INTO attempt", "COMMIT"])
