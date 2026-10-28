@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.adapters.store_sqlite import StoreError
 from orchestrator.cli import main
 from orchestrator.daemon.service import watchdog_interval
 from support.daemon import FakeService
@@ -57,17 +58,27 @@ def test_the_configuration_is_read_from_the_user_configuration_directory_by_defa
 
 
 def test_a_store_that_cannot_be_opened_exits_one(
-    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    minimal_toml: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    (tmp_path / "state").write_text("a file where the state directory should be")
+    def fail_open(state_dir: Path) -> None:
+        raise StoreError("cannot open the store: database unavailable")
+
+    monkeypatch.setattr("orchestrator.daemon.daemon.open_store", fail_open)
     config = config_file(tmp_path, minimal_toml)
     service = FakeService()
 
     code = main(["run", "--config", str(config)], a_shell(fake_peers()), service)
 
     captured = capsys.readouterr()
-    assert (code, service.calls) == (1, [])
-    assert captured.err.startswith(f"cannot open the store {tmp_path / 'state'}/orchestrator.db: ")
+    assert (code, captured.out, captured.err, service.calls) == (
+        1,
+        "",
+        "cannot open the store: database unavailable\n",
+        [],
+    )
 
 
 def test_the_daemon_runs_until_it_is_told_to_stop_and_logs_in_json(
