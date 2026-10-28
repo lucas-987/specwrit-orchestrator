@@ -256,6 +256,22 @@ async def test_the_follow_of_an_adopted_runner_resumes_after_the_last_line_kept(
     assert rig.output() == "".join(f"{line}\n" for line in THREE_LINES)
 
 
+async def test_a_runner_without_sidecar_moves_an_attempt_to_running_with_no_sidecar_id(
+    tmp_path: Path,
+) -> None:
+    engine = HeldEngine()
+    engine.leave(container())
+    rig = a_rig(tmp_path, engine)
+    rig.store.save_attempt(ALPHA, record(1, state=AttemptState.STARTING))
+
+    await rig.adopter.adopt()
+
+    [moved] = rig.store.attempts(ALPHA)
+    assert (moved.container_id, moved.sidecar_id) == ("runner-ALPHA-10", None)
+    engine.release.set()
+    await rig.followers.wait_until_collected()
+
+
 @pytest.mark.parametrize(
     "state", [AttemptState.REQUESTED, AttemptState.PREPARING, AttemptState.STARTING]
 )
@@ -366,13 +382,19 @@ async def test_a_runner_with_no_record_gets_one_rebuilt_from_its_labels_and_is_f
     assert rig.output(attempt=3) == "".join(f"{line}\n" for line in THREE_LINES)
 
 
+@pytest.mark.parametrize(
+    ("with_sidecar", "sidecar_id"),
+    [(False, None), (True, "sidecar-alpha-m3-publish")],
+    ids=["no sidecar", "a sidecar"],
+)
 async def test_a_publishing_session_is_rebuilt_from_its_name_without_asking_the_tracker(
-    tmp_path: Path,
+    tmp_path: Path, with_sidecar: bool, sidecar_id: str | None
 ) -> None:
     engine = HeldEngine()
-    engine.leave(
-        container(PUBLISH, attempt=2, situation=Situation.PUBLISH_MILESTONE), image="publisher:1"
-    )
+    publishing = container(PUBLISH, attempt=2, situation=Situation.PUBLISH_MILESTONE)
+    engine.leave(publishing, image="publisher:1")
+    if with_sidecar:
+        engine.leave(replace(publishing, role=ContainerRole.SIDECAR))
     tracker = CountingTracker(milestones_of=tracking())
     rig = a_rig(tmp_path, engine, tracker)
 
@@ -390,6 +412,7 @@ async def test_a_publishing_session_is_rebuilt_from_its_name_without_asking_the_
             argv=("/publish", "M3"),
             started_at=LATER,
             container_id="runner-alpha-m3-publish",
+            sidecar_id=sidecar_id,
         ),
     )
     assert tracker.asked == 0
@@ -453,6 +476,21 @@ async def test_a_runner_that_cannot_be_given_a_record_is_left_alone_with_a_warni
             "reason": reason,
         }
     ]
+
+
+async def test_a_runner_left_alone_does_not_stop_the_rebuild_of_the_ones_after_it(
+    tmp_path: Path,
+) -> None:
+    engine = HeldEngine()
+    engine.leave(container(SessionId("ALPHA-99")))
+    engine.leave(container(attempt=3))
+    rig = a_rig(tmp_path, engine)
+
+    await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == (rebuilt_ticket_attempt(image="agent-runner"),)
+    engine.release.set()
+    await rig.followers.wait_until_collected()
 
 
 async def test_a_rebuild_the_tracker_cannot_answer_fails_and_stores_nothing(

@@ -29,7 +29,7 @@ from support.daemon import (
     json_log,
     until,
 )
-from support.fakes import FakeTracker, MoveMade
+from support.fakes import FakeTracker, MoveMade, Stopped
 from support.reconcile_once import ALPHA, READY_SINCE, a_ticket
 from support.records import ALPHA_10, NOW, SESSION, SUBMIT, record
 
@@ -222,6 +222,42 @@ async def test_ready_is_sent_after_the_adoption_not_before(
 
     assert service.was_adopted == [True]
     assert service.calls[0] == "READY=1"
+
+
+async def test_a_runner_whose_store_was_lost_is_rebuilt_from_the_tracker_and_the_configuration(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    engine = HeldEngine()
+    engine.leave(runner_of(), image="agent-runner:7")
+    engine.leave(replace(runner_of("ALPHA-12"), role=ContainerRole.SIDECAR))
+    extra = """
+[sessions]
+stop_grace = "90s"
+
+[projects.alpha.runner.profiles.work]
+argv = ["run", "{ticket}"]
+"""
+    rig = a_rig(tmp_path, minimal_toml, tracker=worked_tracker(), engine=engine, extra=extra)
+
+    rig.run()
+    await until(engine.follow_entered.is_set)
+    await rig.stop()
+
+    [rebuilt] = stored(rig)
+    assert (
+        rebuilt.attempt,
+        rebuilt.milestone,
+        rebuilt.profile,
+        rebuilt.image,
+        rebuilt.argv,
+        rebuilt.request_state_entered_at,
+    ) == (Attempt(1), Milestone("M1"), "work", "agent-runner:7", ("run", "ALPHA-10"), READY_SINCE)
+    assert engine.stopped == [
+        Stopped(SessionId("ALPHA-12"), ContainerRole.SIDECAR, timedelta(seconds=90))
+    ]
+    assert [
+        (config.sessions.stop_grace, project) for config, project, _, _ in rig.connects[:1]
+    ] == [(timedelta(seconds=90), "alpha")]
 
 
 async def test_a_dry_run_adopts_nothing(tmp_path: Path, minimal_toml: str) -> None:
