@@ -28,6 +28,15 @@ class Container:
     role: ContainerRole
 
 
+@dataclass(frozen=True, kw_only=True)
+class RunnerExit:
+    """A runner container ended: whose it was."""
+
+    session: SessionId
+    attempt: Attempt
+    project: ProjectId
+
+
 def container_name(session: SessionId, role: ContainerRole) -> str:
     """The engine refuses a second container of this name: the last guard of one container per
     session and role."""
