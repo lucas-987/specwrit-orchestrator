@@ -14,6 +14,7 @@ dependencies = [
     "jsonschema>=4.18",
     "openapi-core==0.23.1",
     "pydantic>=2.7",
+    "sdnotify>=0.3.2",
     "structlog==26.1.0",
 ]
 
@@ -51,6 +52,11 @@ strict = true
 files = ["src", "tests", "scripts"]
 mypy_path = ["src", "tests"]
 exclude = ["^mutants/"]
+
+# sdnotify ships neither stubs nor a py.typed marker.
+[[tool.mypy.overrides]]
+module = ["sdnotify"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
