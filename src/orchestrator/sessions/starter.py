@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from orchestrator.core.model.attempts import AttemptState
@@ -27,10 +27,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class StartResult:
-    """The state the attempt leaves `starting` for, and why."""
+    """The state the attempt leaves `starting` for, and why. `sidecar_ready_duration` is the time
+    from the start of the sidecar to its first successful probe, None without a sidecar or when
+    it never became ready."""
 
     state: AttemptState
     reason: str
+    sidecar_ready_duration: timedelta | None = None
 
 
 class SessionStarter:
@@ -60,17 +63,20 @@ class SessionStarter:
     async def start(self, request: StartRequest) -> StartResult:
         if not request.profile.sidecar:
             return await self._start_runner(request)
+        sidecar_started = self._clock.now()
         try:
             await self._engine.start(sidecar_spec(request))
         except ContainerExists as refused:
             return _refused(refused)
         session = request.start.session
         try:
-            result = (
-                await self._start_runner(request)
-                if await self._ready(request)
-                else StartResult(AttemptState.FAILED, "sidecar not ready")
-            )
+            if await self._ready(request):
+                ready_after = self._clock.now() - sidecar_started
+                result = replace(
+                    await self._start_runner(request), sidecar_ready_duration=ready_after
+                )
+            else:
+                result = StartResult(AttemptState.FAILED, "sidecar not ready")
         except BaseException:
             await self._discard_sidecar(session)
             raise

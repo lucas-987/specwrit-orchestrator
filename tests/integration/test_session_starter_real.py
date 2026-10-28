@@ -99,7 +99,9 @@ async def test_the_runner_starts_after_the_probe_that_follows_the_failed_ones(
 
     result = await starter_over(codes).start(request_of(session, images, delay=3))
 
-    assert result == StartResult(AttemptState.RUNNING, "runner started")
+    assert (result.state, result.reason) == (AttemptState.RUNNING, "runner started")
+    assert result.sidecar_ready_duration is not None
+    assert result.sidecar_ready_duration >= timedelta(seconds=3)
     assert codes[-1] == 0
     assert len(codes) >= 3
     assert set(codes[:-1]) == {1}
