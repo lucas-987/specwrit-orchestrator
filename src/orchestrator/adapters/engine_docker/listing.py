@@ -29,13 +29,22 @@ def read_containers(output: str) -> list[Container]:
             continue
         try:
             containers.append(_container(container_labels))
-        except _Unreadable as error:
+        except UnreadableLabel as error:
             logger.warning("container %s left out: %s", row.names, error)
     return containers
 
 
-class _Unreadable(Exception):
+class UnreadableLabel(Exception):
     pass
+
+
+def read_label[T](found: Mapping[str, str], key: str, parse: Callable[[str], T]) -> T:
+    if key not in found:
+        raise UnreadableLabel(f"label {key} is missing")
+    try:
+        return parse(found[key])
+    except ValueError:
+        raise UnreadableLabel(f"label {key} is {found[key]!r}") from None
 
 
 class _Row(Wire):
@@ -59,18 +68,10 @@ def _labels(text: str) -> dict[str, str]:
 
 
 def _container(found: Mapping[str, str]) -> Container:
-    def read[T](key: str, parse: Callable[[str], T]) -> T:
-        if key not in found:
-            raise _Unreadable(f"label {key} is missing")
-        try:
-            return parse(found[key])
-        except ValueError:
-            raise _Unreadable(f"label {key} is {found[key]!r}") from None
-
     return Container(
-        session=read(labels.SESSION, SessionId),
-        attempt=read(labels.ATTEMPT, lambda text: Attempt(int(text))),
-        project=read(labels.PROJECT, ProjectId),
-        situation=read(labels.SITUATION, Situation),
-        role=read(labels.ROLE, ContainerRole),
+        session=read_label(found, labels.SESSION, SessionId),
+        attempt=read_label(found, labels.ATTEMPT, lambda text: Attempt(int(text))),
+        project=read_label(found, labels.PROJECT, ProjectId),
+        situation=read_label(found, labels.SITUATION, Situation),
+        role=read_label(found, labels.ROLE, ContainerRole),
     )
