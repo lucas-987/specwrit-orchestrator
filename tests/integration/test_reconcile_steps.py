@@ -67,7 +67,7 @@ async def test_a_collected_session_is_no_longer_followed(tmp_path: Path, minimal
     await steps.start(ALPHA, a_start(profile="work"))
     await steps.wait_until_collected()
 
-    assert steps._following == set()
+    assert not steps.is_following()
 
 
 async def test_the_sidecar_of_a_collected_session_is_stopped_after_the_configured_grace(

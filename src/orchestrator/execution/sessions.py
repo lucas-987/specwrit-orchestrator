@@ -1,6 +1,5 @@
 """The steps `act` takes for a session: its start, its follow and the stop of its runner."""
 
-import asyncio
 import dataclasses
 import logging
 from collections.abc import Mapping
@@ -40,6 +39,8 @@ from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import Store
 from orchestrator.core.ports.tracker import Tracker
 from orchestrator.core.session.preparation import MaintenanceStep, Preparation, prepare
+from orchestrator.execution.fields import attempt_fields
+from orchestrator.execution.followers import SessionFollowers
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
 from orchestrator.execution.transitions import save_and_log_transition
@@ -111,11 +112,10 @@ class SessionSteps:
         self._clock = clock
         self._starter = starter
         self._maintenance = maintenance
-        self._collector = collector
+        self._followers = SessionFollowers(collector)
         self._stop_grace = stop_grace
         self._settings = settings
         self._eligible_since = {} if eligible_since is None else eligible_since
-        self._following: set[asyncio.Task[None]] = set()
 
     async def start(self, project: ProjectId, action: StartSession) -> None:
         settings = self._settings[project]
@@ -152,29 +152,25 @@ class SessionSteps:
             container_id=container_name(action.session, ContainerRole.RUNNER),
             sidecar_id=sidecar if profile.sidecar else None,
         )
-        task = asyncio.create_task(
-            self._collect_outcome_safely(
-                project, running, result.sidecar_ready_duration, self._queue_wait(action, requested)
-            )
+        self._followers.follow(
+            project,
+            running,
+            sidecar_ready=result.sidecar_ready_duration,
+            queue_wait=self._queue_wait(action, requested),
         )
-        self._following.add(task)
-        task.add_done_callback(self._following.discard)
 
     def is_following(self) -> bool:
         """Whether some session started so far is still being followed."""
-        return bool(self._following)
+        return self._followers.is_following()
 
     async def abandon_followers(self) -> None:
         """Stops following the sessions started so far; their runners keep running and the
         attempts stay as they are, for whoever follows them next."""
-        followers = list(self._following)
-        for task in followers:
-            task.cancel()
-        await asyncio.gather(*followers, return_exceptions=True)
+        await self._followers.abandon_followers()
 
     async def wait_until_collected(self) -> None:
         """Waits until every session started so far is collected, or could not be."""
-        await asyncio.gather(*self._following)
+        await self._followers.wait_until_collected()
 
     async def stop(self, project: ProjectId, action: StopSession) -> None:
         attempt = stored_attempt(self._store, project, action.session, action.attempt)
@@ -312,24 +308,6 @@ class SessionSteps:
         eligible = self._eligible_since.get(action.ticket)
         return None if eligible is None else requested.requested_at - eligible
 
-    async def _collect_outcome_safely(
-        self,
-        project: ProjectId,
-        running: AttemptRecord,
-        sidecar_ready: timedelta | None,
-        queue_wait: timedelta | None,
-    ) -> None:
-        try:
-            await self._collector.collect(
-                project, running, sidecar_ready_duration=sidecar_ready, queue_wait=queue_wait
-            )
-        except Exception:
-            logger.warning(
-                "session.follow_failed",
-                extra=_fields("session.follow_failed", project, running),
-                exc_info=True,
-            )
-
     def _save_and_log_transition(
         self,
         project: ProjectId,
@@ -368,13 +346,4 @@ class SessionSteps:
         )
 
     def _warn(self, event: str, project: ProjectId, attempt: AttemptRecord, **more: str) -> None:
-        logger.warning(event, extra={**_fields(event, project, attempt), **more})
-
-
-def _fields(event: str, project: ProjectId, attempt: AttemptRecord) -> dict[str, str]:
-    return {
-        "event": event,
-        "project": str(project),
-        "session": str(attempt.session),
-        "attempt": str(attempt.attempt),
-    }
+        logger.warning(event, extra={**attempt_fields(event, project, attempt), **more})
