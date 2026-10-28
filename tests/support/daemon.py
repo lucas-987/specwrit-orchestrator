@@ -5,7 +5,7 @@ import asyncio
 import io
 import itertools
 import logging
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -19,9 +19,11 @@ from orchestrator.config import Config, load
 from orchestrator.core.model.decision import Decision
 from orchestrator.core.model.values import ProjectId
 from orchestrator.core.ports.engine import RunnerExit
+from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import DecisionEntry
-from orchestrator.daemon.daemon import Daemon
+from orchestrator.daemon.daemon import Daemon, Wait
 from orchestrator.logs import configure_logging
+from orchestrator.runtime.shell import Shell
 from support.fakes import FakeEngine, FakeTracker, ManualTime
 from support.json_log import written
 from support.reconcile_once import ALPHA, a_shell, config_file, fake_peers, opened_store
@@ -88,11 +90,16 @@ class HeldEngine(LiveExits):
         await super().follow(session, role, on_line, since)  # type: ignore[arg-type]
 
 
-async def polling_wait(timeout: timedelta, wake: asyncio.Event) -> None:
-    """The daemon's pause between two turns of its loop: the time is the test's, so a turn is a
-    short real pause, and a wake-up cuts it short."""
-    if not wake.is_set():
-        await asyncio.sleep(0.001)
+def polling_wait(waits: list[timedelta]) -> Wait:
+    """The daemon's pause between two turns of its loop, noting the length it was given: the
+    time is the test's, so a turn is a short real pause, and a wake-up cuts it short."""
+
+    async def wait(timeout: timedelta, wake: asyncio.Event) -> None:
+        waits.append(timeout)
+        if not wake.is_set():
+            await asyncio.sleep(0.001)
+
+    return wait
 
 
 async def until(condition: Callable[[], bool]) -> None:
@@ -115,6 +122,9 @@ class Rig:
     config_path: Path
     state: Path
     ids: Iterator[int]
+    waits: list[timedelta]
+    connects: list[tuple[Config, str, Mapping[str, str], Clock]]
+    shell: Shell
     task: "asyncio.Task[int] | None" = None
 
     def run(self) -> None:
@@ -149,6 +159,8 @@ def a_rig(
     configure: Callable[[Config], Config] = lambda config: config,
     handle_signals: bool = False,
     ids: Iterator[int] | None = None,
+    watchdog_interval: timedelta = WATCHDOG,
+    wait: Callable[[list[timedelta]], Wait] = polling_wait,
 ) -> Rig:
     """A daemon over the minimal configuration with the tables of `extra` merged in, reconciling
     every 3 minutes without jitter and notifying its watchdog every 10 seconds of the clock;
@@ -160,21 +172,39 @@ def a_rig(
     time = clock or ManualTime()
     service = FakeService()
     ids = ids or itertools.count(1)
+    waits: list[timedelta] = []
+    connects: list[tuple[Config, str, Mapping[str, str], Clock]] = []
     shell = a_shell(
-        fake_peers(tracker, engine), clock=time, new_id=lambda: f"d-{next(ids)}", engine=engine
+        fake_peers(tracker, engine),
+        clock=time,
+        new_id=lambda: f"d-{next(ids)}",
+        engine=engine,
+        connects=connects,
     )
     daemon = Daemon(
         config=config,
         path=path,
         shell=shell,
         service=service,
-        watchdog_interval=WATCHDOG,
+        watchdog_interval=watchdog_interval,
         draw=a_clock_drawing_no_jitter(),
-        wait=polling_wait,
+        wait=wait(waits),
         exits_retry=timedelta(milliseconds=1),
         handle_signals=handle_signals,
     )
-    return Rig(daemon, service, time, tracker, engine, path, tmp_path / "state", ids)
+    return Rig(
+        daemon,
+        service,
+        time,
+        tracker,
+        engine,
+        path,
+        tmp_path / "state",
+        ids,
+        waits,
+        connects,
+        shell,
+    )
 
 
 def with_max_duration(duration: timedelta) -> Callable[[Config], Config]:
@@ -202,6 +232,7 @@ def events(caplog: pytest.LogCaptureFixture, *names: str) -> list[dict[str, Any]
     found: list[dict[str, Any]] = []
     for record in caplog.records:
         if getattr(record, "event", None) in names:
+            assert record.getMessage() == record.event  # type: ignore[attr-defined]
             fields = {k: v for k, v in record.__dict__.items() if k not in _STANDARD}
             found.append({"level": record.levelname.lower(), **fields})
             if record.exc_info:

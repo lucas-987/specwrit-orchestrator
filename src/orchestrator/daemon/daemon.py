@@ -15,7 +15,6 @@ import random
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from enum import StrEnum
 from pathlib import Path
 
 from orchestrator.adapters.http.errors import PeerUnavailable
@@ -45,15 +44,6 @@ logger = logging.getLogger(__name__)
 type Wait = Callable[[timedelta, asyncio.Event], Awaitable[None]]
 
 START_PAUSED_REASON = "orchestrator.start_paused"
-
-# Why a decision was cut short: the reconcile overran its limit, or the daemon is stopping.
-DEADLINE = "deadline"
-STOP = "stop"
-
-
-class Stage(StrEnum):
-    OBSERVING = "observing"
-    ACTING = "acting"
 
 
 def _describe(error: Exception) -> str:
@@ -102,7 +92,7 @@ class Daemon:
         self._commands: deque[Callable[[], Awaitable[None]]] = deque()
         self._command: asyncio.Task[None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._stages: dict[str, Stage] = {}
+        self._observing: set[str] = set()
         self._steps: list[SessionSteps] = []
         self._audit: AuditLog | None = None
 
@@ -207,7 +197,7 @@ class Daemon:
         upcoming = self._scheduler.next_wake()
         if upcoming is not None and self._command is None:
             due.append(upcoming)
-        return max(timedelta(0), min(due) - now)
+        return min(due) - now
 
     # The reconciles
 
@@ -243,8 +233,8 @@ class Daemon:
                 exc_info=True,
             )
         finally:
-            self._stages.pop(project, None)
-            self._tasks.pop(project, None)
+            self._observing.discard(project)
+            del self._tasks[project]
             self._steps = [steps for steps in self._steps if steps.is_following()]
             self._finished(project)
 
@@ -263,7 +253,7 @@ class Daemon:
         loop = asyncio.get_running_loop()
         shell = self._shell
         dry_run = config.orchestrator.dry_run
-        self._stages[project] = Stage.OBSERVING
+        self._observing.add(project)
         async with shell.connect(config, project, shell.environ, shell.clock) as peers:
             limit = asyncio.timeout_at(deadline)
             try:
@@ -274,19 +264,19 @@ class Daemon:
             except TimeoutError:
                 if not limit.expired():
                     raise
-                self._abandoned(project, Stage.OBSERVING, began)
+                self._abandoned(project, "observing", began)
                 return
-            self._stages[project] = Stage.ACTING
+            self._observing.discard(project)
             already_eligible = self._eligible.of(entry.project)
             self._eligible.update(entry.project, entry.decision, entry.at)
-            cut: list[str] = []
+            overran = False
 
             def keep_going() -> bool:
+                nonlocal overran
                 if self._stopping:
-                    cut.append(STOP)
-                elif loop.time() >= deadline:
-                    cut.append(DEADLINE)
-                return not cut
+                    return False
+                overran = loop.time() >= deadline
+                return not overran
 
             acted = await act_on(
                 config,
@@ -300,9 +290,9 @@ class Daemon:
                 keep_going=keep_going,
             )
             self._steps.append(acted.steps)
-        if cut == [DEADLINE]:
-            self._abandoned(project, Stage.ACTING, began)
-        elif not cut:
+        if overran:
+            self._abandoned(project, "acting", began)
+        elif acted.completed:
             logger.info(
                 "reconcile.finished",
                 extra={
@@ -316,14 +306,14 @@ class Daemon:
                 },
             )
 
-    def _abandoned(self, project: str, stage: Stage, began: float) -> None:
+    def _abandoned(self, project: str, stage: str, began: float) -> None:
         loop = asyncio.get_running_loop()
         logger.error(
             "reconcile.abandoned",
             extra={
                 "event": "reconcile.abandoned",
                 "project": project,
-                "stage": stage.value,
+                "stage": stage,
                 "duration_ms": (loop.time() - began) * 1000,
             },
         )
@@ -405,9 +395,8 @@ class Daemon:
         exits.cancel()
         if self._command is not None:
             self._command.cancel()
-        for project, stage in self._stages.items():
-            if stage is Stage.OBSERVING:
-                self._tasks[project].cancel()
+        for project in self._observing:
+            self._tasks[project].cancel()
         pending = [*self._tasks.values(), exits, *([self._command] if self._command else [])]
         await asyncio.gather(*pending, return_exceptions=True)
         for steps in self._steps:

@@ -105,6 +105,7 @@ source_paths = [
     "src/orchestrator/observation",
     "src/orchestrator/execution",
     "src/orchestrator/reconcile",
+    "src/orchestrator/daemon",
 ]
 also_copy = [
     "docs-example.toml",

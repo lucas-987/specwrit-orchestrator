@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import signal
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -19,6 +19,7 @@ from orchestrator.core.model.values import Attempt, ProjectId
 from orchestrator.core.ports.engine import ContainerRole, RunnerExit, container_name
 from orchestrator.core.ports.store import NotificationPayload
 from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.daemon.daemon import Wait
 from support.daemon import (
     INTERVAL,
     WATCHDOG,
@@ -268,9 +269,11 @@ async def test_a_reconcile_that_takes_too_long_is_abandoned(
     await rig.stop()
 
     assert (rig.decided(ALPHA), tracker.written, rig.engine.calls) == (0, [], [])
-    assert [without(a, "duration_ms") for a in events(caplog, "reconcile.abandoned")] == [
+    abandoned = events(caplog, "reconcile.abandoned")
+    assert [without(a, "duration_ms") for a in abandoned] == [
         {"level": "error", "event": "reconcile.abandoned", "project": "alpha", "stage": "observing"}
     ] * 2
+    assert all(50 <= a["duration_ms"] < 5000 for a in abandoned)
 
 
 async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_the_deadline(
@@ -293,9 +296,11 @@ async def test_a_reconcile_that_overruns_while_acting_executes_no_action_after_t
     await until(lambda: len(events(caplog, "reconcile.abandoned")) == 1)
     await rig.stop()
 
-    assert [without(a, "duration_ms") for a in events(caplog, "reconcile.abandoned")] == [
+    abandoned = events(caplog, "reconcile.abandoned")
+    assert [without(a, "duration_ms") for a in abandoned] == [
         {"level": "error", "event": "reconcile.abandoned", "project": "alpha", "stage": "acting"}
     ]
+    assert 50 <= abandoned[0]["duration_ms"] < 5000
     assert rig.engine.calls == ["start runner"]
     with rig.store() as store:
         assert store.unsent() == ()
@@ -564,6 +569,7 @@ class UnreachableForChecks(ObservedTracker):
     hang: bool = False
     breaks: bool = False
     checks_started: int = 0
+    checks_cancelled: bool = False
 
     async def statuses(self, project_key: str) -> list[str]:
         if self.breaks:
@@ -571,7 +577,11 @@ class UnreachableForChecks(ObservedTracker):
         if self.unreachable:
             self.checks_started += 1
             if self.hang:
-                await asyncio.Event().wait()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    self.checks_cancelled = True
+                    raise
             raise PeerUnavailable("jira", "network error")
         return list(await super().statuses(project_key))
 
@@ -705,6 +715,7 @@ async def test_a_reconcile_that_goes_through_is_logged_with_its_decision(
     await rig.stop()
 
     [started, finished] = events(caplog, "reconcile.started", "reconcile.finished")
+    assert 0 <= finished["duration_ms"] < 5000
     assert started == {"level": "debug", "event": "reconcile.started", "project": "alpha"}
     assert without(finished, "duration_ms") == {
         "level": "info",
@@ -768,8 +779,13 @@ async def test_a_reload_that_breaks_is_logged_and_the_daemon_goes_on(
     await until(lambda: rig.decided(ALPHA) == 2)
     await rig.stop()
 
-    assert [without(e, "traceback") for e in events(caplog, "command.failed")] == [
-        {"level": "error", "event": "command.failed", "error": "RuntimeError: a bug"}
+    assert events(caplog, "command.failed") == [
+        {
+            "level": "error",
+            "event": "command.failed",
+            "error": "RuntimeError: a bug",
+            "traceback": True,
+        }
     ]
 
 
@@ -786,7 +802,11 @@ async def test_a_stop_cancels_a_reload_that_has_not_ended(
 
     code = await rig.stop()
 
-    assert (code, events(caplog, "config.reload_unchecked")) == (0, [])
+    assert (code, tracker.checks_cancelled, events(caplog, "config.reload_unchecked")) == (
+        0,
+        True,
+        [],
+    )
 
 
 async def test_an_engine_that_stops_answering_is_subscribed_to_again(
@@ -853,3 +873,155 @@ async def test_every_event_of_the_daemon_validates_against_the_log_schema(
         "reconcile.failed",
         "reconcile.abandoned",
     }
+
+
+async def test_the_daemon_tells_the_service_manager_it_is_ready_once_it_has_started(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    await rig.stop()
+
+    assert rig.service.calls == ["READY=1", "STATUS=running", "WATCHDOG=1", "STOPPING=1"]
+
+
+async def test_the_start_is_logged_with_the_file_and_the_pauses_with_their_cause(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml, extra="[orchestrator]\nstart_paused = true\n")
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    await rig.stop()
+
+    assert events(caplog, "config.loaded", "project.paused") == [
+        {
+            "level": "warning",
+            "event": "project.paused",
+            "project": "alpha",
+            "until": None,
+            "cause": "manual",
+        },
+        {"level": "info", "event": "config.loaded", "file": str(rig.config_path)},
+    ]
+
+
+async def test_every_peer_is_connected_for_the_project_with_the_running_configuration(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    running = rig.daemon.config
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    rig.daemon.reload()
+    await until(lambda: len(rig.connects) == 2)
+    await rig.stop()
+
+    assert [
+        (c[0] is running, c[1], c[2] is rig.shell.environ, c[3] is rig.clock) for c in rig.connects
+    ] == [(True, "alpha", True, True)] * 2
+
+
+async def test_the_daemon_wakes_up_for_the_watchdog_while_projects_run(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = ObservedTracker(gated={"ALPHA"})
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    await until(lambda: tracker.in_flight == 1)
+    await until(lambda: len(rig.waits) >= 1)
+    await rig.stop()
+
+    assert rig.waits[-1] == WATCHDOG
+
+
+async def test_the_daemon_wakes_up_for_the_next_project_when_it_comes_before_the_watchdog(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml, watchdog_interval=timedelta(hours=1))
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    await until(lambda: bool(rig.waits) and rig.waits[-1] == INTERVAL)
+    await rig.stop()
+
+    assert rig.waits[-1] == INTERVAL
+
+
+async def test_the_daemon_does_not_wake_up_for_a_project_while_a_command_holds_the_reconciles(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = UnreachableForChecks(hang=True)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker, watchdog_interval=timedelta(hours=1))
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    tracker.unreachable = True
+    rig.daemon.reload()
+    await until(lambda: tracker.checks_started == 1)
+    rig.clock.advance(INTERVAL)
+    waited = len(rig.waits)
+    await until(lambda: len(rig.waits) > waited)
+    await rig.stop()
+
+    assert rig.waits[-1] == timedelta(hours=1) - INTERVAL
+
+
+async def test_a_stop_without_a_reason_is_a_sigterm(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+
+    rig.daemon.stop()
+    assert rig.task is not None
+    await rig.task
+
+    assert [e["reason"] for e in events(caplog, "daemon.stopping")] == ["SIGTERM"]
+
+
+async def test_a_daemon_told_not_to_handle_signals_leaves_them_alone(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    before = signal.getsignal(signal.SIGHUP)
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+
+    during = signal.getsignal(signal.SIGHUP)
+    await rig.stop()
+
+    assert during is before
+
+
+async def test_a_loop_that_fails_stops_the_reconcile_that_acts_after_its_action(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = a_ready_tracker()
+    tracker.move_gate = asyncio.Event()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker, wait=failing_when_acting(tracker))
+    rig.run()
+    assert rig.task is not None
+    with pytest.raises(RuntimeError, match="the loop broke"):
+        while not rig.task.done():
+            await asyncio.sleep(0.001)
+        await rig.task
+
+    assert rig.service.calls[-1] == "STOPPING=1"
+    with rig.store() as store:
+        assert store.unsent() == ()
+
+
+def failing_when_acting(tracker: ObservedTracker) -> Callable[[list[timedelta]], Wait]:
+    """A pause that breaks the loop once the reconcile is acting, then lets the action end."""
+
+    def build(waits: list[timedelta]) -> Wait:
+        async def wait(timeout: timedelta, wake: asyncio.Event) -> None:
+            if tracker.move_entered.is_set():
+                assert tracker.move_gate is not None
+                asyncio.get_running_loop().call_later(0.02, tracker.move_gate.set)
+                raise RuntimeError("the loop broke")
+            await asyncio.sleep(0.001)
+
+        return wait
+
+    return build

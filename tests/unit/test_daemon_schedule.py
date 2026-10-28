@@ -196,3 +196,16 @@ def test_there_is_no_next_wake_when_nothing_is_idle() -> None:
     schedule.sync(["alpha"], T0)
     schedule.started("alpha")
     assert schedule.next_wake() is None
+
+
+def test_a_request_for_a_project_that_was_dropped_is_not_applied_to_its_return() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    schedule.started("alpha")
+    schedule.bring_forward("alpha", at(10))
+    schedule.sync([], at(11))
+    schedule.sync(["alpha"], at(12))
+
+    schedule.finished("alpha", at(20), timedelta(hours=1), 0)
+
+    assert schedule.due(at(20)) == []

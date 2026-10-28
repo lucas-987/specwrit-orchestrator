@@ -109,6 +109,7 @@ def a_shell(
     environ: Mapping[str, str] | None = None,
     new_id: Callable[[], str] | None = None,
     engine: ContainerEngine | None = None,
+    connects: list[tuple[Config, str, Mapping[str, str], Clock]] | None = None,
 ) -> Shell:
     time = clock or ManualTime()
 
@@ -116,6 +117,8 @@ def a_shell(
     async def connect(
         config: Config, project: str, environ: Mapping[str, str], clock: Clock
     ) -> AsyncIterator[Peers]:
+        if connects is not None:
+            connects.append((config, project, environ, clock))
         yield peers
 
     return Shell(

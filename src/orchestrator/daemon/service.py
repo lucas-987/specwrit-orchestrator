@@ -51,7 +51,9 @@ DEFAULT_WATCHDOG_INTERVAL = timedelta(seconds=10)
 def watchdog_interval(environ: Mapping[str, str]) -> timedelta:
     """Half the watchdog timeout the service manager gave in `WATCHDOG_USEC`, which is how often
     `WATCHDOG=1` has to be sent; ten seconds when it set none."""
-    microseconds = environ.get("WATCHDOG_USEC", "")
-    if microseconds.isdigit() and int(microseconds) > 0:
-        return timedelta(microseconds=int(microseconds)) / 2
+    value = environ.get("WATCHDOG_USEC")
+    if value is not None and value.isdigit():
+        half = timedelta(microseconds=int(value)) / 2
+        if half > timedelta(0):
+            return half
     return DEFAULT_WATCHDOG_INTERVAL

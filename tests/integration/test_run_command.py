@@ -104,6 +104,8 @@ def stop_after_the_first_decision(tmp_path: Path) -> None:
         pytest.param({"WATCHDOG_USEC": "30000000"}, 15, id="half the manager's timeout"),
         pytest.param({"WATCHDOG_USEC": "1500000"}, 0.75, id="a fraction of a second"),
         pytest.param({"WATCHDOG_USEC": "0"}, 10, id="a zero timeout is no watchdog"),
+        pytest.param({"WATCHDOG_USEC": "1"}, 10, id="a timeout too short to halve"),
+        pytest.param({"WATCHDOG_USEC": "2"}, 0.000001, id="the shortest timeout that halves"),
         pytest.param({"WATCHDOG_USEC": "soon"}, 10, id="a value that is no number"),
     ],
 )
