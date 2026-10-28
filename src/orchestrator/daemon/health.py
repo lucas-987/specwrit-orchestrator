@@ -34,11 +34,9 @@ class Health:
         self._degraded[project] = reason
         return True
 
-    def degrade(self, project: str, reason: Reason) -> bool:
-        """Puts the project in the overlay whatever the count; True when it was not in it."""
-        entered = project not in self._degraded
+    def degrade(self, project: str, reason: Reason) -> None:
+        """Puts the project in the overlay whatever the count."""
         self._degraded[project] = reason
-        return entered
 
     def succeeded(self, project: str) -> Reason | None:
         """Resets the count; the reason of the overlay the project leaves, None if it had none."""

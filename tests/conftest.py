@@ -1,3 +1,4 @@
+import asyncio
 import dataclasses
 import tomllib
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -212,3 +213,20 @@ async def connect_host(minimal_config: dict[str, Any]) -> AsyncIterator[github_c
             return github_connect.Connected(host, replay, sleeps)
 
         yield open_
+
+
+@pytest.fixture
+async def advance_deadline(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    loop = asyncio.get_running_loop()
+    original = loop.time
+    offset = 0.0
+
+    def now() -> float:
+        return original() + offset
+
+    def advance() -> None:
+        nonlocal offset
+        offset += 60.0
+
+    monkeypatch.setattr(loop, "time", now)
+    return advance

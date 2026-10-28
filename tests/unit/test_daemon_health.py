@@ -70,13 +70,12 @@ def test_a_good_reconcile_lifts_the_overlay_and_names_the_reason_it_left() -> No
     assert health.succeeded("alpha") is None
 
 
-def test_a_project_degraded_at_once_enters_once_whatever_the_threshold() -> None:
+def test_a_project_degraded_at_once_is_degraded_whatever_the_threshold() -> None:
     health = Health()
 
-    assert health.degrade("alpha", Reason.MAPPING_INVALID) is True
+    health.degrade("alpha", Reason.MAPPING_INVALID)
+
     assert health.reason("alpha") is Reason.MAPPING_INVALID
-    assert health.degrade("alpha", TRACKER) is False
-    assert health.reason("alpha") is TRACKER
 
 
 def test_a_project_degraded_at_once_is_lifted_by_a_good_reconcile() -> None:

@@ -374,6 +374,68 @@
       "if": {
         "properties": {
           "event": {
+            "const": "project.degraded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "tracker_unreachable",
+              "codehost_unreachable",
+              "mapping_invalid",
+              "reconcile_abandoned"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "project.recovered"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "tracker_unreachable",
+              "codehost_unreachable",
+              "mapping_invalid",
+              "reconcile_abandoned"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
             "const": "adapter.call_failed"
           }
         },

@@ -4,12 +4,16 @@ The loop never waits on a peer: a reconcile runs as a task, a command (a reload)
 and the loop only starts them, notifies the watchdog and sleeps until the next time something
 is due. A reconcile that overruns `reconcile.max_duration` is abandoned: its observation and
 its decision are cancelled, and once it acts, the action in flight finishes and the following
-ones are not executed. Everything is written from this one thread, so the store and the
+ones are not executed. Each project counts its consecutive failed reconciles (a peer that does
+not answer, an abandoned reconcile) and is held degraded, starting nothing, at
+`health.degraded_after` of them, or at once when its tracker mapping cannot be validated; the
+first good reconcile lifts it. Everything is written from this one thread, so the store and the
 running configuration have one writer.
 """
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import random
 from collections import deque
@@ -24,17 +28,23 @@ from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.errors import JiraError
 from orchestrator.config import Config
 from orchestrator.config.effective import effective
+from orchestrator.config.errors import Problem
 from orchestrator.config.reload import AuditLog, RunningConfig
+from orchestrator.config.tracker_check import read_workflows, validate_against_workflows
+from orchestrator.core.model.decision import Severity
 from orchestrator.core.model.snapshot import Pause, PauseCause
 from orchestrator.core.model.values import ProjectId
 from orchestrator.core.ports.engine import EngineUnavailable, RunnerExit
-from orchestrator.core.ports.store import Store
+from orchestrator.core.ports.store import NotificationPayload, Store
+from orchestrator.core.ports.tracker import Tracker
 from orchestrator.daemon.eligibility import EligibleSince
+from orchestrator.daemon.health import Health, Reason
 from orchestrator.daemon.schedule import Scheduler
 from orchestrator.daemon.service import ServiceManager
 from orchestrator.daemon.signals import install_signal_handlers
 from orchestrator.execution.followers import Following
 from orchestrator.exit_codes import EXIT_OK
+from orchestrator.observation.observer import ObservationFailed
 from orchestrator.reconcile.adoption import adopt_sessions
 from orchestrator.reconcile.steps import UNUSABLE, act_on, decide_and_journal, session_steps
 from orchestrator.redaction import Redactor
@@ -96,6 +106,8 @@ class Daemon:
         self._observing: set[str] = set()
         self._steps: list[Following] = []
         self._audit: AuditLog | None = None
+        self._health = Health()
+        self._validated: set[str] = set()
 
     @property
     def config(self) -> Config:
@@ -132,6 +144,7 @@ class Daemon:
         try:
             if not config.orchestrator.dry_run:
                 await adopt_sessions(config, self._shell, store, self._steps)
+            await self._validate_mappings(config, store)
             self._start(store)
             await self._serve(store)
         finally:
@@ -261,14 +274,31 @@ class Daemon:
             limit = asyncio.timeout_at(deadline)
             try:
                 async with limit:
-                    entry = await decide_and_journal(
-                        config, project, shell, peers, store, dry_run=dry_run
+                    if project not in self._validated and not await self._validate_mapping(
+                        config, project, peers.tracker, store
+                    ):
+                        return
+                    journaled = await decide_and_journal(
+                        config,
+                        project,
+                        shell,
+                        peers,
+                        store,
+                        dry_run=dry_run,
+                        degraded=self._reason_of(project),
                     )
             except TimeoutError:
                 if not limit.expired():
                     raise
                 self._abandoned(project, "observing", began)
+                self._failed(
+                    project, Reason.RECONCILE_ABANDONED, "abandoned while observing", store
+                )
                 return
+            except (ObservationFailed, PeerUnavailable, JiraError) as error:
+                self._failed(project, Reason.TRACKER_UNREACHABLE, str(error), store)
+                raise
+            entry = journaled.entry
             self._observing.discard(project)
             already_eligible = self._eligible.of(entry.project)
             self._eligible.update(entry.project, entry.decision, entry.at)
@@ -298,7 +328,14 @@ class Daemon:
             overran = overran or loop.time() >= deadline
         if overran:
             self._abandoned(project, "acting", began)
-        elif acted.completed:
+            self._failed(project, Reason.RECONCILE_ABANDONED, "abandoned while acting", store)
+        elif not journaled.code_host_known:
+            self._failed(
+                project, Reason.CODEHOST_UNREACHABLE, "the code host did not answer", store
+            )
+        else:
+            self._succeeded(project, store)
+        if not overran and acted.completed:
             logger.info(
                 "reconcile.finished",
                 extra={
@@ -323,6 +360,119 @@ class Daemon:
                 "duration_ms": (loop.time() - began) * 1000,
             },
         )
+
+    # The health of the projects
+
+    def _reason_of(self, project: str) -> str | None:
+        reason = self._health.reason(project)
+        return None if reason is None else reason.value
+
+    def _failed(self, project: str, reason: Reason, detail: str, store: Store) -> None:
+        if self._health.failed(project, reason, self.config.health.degraded_after):
+            self._entered_degraded(project, reason, detail, store)
+
+    def _succeeded(self, project: str, store: Store) -> None:
+        left = self._health.succeeded(project)
+        if left is None:
+            return
+        logger.info(
+            "project.recovered",
+            extra={"event": "project.recovered", "project": project, "reason": left.value},
+        )
+        self._notify(
+            store, "project.recovered", Severity.INFO, project, left, f"{project} recovered"
+        )
+
+    def _entered_degraded(self, project: str, reason: Reason, detail: str, store: Store) -> None:
+        logger.warning(
+            "project.degraded",
+            extra={"event": "project.degraded", "project": project, "reason": reason.value},
+        )
+        self._notify(
+            store,
+            "project.degraded",
+            Severity.CRITICAL,
+            project,
+            reason,
+            f"{project} is degraded ({reason.value}): {detail}",
+        )
+
+    def _notify(
+        self,
+        store: Store,
+        event: str,
+        severity: Severity,
+        project: str,
+        reason: Reason,
+        message: str,
+    ) -> None:
+        store.enqueue(
+            event,
+            f"{project}:{reason.value}",
+            severity,
+            NotificationPayload(message),
+            self._shell.clock.now(),
+        )
+
+    async def _validate_mappings(self, config: Config, store: Store) -> None:
+        """Checks the tracker mapping of every enabled project; a project whose check fails is
+        degraded at once, whatever the threshold."""
+        limit = config.reconcile.max_duration
+        for project in self._enabled():
+            try:
+                async with (
+                    asyncio.timeout(limit.total_seconds()),
+                    self._shell.connect(
+                        config, project, self._shell.environ, self._shell.clock
+                    ) as peers,
+                ):
+                    problems = await self._mapping_problems(config, project, peers.tracker)
+            except TimeoutError:
+                self._degrade(project, Reason.TRACKER_UNREACHABLE, f"the check took {limit}", store)
+            except (PeerUnavailable, JiraError) as error:
+                self._degrade(project, Reason.TRACKER_UNREACHABLE, str(error), store)
+            except UNUSABLE as error:
+                logger.error(
+                    "reconcile.failed",
+                    extra={"event": "reconcile.failed", "project": project, "error": str(error)},
+                )
+            else:
+                if problems:
+                    self._degrade(
+                        project, Reason.MAPPING_INVALID, self._logged(project, problems), store
+                    )
+                else:
+                    self._validated.add(project)
+
+    async def _validate_mapping(
+        self, config: Config, project: str, tracker: Tracker, store: Store
+    ) -> bool:
+        """Whether the mapping of `project` fits the tracker; if not, the problems are logged and
+        the reconcile counts as failed."""
+        problems = await self._mapping_problems(config, project, tracker)
+        if problems:
+            self._failed(project, Reason.MAPPING_INVALID, self._logged(project, problems), store)
+            return False
+        self._validated.add(project)
+        return True
+
+    async def _mapping_problems(
+        self, config: Config, project: str, tracker: Tracker
+    ) -> list[Problem]:
+        alone = dataclasses.replace(config, projects={project: config.projects[project]})
+        return validate_against_workflows(alone, await read_workflows(alone, tracker))
+
+    def _logged(self, project: str, problems: list[Problem]) -> str:
+        text = "; ".join(str(problem) for problem in problems)
+        logger.error(
+            "reconcile.failed",
+            extra={"event": "reconcile.failed", "project": project, "error": text},
+        )
+        return text
+
+    def _degrade(self, project: str, reason: Reason, detail: str, store: Store) -> None:
+        self._health.degrade(project, reason)
+        self._entered_degraded(project, reason, detail, store)
 
     # The commands
 

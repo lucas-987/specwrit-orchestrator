@@ -24,7 +24,7 @@ from orchestrator.core.ports.store import DecisionEntry
 from orchestrator.daemon.daemon import Daemon, Wait
 from orchestrator.logs import configure_logging
 from orchestrator.runtime.shell import Shell
-from support.fakes import FakeEngine, FakeTracker, ManualTime
+from support.fakes import FakeCodeHost, FakeEngine, FakeTracker, ManualTime
 from support.json_log import written
 from support.reconcile_once import ALPHA, a_shell, config_file, fake_peers, opened_store
 
@@ -163,6 +163,7 @@ def a_rig(
     extra: str = "",
     tracker: FakeTracker | None = None,
     engine: FakeEngine | None = None,
+    code_host: FakeCodeHost | None = None,
     clock: ManualTime | None = None,
     configure: Callable[[Config], Config] = lambda config: config,
     handle_signals: bool = False,
@@ -184,7 +185,7 @@ def a_rig(
     waits: list[timedelta] = []
     connects: list[tuple[Config, str, Mapping[str, str], Clock]] = []
     shell = a_shell(
-        fake_peers(tracker, engine),
+        fake_peers(tracker, engine, code_host),
         clock=time,
         new_id=lambda: f"d-{next(ids)}",
         engine=engine,

@@ -3,7 +3,7 @@ journal the decision, then act."""
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from orchestrator.adapters.codehost_github.errors import GithubError
@@ -58,10 +58,26 @@ UNUSABLE = (
 )
 
 
+@dataclass(frozen=True)
+class Journaled:
+    """`code_host_known` is False when the observation could not read the code host."""
+
+    entry: DecisionEntry
+    code_host_known: bool
+
+
 async def decide_and_journal(
-    config: Config, project: str, shell: Shell, peers: Peers, store: Store, *, dry_run: bool
-) -> DecisionEntry:
-    """Observes `project`, decides, and journals the decision (`dry_run` marks the entry)."""
+    config: Config,
+    project: str,
+    shell: Shell,
+    peers: Peers,
+    store: Store,
+    *,
+    dry_run: bool,
+    degraded: str | None = None,
+) -> Journaled:
+    """Observes `project`, decides, and journals the decision (`dry_run` marks the entry).
+    `degraded` is the reason the project is held degraded, if it is."""
     observer = Observer(
         tracker=peers.tracker,
         code_host=peers.code_host,
@@ -77,6 +93,7 @@ async def decide_and_journal(
             required_containers=required_containers(config, project),
         )
     )
+    snapshot = replace(snapshot, degraded=degraded)
     decision = decide(snapshot, core_config)
     entry = DecisionEntry(
         id=shell.new_id(),
@@ -96,7 +113,7 @@ async def decide_and_journal(
             "dry_run": dry_run,
         },
     )
-    return entry
+    return Journaled(entry, snapshot.code_host_known)
 
 
 @dataclass(frozen=True)

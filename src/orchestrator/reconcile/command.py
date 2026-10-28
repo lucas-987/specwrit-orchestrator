@@ -70,7 +70,8 @@ async def _mapping_problems(config: Config, project: str, peers: Peers) -> list[
 async def _decide_and_act(
     config: Config, project: str, dry_run: bool, shell: Shell, peers: Peers, store: Store
 ) -> None:
-    entry = await decide_and_journal(config, project, shell, peers, store, dry_run=dry_run)
+    journaled = await decide_and_journal(config, project, shell, peers, store, dry_run=dry_run)
+    entry = journaled.entry
     print(decision_report(entry.id, entry.project, dry_run, entry.decision), end="")
     if not dry_run:
         await act_on(config, project, shell, peers, store, entry.decision)

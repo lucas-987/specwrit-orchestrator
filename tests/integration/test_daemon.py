@@ -1048,23 +1048,6 @@ def failing_when_acting(tracker: ObservedTracker) -> Callable[[list[timedelta]],
     return build
 
 
-@pytest.fixture
-async def advance_deadline(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    loop = asyncio.get_running_loop()
-    original = loop.time
-    offset = 0.0
-
-    def now() -> float:
-        return original() + offset
-
-    def advance() -> None:
-        nonlocal offset
-        offset += 60.0
-
-    monkeypatch.setattr(loop, "time", now)
-    return advance
-
-
 async def scheduler_turn(rig: Rig) -> None:
     before = len(rig.waits)
     await until(lambda: len(rig.waits) > before)
