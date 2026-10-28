@@ -5,7 +5,7 @@ import dataclasses
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from orchestrator.adapters.http.errors import PeerUnavailable
@@ -15,6 +15,7 @@ from orchestrator.core.model.attempts import (
     AttemptRecord,
     AttemptState,
     PublishingAttempt,
+    Situation,
     TicketAttempt,
     TicketSituation,
 )
@@ -102,6 +103,7 @@ class SessionSteps:
         collector: SessionCollector,
         stop_grace: timedelta,
         settings: Mapping[ProjectId, SessionSettings],
+        eligible_since: Mapping[TicketKey, datetime] | None = None,
     ) -> None:
         self._tracker = tracker
         self._engine = engine
@@ -112,6 +114,7 @@ class SessionSteps:
         self._collector = collector
         self._stop_grace = stop_grace
         self._settings = settings
+        self._eligible_since = {} if eligible_since is None else eligible_since
         self._following: set[asyncio.Task[None]] = set()
 
     async def start(self, project: ProjectId, action: StartSession) -> None:
@@ -150,7 +153,9 @@ class SessionSteps:
             sidecar_id=sidecar if profile.sidecar else None,
         )
         task = asyncio.create_task(
-            self._collect_outcome_safely(project, running, result.sidecar_ready_duration)
+            self._collect_outcome_safely(
+                project, running, result.sidecar_ready_duration, self._queue_wait(action, requested)
+            )
         )
         self._following.add(task)
         task.add_done_callback(self._following.discard)
@@ -286,11 +291,26 @@ class SessionSteps:
             return seen
         return ResultLost(state=seen.state, entered_at=seen.entered_at)
 
+    def _queue_wait(self, action: StartSession, requested: AttemptRecord) -> timedelta | None:
+        """How long a ticket waited between the first reconcile that found it eligible and the
+        request of its first session; none for any other session, and for a ticket the caller
+        did not see eligible."""
+        if action.situation is not Situation.START_TICKET or action.ticket is None:
+            return None
+        eligible = self._eligible_since.get(action.ticket)
+        return None if eligible is None else requested.requested_at - eligible
+
     async def _collect_outcome_safely(
-        self, project: ProjectId, running: AttemptRecord, sidecar_ready: timedelta | None
+        self,
+        project: ProjectId,
+        running: AttemptRecord,
+        sidecar_ready: timedelta | None,
+        queue_wait: timedelta | None,
     ) -> None:
         try:
-            await self._collector.collect(project, running, sidecar_ready_duration=sidecar_ready)
+            await self._collector.collect(
+                project, running, sidecar_ready_duration=sidecar_ready, queue_wait=queue_wait
+            )
         except Exception:
             logger.warning(
                 "session.follow_failed",

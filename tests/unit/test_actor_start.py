@@ -193,6 +193,7 @@ def a_rig(
     required_containers: tuple[str, ...] = (),
     maintenance: dict[str, Maintenance] | None = None,
     sidecar: bool = False,
+    eligible_since: dict[TicketKey, datetime] | None = None,
 ) -> Rig:
     engine = engine or HeldFollow()
     store = FakeStore()
@@ -212,6 +213,7 @@ def a_rig(
         runner=runner,
         required_containers=required_containers,
         state_dir=tmp_path,
+        eligible_since=eligible_since,
     )
     return Rig(
         engine=engine,
@@ -467,6 +469,46 @@ async def test_the_durations_the_orchestrator_measures_are_stored_when_the_sessi
         sidecar_ready_duration_s=1.0,
         wall_time_s=300.0,
     )
+
+
+async def test_the_queue_wait_runs_from_the_first_eligible_reconcile_to_the_request(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_10: NOW - timedelta(minutes=7)})
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s == 420.0
+
+
+@pytest.mark.parametrize(
+    "situation",
+    [Situation.RESUME_TICKET, Situation.ADDRESS_REVIEW],
+)
+async def test_a_resumption_and_a_review_round_have_no_queue_wait(
+    tmp_path: Path, situation: Situation
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_10: NOW - timedelta(minutes=7)})
+
+    await rig.start(ticket_start(situation=situation))
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s is None
+
+
+async def test_a_ticket_the_daemon_did_not_see_eligible_has_no_queue_wait(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_11: NOW - timedelta(minutes=7)})
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s is None
 
 
 async def test_a_session_without_sidecar_has_no_readiness_duration(tmp_path: Path) -> None:

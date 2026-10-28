@@ -215,6 +215,22 @@ async def test_the_sidecar_readiness_duration_is_stored_with_the_metrics(tmp_pat
 
 
 @pytest.mark.scenario("M3-S28")
+async def test_the_queue_wait_is_stored_with_the_metrics(tmp_path: Path) -> None:
+    session = await a_session(tmp_path)
+
+    await session.collect(queue_wait=timedelta(seconds=90))
+
+    assert metrics_of(session).queue_wait_s == 90.0
+
+
+async def test_a_session_without_queue_wait_stores_none(tmp_path: Path) -> None:
+    session = await a_session(tmp_path)
+
+    await session.collect()
+
+    assert metrics_of(session).queue_wait_s is None
+
+
 async def test_a_killed_session_keeps_partial_metrics_never_zeros(tmp_path: Path) -> None:
     """A killed session keeps partial metrics, never zeros."""
     lines = [

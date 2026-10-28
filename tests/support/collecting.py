@@ -52,9 +52,11 @@ class Setup:
     collector: SessionCollector
     running: AttemptRecord
 
-    async def collect(self, sidecar_ready: timedelta | None = None) -> AttemptRecord:
+    async def collect(
+        self, sidecar_ready: timedelta | None = None, queue_wait: timedelta | None = None
+    ) -> AttemptRecord:
         return await self.collector.collect(
-            ALPHA, self.running, sidecar_ready_duration=sidecar_ready
+            ALPHA, self.running, sidecar_ready_duration=sidecar_ready, queue_wait=queue_wait
         )
 
     def read(self, name: str) -> str:

@@ -14,6 +14,7 @@ def measure(
     transitions: Sequence[AttemptTransition],
     collected_at: datetime,
     sidecar_ready: timedelta | None,
+    queue_wait: timedelta | None,
 ) -> AttemptMetrics:
     """The preparation lasts from `preparing` to `starting`, the wall time from `running` to the
     collection; a duration whose start was not recorded is unknown. A clock that stepped back
@@ -29,6 +30,7 @@ def measure(
         prepare_duration_s=None
         if preparing is None or starting is None
         else _seconds(starting - preparing),
+        queue_wait_s=None if queue_wait is None else _seconds(queue_wait),
         sidecar_ready_duration_s=None if sidecar_ready is None else _seconds(sidecar_ready),
         wall_time_s=None if running is None else _seconds(collected_at - running),
         api_time_s=parsed.api_time_s,

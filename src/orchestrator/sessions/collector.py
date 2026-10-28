@@ -58,6 +58,7 @@ class SessionCollector:
         running: AttemptRecord,
         *,
         sidecar_ready_duration: timedelta | None,
+        queue_wait: timedelta | None = None,
     ) -> AttemptRecord:
         session, attempt = running.session, running.attempt
         with self._files.open_output_writer(session, attempt) as write:
@@ -68,7 +69,11 @@ class SessionCollector:
         self._files.write_parsed(session, attempt, parsed)
         now = self._clock.now()
         metrics = measure(
-            parsed, self._store.transitions(session, attempt), now, sidecar_ready_duration
+            parsed,
+            self._store.transitions(session, attempt),
+            now,
+            sidecar_ready_duration,
+            queue_wait,
         )
         # The metrics go first: a crash after the attempt is `collecting` would leave it with none,
         # and nothing redoes the collection of an attempt in that state.
