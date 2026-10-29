@@ -952,3 +952,35 @@ async def test_an_engine_that_does_not_answer_fails_the_adoption_and_changes_not
         await rig.adopter.adopt()
 
     assert rig.store.attempts(ALPHA) == (started,)
+
+
+async def test_a_start_interrupted_after_its_tracker_move_is_resumed(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+    started = replace(
+        record(1, state=AttemptState.PREPARING, milestone=Milestone("M3")),
+        request_state_entered_at=READY_SINCE - timedelta(days=1),
+        moved_state_entered_at=READY_SINCE,
+    )
+    rig.store.save_attempt(ALPHA, started)
+
+    await rig.adopter.adopt()
+
+    [interrupted] = rig.store.attempts(ALPHA)
+    assert (interrupted.state, interrupted.outcome_reason) == (AttemptState.FAILED, "interrupted")
+    snapshot = given().milestone("M3").ticket("ALPHA-10").being_worked().build()
+    [milestone] = snapshot.milestones
+    [ticket] = milestone.tickets
+    snapshot = replace(
+        snapshot,
+        now=LATER + timedelta(minutes=11),
+        milestones=(replace(milestone, tickets=(replace(ticket, state_entered_at=READY_SINCE),)),),
+        attempts=(interrupted,),
+    )
+    [start] = [
+        action for action in decide(snapshot, CONFIG).actions if isinstance(action, StartSession)
+    ]
+    assert (start.ticket, start.attempt, start.situation) == (
+        ALPHA_10,
+        Attempt(2),
+        Situation.RESUME_TICKET,
+    )

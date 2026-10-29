@@ -1604,3 +1604,27 @@ async def test_a_tracker_that_does_not_answer_or_conflicts_never_holds_the_ticke
     )
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == (SUBMIT,)
+
+
+async def test_a_crash_after_recording_an_outcome_leaves_the_move_for_replay() -> None:
+    class Crash(BaseException):
+        pass
+
+    def crash() -> None:
+        raise Crash()
+
+    tracker = tracker_with((ALPHA_10, "In Progress"), before_call=crash)
+    store = stored(collecting())
+    with pytest.raises(Crash):
+        await act(an_actor(tracker, store), outcome((SUBMIT,)))
+
+    assert store.attempts(ALPHA) == (delivered((SUBMIT,)),)
+    assert tracker.status_of(ALPHA_10) == "In Progress"
+    assert tracker.written == []
+
+    tracker.before_call = lambda: None
+    await act(an_actor(tracker, store), reapply(SUBMIT))
+
+    assert store.attempts(ALPHA) == (delivered(()),)
+    assert tracker.status_of(ALPHA_10) == "In Review"
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
