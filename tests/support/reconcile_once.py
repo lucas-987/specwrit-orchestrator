@@ -30,7 +30,12 @@ READY_SINCE = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 
 
 def config_file(
-    tmp_path: Path, minimal_toml: str, extra: str = "", *, at: Path | None = None
+    tmp_path: Path,
+    minimal_toml: str,
+    extra: str = "",
+    *,
+    at: Path | None = None,
+    socket: Path | None = None,
 ) -> Path:
     """The minimal configuration with the tables of `extra` merged in and its state directory
     under `tmp_path/state`, written to `at` (`tmp_path/config.toml` by default)."""
@@ -39,6 +44,8 @@ def config_file(
         **merged.get("orchestrator", {}),
         "state_dir": str(tmp_path / "state"),
     }
+    if socket is not None:
+        merged["api"] = {"socket": str(socket), **merged.get("api", {})}
     path = at or tmp_path / "config.toml"
     path.write_text(_toml(merged), encoding="utf-8")
     return path

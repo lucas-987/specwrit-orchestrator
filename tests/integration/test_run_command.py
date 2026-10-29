@@ -84,7 +84,9 @@ def test_a_store_that_cannot_be_opened_exits_one(
 def test_sessions_that_cannot_be_adopted_exit_one_before_the_daemon_is_ready(
     tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = config_file(tmp_path, minimal_toml)
+    config = config_file(
+        tmp_path, minimal_toml, extra=f'[api]\nsocket = "{tmp_path / "api.sock"}"\n'
+    )
     service = FakeService()
     shell = a_shell(fake_peers(engine=FakeEngine(unreachable=True)))
 
@@ -102,7 +104,9 @@ def test_sessions_that_cannot_be_adopted_exit_one_before_the_daemon_is_ready(
 def test_the_daemon_runs_until_it_is_told_to_stop_and_logs_in_json(
     tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = config_file(tmp_path, minimal_toml)
+    config = config_file(
+        tmp_path, minimal_toml, extra=f'[api]\nsocket = "{tmp_path / "api.sock"}"\n'
+    )
     service = FakeService()
     stopper = threading.Thread(target=stop_after_the_first_decision, args=(tmp_path,))
     stopper.start()
@@ -142,3 +146,17 @@ def test_the_watchdog_is_notified_at_half_the_timeout_the_manager_gave(
     environ: dict[str, str], expected: float
 ) -> None:
     assert watchdog_interval(environ) == timedelta(seconds=expected)
+
+
+def test_missing_socket_directory_is_reported(
+    tmp_path: Path, minimal_toml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "missing" / "api.sock"
+    config = config_file(tmp_path, minimal_toml, extra=f'[api]\nsocket = "{path}"\n')
+    result = main(["run", "--config", str(config)], a_shell(fake_peers()), FakeService())
+    captured = capsys.readouterr()
+    assert (result, captured.out, captured.err) == (
+        1,
+        "",
+        f"cannot open API socket {path}: No such file or directory\n",
+    )

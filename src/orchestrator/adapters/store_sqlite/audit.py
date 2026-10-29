@@ -27,3 +27,22 @@ class SqliteAuditLog(AuditLog):
                 str(self._redactor.redact(entry.result)),
             ),
         )
+
+    def request(
+        self, uid: int, method: str, path: str, body: object, status: int, result: str
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO audit (at, peer_uid, method, path, body_json, status, result) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                time_text(self._clock.now()),
+                uid,
+                method,
+                self._redactor.redact(path),
+                json.dumps(self._redactor.redact_value(body), separators=(",", ":"))
+                if body is not None
+                else None,
+                status,
+                self._redactor.redact(result),
+            ),
+        )

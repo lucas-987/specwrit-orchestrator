@@ -175,7 +175,7 @@ def a_rig(
     """A daemon over the minimal configuration with the tables of `extra` merged in, reconciling
     every 3 minutes without jitter and notifying its watchdog every 10 seconds of the clock;
     decision ids come from `ids`."""
-    path = config_file(tmp_path, minimal_toml, extra)
+    path = config_file(tmp_path, minimal_toml, extra, socket=tmp_path / "api.sock")
     config = configure(load(path))
     tracker = tracker or FakeTracker()
     engine = engine or LiveExits()

@@ -26,6 +26,7 @@ from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.audit import SqliteAuditLog
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.errors import JiraError
+from orchestrator.api.server import ApiStartupError, Server
 from orchestrator.config import Config
 from orchestrator.config.effective import effective
 from orchestrator.config.errors import Problem
@@ -138,10 +139,25 @@ class Daemon:
         conn = open_store(config.orchestrator.state_dir)
         redactor = Redactor.from_config(config, self._shell.environ)
         store = SqliteStore(conn, redactor, self._shell.clock)
-        self._audit = SqliteAuditLog(conn, redactor, self._shell.clock)
-        remove_handlers = install_signal_handlers(self) if self._handle_signals else None
-        exits = asyncio.create_task(self._watch_exits())
+        audit = SqliteAuditLog(conn, redactor, self._shell.clock)
+        self._audit = audit
+        api = Server(config.api, self._api_health, audit.request, redactor)
         try:
+            await api.start()
+        except OSError as error:
+            conn.close()
+            raise ApiStartupError(
+                f"cannot open API socket {config.api.socket}: {error.strerror or error}"
+            ) from error
+        except BaseException:
+            conn.close()
+            raise
+        remove_handlers: Callable[[], None] | None = None
+        exits: asyncio.Task[None] | None = None
+        try:
+            if self._handle_signals:
+                remove_handlers = install_signal_handlers(self)
+            exits = asyncio.create_task(self._watch_exits())
             if not config.orchestrator.dry_run:
                 await adopt_sessions(config, self._shell, store, self._steps)
             await self._validate_mappings(config, store)
@@ -150,10 +166,17 @@ class Daemon:
         finally:
             if remove_handlers is not None:
                 remove_handlers()
-            await self._shut_down(exits)
+            if exits is not None:
+                await self._shut_down(exits)
+            await api.close()
             conn.close()
             self._service.stopping()
         return EXIT_OK
+
+    def _api_health(self) -> str:
+        return (
+            "degraded" if any(self._health.reason(name) for name in self.config.projects) else "ok"
+        )
 
     def _start(self, store: Store) -> None:
         config = self.config

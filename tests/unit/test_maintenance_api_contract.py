@@ -37,19 +37,19 @@ V01_OPERATIONS = {
 }
 
 RESPONSE_STATUSES = {
-    ("get", "/v1/health"): [200, 403],
-    ("get", "/v1/projects"): [200, 403],
-    ("post", "/v1/projects/{project}/pause"): [200, 400, 403, 404, 413],
-    ("post", "/v1/projects/{project}/resume"): [200, 400, 403, 404],
-    ("post", "/v1/sessions/{attempt}/stop"): [200, 400, 403, 404, 409, 503],
-    ("post", "/v1/tickets/{key}/release"): [200, 400, 403, 404],
-    ("post", "/v1/reconcile"): [202, 400, 403, 404, 409, 413],
-    ("get", "/v1/reconciles/{id}"): [200, 400, 403, 404],
-    ("get", "/v1/kill-switch"): [200, 403],
-    ("post", "/v1/kill-switch"): [200, 400, 403, 413],
-    ("get", "/v1/metrics/summary"): [200, 400, 403, 404],
-    ("get", "/v1/metrics/tickets/{key}"): [200, 400, 403, 404, 503],
-    ("get", "/v1/metrics/milestones/{project}/{milestone}"): [200, 400, 403, 404, 503],
+    ("get", "/v1/health"): [200, 400, 403, 404, 413, 500],
+    ("get", "/v1/projects"): [200, 400, 403, 404, 413, 500],
+    ("post", "/v1/projects/{project}/pause"): [200, 400, 403, 404, 413, 500],
+    ("post", "/v1/projects/{project}/resume"): [200, 400, 403, 404, 413, 500],
+    ("post", "/v1/sessions/{attempt}/stop"): [200, 400, 403, 404, 409, 413, 500, 503],
+    ("post", "/v1/tickets/{key}/release"): [200, 400, 403, 404, 413, 500],
+    ("post", "/v1/reconcile"): [202, 400, 403, 404, 409, 413, 500],
+    ("get", "/v1/reconciles/{id}"): [200, 400, 403, 404, 413, 500],
+    ("get", "/v1/kill-switch"): [200, 400, 403, 404, 413, 500],
+    ("post", "/v1/kill-switch"): [200, 400, 403, 404, 413, 500],
+    ("get", "/v1/metrics/summary"): [200, 400, 403, 404, 413, 500],
+    ("get", "/v1/metrics/tickets/{key}"): [200, 400, 403, 404, 413, 500, 503],
+    ("get", "/v1/metrics/milestones/{project}/{milestone}"): [200, 400, 403, 404, 413, 500, 503],
 }
 
 ERROR_CODES = {
@@ -58,6 +58,7 @@ ERROR_CODES = {
     404: ["not_found"],
     409: ["conflict"],
     413: ["request_too_large"],
+    500: ["500"],
     503: ["peer_unavailable"],
 }
 
@@ -107,6 +108,7 @@ ERROR_RESPONSE_REFS = {
     404: "NotFound",
     409: "Conflict",
     413: "RequestTooLarge",
+    500: "InternalError",
     503: "PeerUnavailable",
 }
 
@@ -1044,3 +1046,20 @@ def test_a_count_or_a_duration_of_a_ticket_is_not_negative(fields: dict[str, Any
     body = ticket_metrics(**fields)
 
     assert response_errors("get", "/v1/metrics/tickets/ALPHA-10", 200, body) == [InvalidData]
+
+
+def test_every_operation_declares_unavailable_path_and_size_errors() -> None:
+    paths = contract()["paths"]
+    assert {
+        (method, path): (
+            paths[path][method]["responses"].get("404"),
+            paths[path][method]["responses"].get("413"),
+        )
+        for method, path in V01_OPERATIONS
+    } == {
+        (method, path): (
+            {"$ref": "#/components/responses/NotFound"},
+            {"$ref": "#/components/responses/RequestTooLarge"},
+        )
+        for method, path in V01_OPERATIONS
+    }

@@ -30,7 +30,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
 
   /v1/projects:
     get:
@@ -45,7 +49,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
 
   /v1/projects/{project}/pause:
     post:
@@ -67,6 +75,7 @@ paths:
               schema: { $ref: "#/components/schemas/PauseState" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "413": { $ref: "#/components/responses/RequestTooLarge" }
 
@@ -85,6 +94,8 @@ paths:
               schema: { $ref: "#/components/schemas/PauseState" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/sessions/{attempt}/stop:
@@ -103,6 +114,8 @@ paths:
               schema: { $ref: "#/components/schemas/StopResult" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/PeerUnavailable" }
@@ -122,6 +135,8 @@ paths:
               schema: { $ref: "#/components/schemas/ReleaseResult" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/reconcile:
@@ -160,6 +175,7 @@ paths:
               schema: { $ref: "#/components/schemas/ReconcileAccepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "413": { $ref: "#/components/responses/RequestTooLarge" }
@@ -179,6 +195,8 @@ paths:
               schema: { $ref: "#/components/schemas/ReconcileResult" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/kill-switch:
@@ -192,7 +210,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/KillSwitch" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: setKillSwitch
       tags: [kill-switch]
@@ -210,6 +232,8 @@ paths:
               schema: { $ref: "#/components/schemas/KillSwitch" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "413": { $ref: "#/components/responses/RequestTooLarge" }
 
   /v1/metrics/summary:
@@ -238,6 +262,8 @@ paths:
               schema: { $ref: "#/components/schemas/MetricsSummary" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /v1/metrics/tickets/{key}:
@@ -255,6 +281,8 @@ paths:
               schema: { $ref: "#/components/schemas/TicketMetrics" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/PeerUnavailable" }
 
@@ -274,6 +302,8 @@ paths:
               schema: { $ref: "#/components/schemas/MilestoneMetrics" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/PeerUnavailable" }
 
@@ -334,6 +364,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/RequestTooLargeError" }
+    InternalError:
+      description: An unexpected failure occurred.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/InternalError" }
     PeerUnavailable:
       description: A peer the request needs did not answer.
       content:
@@ -376,6 +411,14 @@ components:
       additionalProperties: false
       properties:
         error: { enum: [invalid_parameter, invalid_body] }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+        details: { $ref: "#/components/schemas/ErrorDetails" }
+    InternalError:
+      type: object
+      required: [error, message, details]
+      additionalProperties: false
+      properties:
+        error: { const: "500" }
         message: { $ref: "#/components/schemas/ErrorMessage" }
         details: { $ref: "#/components/schemas/ErrorDetails" }
     ForbiddenError:

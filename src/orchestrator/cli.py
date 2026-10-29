@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from orchestrator.adapters.store_sqlite import StoreError
+from orchestrator.api.server import ApiStartupError
 from orchestrator.config import Config, ConfigError, Kind, load
 from orchestrator.daemon.daemon import Daemon
 from orchestrator.daemon.service import ServiceManager, system_service, watchdog_interval
@@ -77,7 +78,7 @@ def _run(args: argparse.Namespace, shell: Shell, service: ServiceManager | None)
     )
     try:
         return asyncio.run(daemon.run())
-    except (StoreError, AdoptionFailed) as error:
+    except (StoreError, AdoptionFailed, ApiStartupError) as error:
         print(error, file=sys.stderr)
         return EXIT_FAILED
 
