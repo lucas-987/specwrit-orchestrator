@@ -11,11 +11,12 @@ import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.credentials import MissingCredential
-from orchestrator.core.model.attempts import AttemptState
+from orchestrator.core.model.attempts import AttemptState, Situation
 from orchestrator.core.model.decision import Severity, StartSession
-from orchestrator.core.model.snapshot import PullRequest
-from orchestrator.core.model.values import Milestone, ProjectId, TicketKey
+from orchestrator.core.model.snapshot import PullRequest, PullRequestState
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
+from orchestrator.core.ports.engine import Container, ContainerRole
 from orchestrator.core.ports.tracker import TrackedMilestone
 from support.daemon import (
     INTERVAL,
@@ -30,7 +31,8 @@ from support.daemon import (
 from support.fakes import FakeCodeHost, FakeTracker
 from support.fakes.tracker import CommentMade, MoveMade, workflow
 from support.reconcile_once import ALPHA, READY_SINCE, a_ticket, with_ready_ticket
-from support.records import ALPHA_10
+from support.records import ALPHA_10, publishing
+from support.stream_lines import result
 
 TIMES = READY_SINCE
 BETA = ProjectId("beta")
@@ -643,3 +645,78 @@ async def test_a_reconcile_abandoned_while_acting_counts_as_a_failed_reconcile(
         Severity.CRITICAL,
         "alpha is degraded (reconcile_abandoned): abandoned while acting",
     )
+
+
+@pytest.mark.parametrize("unavailable", ["mapping", "code_host"])
+async def test_publishing_result_waits_for_dependencies_and_is_applied_after_recovery(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture, unavailable: str
+) -> None:
+    tracker = Outage()
+    if unavailable == "mapping":
+        tracker.projects["ALPHA"] = workflow(statuses=STATUSES_WITHOUT_READY)
+    issue = TicketKey("ALPHA-900")
+    tracker.add_issue(issue, "In Progress", READY_SINCE)
+    tracker.milestones_of = {
+        "ALPHA": [TrackedMilestone(key=Milestone("M1"), issue=issue, tickets=())]
+    }
+    host = CodeHostOutage(down=unavailable == "code_host")
+    host.put(
+        "milestone-m1",
+        PullRequest(
+            repository="alpha", state=PullRequestState.OPEN, url="https://example.com/alpha/pull/1"
+        ),
+    )
+    engine = HeldEngine(output=[result(result="DONE: 1 pull requests")])
+    attempt = publishing()
+    engine.leave(
+        Container(
+            session=attempt.session,
+            attempt=Attempt(1),
+            project=ALPHA,
+            situation=Situation.PUBLISH_MILESTONE,
+            role=ContainerRole.RUNNER,
+        )
+    )
+    rig = a_rig(
+        tmp_path,
+        minimal_toml,
+        tracker=tracker,
+        engine=engine,
+        code_host=host,
+        extra=(
+            '[projects.alpha.runner.profiles.publish]\nimage = "agent-runner"\n'
+            'output_format = "claude-stream-json"\n'
+        ),
+    )
+    with rig.store() as store:
+        store.save_attempt(ALPHA, attempt)
+    rig.run()
+    await until(engine.follow_entered.is_set)
+    if unavailable == "mapping":
+        await failed_reconciles(caplog, 2)
+    else:
+        await until(lambda: rig.decided(ALPHA) == 1)
+    engine.release.set()
+    await until(lambda: _attempt_states(rig) == [AttemptState.COLLECTING])
+    rig.clock.advance(INTERVAL)
+    if unavailable == "mapping":
+        await failed_reconciles(caplog, 3)
+    else:
+        await until(lambda: rig.decided(ALPHA) == 2)
+    assert _attempt_states(rig) == [AttemptState.COLLECTING]
+    assert tracker.written == []
+    with rig.store() as store:
+        [saved] = store.attempts(ALPHA)
+        assert saved.exit_code == 0
+        assert saved.output is not None
+        assert saved.output.final_message == "DONE: 1 pull requests"
+    tracker.projects["ALPHA"] = workflow()
+    host.down = False
+    rig.clock.advance(INTERVAL)
+    await until(lambda: _attempt_states(rig) == [AttemptState.DELIVERED])
+    await until(lambda: len(tracker.written) == 1)
+    await rig.stop()
+    assert tracker.written == [
+        CommentMade(issue, "Pull requests of M1:\n- alpha: https://example.com/alpha/pull/1")
+    ]
+    assert engine.started == []
