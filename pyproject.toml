@@ -10,7 +10,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
-    "aiohttp>=3.9",
+    "aiohttp==3.14.5",
     "jsonschema>=4.18",
     "openapi-core==0.23.1",
     "pydantic>=2.7",
@@ -96,6 +96,7 @@ skip_covered = true
 "src/orchestrator/observation/" = 97
 "src/orchestrator/execution/" = 97
 "src/orchestrator/reconcile/" = 97
+"src/orchestrator/api/" = 97
 
 # Mutation testing of the decision core, the configuration and the session starter. mutmut only
 # copies the paths it mutates, so everything they import must be listed in also_copy.
@@ -108,13 +109,13 @@ source_paths = [
     "src/orchestrator/execution",
     "src/orchestrator/reconcile",
     "src/orchestrator/daemon",
+    "src/orchestrator/api",
 ]
 also_copy = [
     "docs-example.toml",
     "scripts",
     "src/orchestrator/__init__.py",
     "src/orchestrator/adapters",
-    "src/orchestrator/api",
     "src/orchestrator/cli.py",
     "src/orchestrator/exit_codes.py",
     "src/orchestrator/logs",
