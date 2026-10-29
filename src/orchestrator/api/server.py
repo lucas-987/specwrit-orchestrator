@@ -7,6 +7,7 @@ import stat
 import struct
 from collections.abc import Callable
 from importlib import metadata, resources
+from typing import Any
 
 import yaml
 from aiohttp import web
@@ -52,12 +53,18 @@ def _error(status: int, code: str, message: str) -> web.Response:
 
 class Server:
     def __init__(
-        self, config: Api, health: Callable[[], str], audit: Audit, redactor: Redactor
+        self,
+        config: Api,
+        health: Callable[[], str],
+        audit: Audit,
+        redactor: Redactor,
+        projects: Callable[[], list[dict[str, Any]]] = list,
     ) -> None:
         self._config = config
         self._health = health
         self._audit = audit
         self._redactor = redactor
+        self._projects = projects
         self._runner: web.AppRunner | None = None
         contract = resources.files("orchestrator.api").joinpath("maintenance-api.yaml")
         self._openapi = OpenAPI.from_file_path(str(contract))
@@ -173,4 +180,6 @@ class Server:
             return web.json_response(
                 {"status": self._health(), "version": metadata.version("orchestrator")}
             )
+        if request.method == "GET" and request.path == "/v1/projects":
+            return web.json_response({"projects": self._projects()})
         return _error(404, "not_found", "Path is not known")

@@ -26,6 +26,7 @@ from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.audit import SqliteAuditLog
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.errors import JiraError
+from orchestrator.api.projects import project_states
 from orchestrator.api.server import ApiStartupError, Server
 from orchestrator.config import Config
 from orchestrator.config.effective import effective
@@ -141,7 +142,13 @@ class Daemon:
         store = SqliteStore(conn, redactor, self._shell.clock)
         audit = SqliteAuditLog(conn, redactor, self._shell.clock)
         self._audit = audit
-        api = Server(config.api, self._api_health, audit.request, redactor)
+        api = Server(
+            config.api,
+            self._api_health,
+            audit.request,
+            redactor,
+            lambda: project_states(self.config.projects, store, self._reason_of),
+        )
         try:
             await api.start()
         except OSError as error:

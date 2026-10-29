@@ -533,10 +533,10 @@ async def test_the_request_log_redacts_the_path(
 
 @pytest.mark.parametrize(
     ("method", "url"),
-    [("GET", "/v1/projects"), ("POST", "/v1/health"), ("DELETE", "/v1/health")],
+    [("GET", "/v1/metrics/summary"), ("POST", "/v1/health"), ("DELETE", "/v1/health")],
     ids=["registered path without a handler", "wrong method on health", "unlisted method"],
 )
-async def test_only_get_health_is_served(tmp_path: Path, method: str, url: str) -> None:
+async def test_only_health_and_projects_are_served(tmp_path: Path, method: str, url: str) -> None:
     path = tmp_path / "api.sock"
     server = Server(Api(socket=path), lambda: "ok", lambda *args: None, Redactor(frozenset(), ()))
     await server.start()
