@@ -147,6 +147,7 @@ class Daemon:
             self._api_health,
             audit.request,
             redactor,
+            # Reads the config at call time and relies on `store` staying the same handle on reload.
             lambda: project_states(self.config.projects, store, self._reason_of),
         )
         try:

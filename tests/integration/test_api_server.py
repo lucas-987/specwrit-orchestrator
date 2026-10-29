@@ -47,6 +47,18 @@ async def test_the_socket_is_readable_by_its_owner_only(tmp_path: Path) -> None:
         await server.close()
 
 
+async def test_a_server_without_a_projects_provider_lists_no_project(tmp_path: Path) -> None:
+    path = tmp_path / "api.sock"
+    server = Server(Api(socket=path), lambda: "ok", lambda *args: None, Redactor(frozenset(), ()))
+    await server.start()
+    try:
+        status, body = await call(path, "GET", "/v1/projects")
+    finally:
+        await server.close()
+
+    assert (status, body) == (200, {"projects": []})
+
+
 async def test_health_reports_the_status_and_the_version(tmp_path: Path) -> None:
     path = tmp_path / "api.sock"
     server = Server(Api(socket=path), lambda: "ok", lambda *args: None, Redactor(frozenset(), ()))

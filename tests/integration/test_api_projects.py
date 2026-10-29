@@ -122,18 +122,20 @@ def test_a_manual_pause_shows_its_reason_and_no_end(store: SqliteStore) -> None:
     ]
 
 
-def test_times_are_written_in_utc_whatever_their_offset_or_the_host_zone(
-    store: SqliteStore, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("field", ["since", "until"])
+def test_pause_times_are_written_in_utc_whatever_their_offset_or_the_host_zone(
+    store: SqliteStore, monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     try:
+        elsewhere = datetime(2026, 10, 15, 13, 0, tzinfo=timezone(timedelta(hours=2)))
         store.set_pause(
             ALPHA,
             Pause(
                 cause=PauseCause.USAGE_LIMIT,
-                since=datetime(2026, 10, 15, 13, 0, tzinfo=timezone(timedelta(hours=2))),
-                until=RESET,
+                since=elsewhere if field == "since" else SINCE,
+                until=elsewhere if field == "until" else RESET,
             ),
         )
 
@@ -142,7 +144,23 @@ def test_times_are_written_in_utc_whatever_their_offset_or_the_host_zone(
         monkeypatch.undo()
         time.tzset()
 
-    assert (paused["since"], paused["until"]) == ("2026-10-15T11:00:00Z", "2026-10-15T17:10:00Z")
+    assert paused[field] == "2026-10-15T11:00:00Z"
+
+
+def test_the_hold_time_is_written_in_utc_whatever_its_offset(store: SqliteStore) -> None:
+    store.put_hold(
+        ALPHA,
+        Hold(
+            ticket=ALPHA_11,
+            reason=HoldReason.ORPHAN,
+            held_at=datetime(2026, 10, 15, 13, 0, tzinfo=timezone(timedelta(hours=2))),
+            held_state_entered_at=READY_SINCE,
+        ),
+    )
+
+    held = project_states(["alpha"], store, lambda project: None)[0]["held_tickets"]
+
+    assert held == [{"ticket": "ALPHA-11", "reason": "orphan", "held_at": "2026-10-15T11:00:00Z"}]
 
 
 def test_a_manual_pause_without_a_note_shows_a_null_reason(store: SqliteStore) -> None:
@@ -265,6 +283,40 @@ def test_the_publication_of_a_milestone_is_active_with_no_ticket(store: SqliteSt
     ]
 
 
+def test_holds_and_active_attempts_keep_their_order_and_the_terminal_attempt_is_left_out(
+    store: SqliteStore,
+) -> None:
+    for ticket in (ALPHA_11, ALPHA_10):
+        store.put_hold(
+            ALPHA,
+            Hold(
+                ticket=ticket,
+                reason=HoldReason.ORPHAN,
+                held_at=SINCE,
+                held_state_entered_at=READY_SINCE,
+            ),
+        )
+    store.save_attempt(ALPHA, record(1, state=AttemptState.TIMED_OUT))
+    store.save_attempt(ALPHA, record(2, state=AttemptState.RUNNING))
+    store.save_attempt(
+        ALPHA,
+        record(
+            1,
+            session=SessionId("ALPHA-11"),
+            state=AttemptState.STARTING,
+            ticket=ALPHA_11,
+            milestone=M2,
+        ),
+    )
+
+    state = project_states(["alpha"], store, lambda project: None)[0]
+
+    assert (
+        [hold["ticket"] for hold in state["held_tickets"]],
+        [attempt["attempt"] for attempt in state["active_attempts"]],
+    ) == (["ALPHA-11", "ALPHA-10"], ["ALPHA-10-a2", "ALPHA-11-a1"])
+
+
 def test_every_name_given_is_listed_in_its_order(store: SqliteStore) -> None:
     assert [p["project"] for p in project_states(["beta", "alpha"], store, lambda p: None)] == [
         "beta",
@@ -349,6 +401,7 @@ async def test_a_project_not_reconciled_yet_is_listed_with_no_phase(
 async def test_a_disabled_project_is_listed_with_no_phase(
     tmp_path: Path, minimal_toml: str
 ) -> None:
+    """A disabled project is listed, not hidden."""
     rig = a_rig(tmp_path, minimal_toml, extra=BETA_TOML)
     rig.run()
     try:
@@ -378,12 +431,16 @@ async def test_a_project_down_is_listed_as_degraded_with_its_reason(
         await until(lambda: rig.decided(ALPHA) == 1)
         tracker.down = True
         rig.clock.advance(timedelta(minutes=3))
+        status, body = 0, None
+
+        async def degraded() -> bool:
+            nonlocal status, body
+            status, body = await get_projects(tmp_path)
+            return body["projects"][0]["degraded"] is not None
+
         async with asyncio.timeout(3):
-            while True:
-                status, body = await get_projects(tmp_path)
-                if body["projects"][0]["degraded"] is not None:
-                    break
-                await asyncio.sleep(0.01)
+            while not await degraded():
+                await asyncio.sleep(0.001)
     finally:
         await rig.stop()
 
