@@ -647,10 +647,12 @@ async def test_a_reconcile_abandoned_while_acting_counts_as_a_failed_reconcile(
     )
 
 
+@pytest.mark.scenario("M3-S42")
 @pytest.mark.parametrize("unavailable", ["mapping", "code_host"])
 async def test_publishing_result_waits_for_dependencies_and_is_applied_after_recovery(
     tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture, unavailable: str
 ) -> None:
+    """A publishing result waits for its dependencies."""
     tracker = Outage()
     if unavailable == "mapping":
         tracker.projects["ALPHA"] = workflow(statuses=STATUSES_WITHOUT_READY)
