@@ -13,10 +13,11 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from conftest import MINIMAL_TOML
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.model.tracker_actions import Moved, MoveTicket, Refused
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
+from orchestrator.core.ports.engine import ContainerRole, ContainerSpec
 from orchestrator.core.ports.tracker import TrackedMilestone
 from support.daemon import HeldEngine, Rig, a_rig, until
 from support.fakes.tracker import STATE_OF_STATUS, FakeTracker
@@ -47,6 +48,19 @@ class LiveTracker(FakeTracker):
         ]
 
 
+@dataclass
+class GatedEngine(HeldEngine):
+    start_gate: bool = True
+    start_entered: asyncio.Event = field(default_factory=asyncio.Event)
+    start_release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def start(self, spec: ContainerSpec) -> None:
+        if self.start_gate and spec.container.role == ContainerRole.RUNNER:
+            self.start_entered.set()
+            await self.start_release.wait()
+        await super().start(spec)
+
+
 class Chaos(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
@@ -55,12 +69,12 @@ class Chaos(RuleBasedStateMachine):
         self.loop = asyncio.Runner()
         self.tracker = LiveTracker()
         self.tracker.add_issue(KEY, "Ready", READY_SINCE)
-        self.engine = HeldEngine(output=[result()])
+        self.engine = GatedEngine(output=[result()])
         self.rig = self.new_rig()
         self.clock = self.rig.clock
         self.ids = self.rig.ids
         self.run(self.start())
-        self.run(until(lambda: len(self.engine.started) == 1))
+        self.run(until(self.engine.start_entered.is_set))
         self.human_moved = False
         self.outcome_blocked = False
 
@@ -88,6 +102,7 @@ class Chaos(RuleBasedStateMachine):
         with self.rig.store() as store:
             return store.attempts(ALPHA)
 
+    @precondition(lambda self: not self.engine.start_gate)
     @rule()
     def restart(self) -> None:
         async def kill() -> None:
@@ -100,6 +115,39 @@ class Chaos(RuleBasedStateMachine):
         self.clock.advance(timedelta(seconds=1))
         self.rig = self.new_rig()
         self.run(self.start())
+
+    @precondition(lambda self: self.engine.start_gate)
+    @rule()
+    def launch(self) -> None:
+        self.engine.start_gate = False
+        self.engine.start_release.set()
+        self.run(until(lambda: len(self.engine.started) == 1))
+
+    @precondition(lambda self: self.engine.start_gate)
+    @rule()
+    def kill_before_container(self) -> None:
+        async def interrupt() -> None:
+            [attempt] = self.attempts()
+            assert attempt.state == AttemptState.STARTING
+            assert attempt.moved_state_entered_at == self.tracker.entered_at(KEY)
+            assert self.tracker.status_of(KEY) == "In Progress"
+            assert self.engine.started == []
+            task = self.rig.daemon._tasks["alpha"]
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+        self.run(interrupt())
+        self.engine.start_gate = False
+        self.restart()
+        self.clock.advance(timedelta(minutes=11))
+        self.reconcile()
+        self.run(until(lambda: len(self.engine.started) == 1))
+        assert self.engine.started[0].container.situation == Situation.RESUME_TICKET
+        assert [(a.attempt.number, a.state) for a in self.attempts()] == [
+            (1, AttemptState.FAILED),
+            (2, AttemptState.RUNNING),
+        ]
 
     @precondition(lambda self: any(a.state == AttemptState.RUNNING for a in self.attempts()))
     @rule(blocked=st.booleans())
@@ -129,7 +177,7 @@ class Chaos(RuleBasedStateMachine):
             self.clock.advance(timedelta(seconds=1))
             self.rig.daemon.request_reconcile("alpha")
             await until(self.tracker.entered.is_set)
-            [attempt] = self.attempts()
+            [attempt] = [a for a in self.attempts() if a.pending_tracker_actions]
             assert isinstance(attempt.pending_tracker_actions[0], MoveTicket)
             task = self.rig.daemon._tasks["alpha"]
             task.cancel()
@@ -142,13 +190,16 @@ class Chaos(RuleBasedStateMachine):
             self.human_move()
         self.restart()
 
-    @precondition(lambda self: self.tracker.status_of(KEY) == "In Progress")
+    @precondition(
+        lambda self: not self.engine.start_gate and self.tracker.status_of(KEY) == "In Progress"
+    )
     @rule()
     def human_move(self) -> None:
         self.clock.advance(timedelta(seconds=1))
         self.tracker.add_issue(KEY, "Blocked", self.clock.now())
         self.human_moved = True
 
+    @precondition(lambda self: not self.engine.start_gate)
     @rule()
     def reconcile(self) -> None:
         async def reconcile() -> None:
@@ -176,6 +227,9 @@ class Chaos(RuleBasedStateMachine):
         assert len(active) <= 1
 
     def teardown(self) -> None:
+        if self.engine.start_gate:
+            self.launch()
+
         async def settle() -> None:
             self.engine.release.set()
             await until(lambda: all(a.state != AttemptState.RUNNING for a in self.attempts()))
@@ -206,6 +260,7 @@ TestChaos.settings = settings(max_examples=20, stateful_step_count=10, deadline=
 
 def test_skipping_adoption_leaves_the_runner_unfollowed(monkeypatch: pytest.MonkeyPatch) -> None:
     machine = Chaos()
+    machine.launch()
 
     async def skip(*args: object, **kwargs: object) -> None:
         pass
@@ -233,8 +288,17 @@ def test_a_kill_before_the_outcome_move_replays_or_yields_to_the_human(
     blocked: bool, human: bool
 ) -> None:
     machine = Chaos()
+    machine.launch()
     try:
         machine.end_session(blocked)
         machine.kill_before_outcome_move(human)
+    finally:
+        machine.teardown()
+
+
+def test_a_kill_after_the_start_move_resumes_the_ticket() -> None:
+    machine = Chaos()
+    try:
+        machine.kill_before_container()
     finally:
         machine.teardown()
