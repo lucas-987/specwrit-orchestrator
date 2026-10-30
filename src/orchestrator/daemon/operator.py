@@ -55,6 +55,15 @@ class OperatorActions:
 
         await self._apply(work)
 
+    async def set_kill_switch(self, enabled: bool) -> None:
+        async def work() -> None:
+            self._store.set_kill_switch(enabled)
+
+        await self._apply(work)
+
+    def kill_switch(self) -> bool:
+        return self._store.kill_switch()
+
     def _known(self, project: str) -> ProjectId:
         if project not in self._config().projects:
             raise ActionRefused(404, "not_found", f"no project {project}")

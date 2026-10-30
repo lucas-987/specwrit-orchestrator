@@ -195,14 +195,19 @@ class Server:
         template = route.canonical if route else ""
         if self._actions is None:
             return _error(404, "not_found", "Path is not known")
+        body = parsed if isinstance(parsed, dict) else {}
         match request.method, template:
             case "POST", "/v1/projects/{project}/pause":
                 project = request.match_info["project"]
-                body = parsed if isinstance(parsed, dict) else {}
                 await self._actions.pause(project, body.get("reason"))
                 return web.json_response({"project": project, "paused": True})
             case "POST", "/v1/projects/{project}/resume":
                 project = request.match_info["project"]
                 await self._actions.resume(project)
                 return web.json_response({"project": project, "paused": False})
+            case "GET", "/v1/kill-switch":
+                return web.json_response({"enabled": self._actions.kill_switch()})
+            case "POST", "/v1/kill-switch":
+                await self._actions.set_kill_switch(body["enabled"])
+                return web.json_response({"enabled": body["enabled"]})
         return _error(404, "not_found", "Path is not known")

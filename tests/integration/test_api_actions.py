@@ -12,9 +12,10 @@ import pytest
 from yarl import URL
 
 from orchestrator.core.model.snapshot import Pause, PauseCause
-from support.daemon import Rig, a_rig, until
+from support.daemon import INTERVAL, Rig, a_rig, actions_of, until
+from support.fakes import FakeTracker
 from support.maintenance_api import response_errors
-from support.reconcile_once import ALPHA
+from support.reconcile_once import ALPHA, with_ready_ticket
 
 SINCE = datetime(2026, 10, 15, 11, 0, tzinfo=UTC)
 RESET = datetime(2026, 10, 15, 17, 10, tzinfo=UTC)
@@ -22,29 +23,38 @@ NOT_FOUND = "not_found"
 
 
 @asynccontextmanager
-async def serving(rig: Rig) -> AsyncIterator[Rig]:
-    """The daemon of `rig` running, its first reconcile done; stopped on exit."""
+async def serving(rig: Rig, decisions: int = 1) -> AsyncIterator[Rig]:
+    """The daemon of `rig` running, with `decisions` journaled; stopped on exit."""
     rig.run()
     try:
-        await until(lambda: rig.decided(ALPHA) == 1)
+        await until(lambda: rig.decided(ALPHA) == decisions)
         yield rig
     finally:
         await rig.stop()
 
 
-async def post(rig: Rig, path: str, **kwargs: Any) -> tuple[int, Any]:
-    """Status and JSON body of a POST sent over the socket; `path` is sent as written."""
+async def call(rig: Rig, method: str, path: str, **kwargs: Any) -> tuple[int, Any]:
+    """Status and JSON body of a request sent over the socket; `path` is sent as written."""
     socket = rig.state.parent / "api.sock"
     async with (
         aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as client,
-        client.post(URL(f"http://localhost{path}", encoded=True), **kwargs) as response,
+        client.request(method, URL(f"http://localhost{path}", encoded=True), **kwargs) as response,
     ):
         return response.status, await response.json()
+
+
+async def post(rig: Rig, path: str, **kwargs: Any) -> tuple[int, Any]:
+    return await call(rig, "POST", path, **kwargs)
 
 
 def valid(path: str, status: int, body: Any, template: str | None = None) -> Any:
     """`body`, after checking that the contract allows it as the answer of `status`."""
     assert response_errors("post", template or path, status, body) == []
+    return body
+
+
+def valid_get(path: str, status: int, body: Any) -> Any:
+    assert response_errors("get", path, status, body) == []
     return body
 
 
@@ -228,3 +238,74 @@ async def test_resuming_an_unknown_project_is_refused_as_not_found(
         404,
         {"error": "not_found", "message": "no project beta", "details": {}},
     )
+
+
+# --- kill switch
+
+
+async def test_the_kill_switch_is_off_by_default(tmp_path: Path, minimal_toml: str) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await call(rig, "GET", "/v1/kill-switch")
+
+    assert (status, valid_get("/v1/kill-switch", status, body)) == (200, {"enabled": False})
+
+
+async def test_the_kill_switch_read_back_after_turning_it_on_and_off(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        on = await post(rig, "/v1/kill-switch", json={"enabled": True})
+        read_on = await call(rig, "GET", "/v1/kill-switch")
+        off = await post(rig, "/v1/kill-switch", json={"enabled": False})
+        read_off = await call(rig, "GET", "/v1/kill-switch")
+
+    assert [valid("/v1/kill-switch", status, body) for status, body in (on, off)] == [
+        {"enabled": True},
+        {"enabled": False},
+    ]
+    assert (on[0], read_on, off[0], read_off) == (
+        200,
+        (200, {"enabled": True}),
+        200,
+        (200, {"enabled": False}),
+    )
+
+
+async def test_a_kill_switch_body_of_the_wrong_type_is_refused_and_changes_nothing(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, "/v1/kill-switch", json={"enabled": "yes"})
+        read = await call(rig, "GET", "/v1/kill-switch")
+
+    assert (status, valid("/v1/kill-switch", status, body)) == (
+        400,
+        {"error": "invalid_body", "message": "Request is invalid", "details": {}},
+    )
+    assert read == (200, {"enabled": False})
+
+
+@pytest.mark.scenario("M3-S06")
+async def test_the_kill_switch_survives_a_restart(tmp_path: Path, minimal_toml: str) -> None:
+    """The kill switch survives a restart."""
+    first = a_rig(tmp_path, minimal_toml)
+    async with serving(first):
+        await post(first, "/v1/kill-switch", json={"enabled": True})
+
+    tracker = FakeTracker()
+    with_ready_ticket(tracker)
+    second = a_rig(tmp_path, minimal_toml, tracker=tracker, clock=first.clock, ids=first.ids)
+    async with serving(second, decisions=2) as rig:
+        read = await call(rig, "GET", "/v1/kill-switch")
+        entry = rig.journal()[-1]
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: rig.decided() == 3)
+        started_while_on = list(rig.engine.started)
+        await post(rig, "/v1/kill-switch", json={"enabled": False})
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: len(rig.engine.started) == 1)
+
+    assert read == (200, {"enabled": True})
+    assert (actions_of(entry.decision), started_while_on) == ([], [])
