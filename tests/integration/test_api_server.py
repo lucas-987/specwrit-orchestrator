@@ -18,6 +18,7 @@ from orchestrator.api.server import Server
 from orchestrator.config.model import Api
 from orchestrator.config.units import Size
 from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.daemon.daemon import DaemonStopping
 from orchestrator.redaction import Redactor
 from support.daemon import INTERVAL, a_rig, json_log, until
 from support.fakes import FakeTracker
@@ -732,6 +733,23 @@ async def test_daemon_closes_the_socket_if_the_signal_handlers_fail(
         await rig.daemon.run()
     assert not (tmp_path / "api.sock").exists()
     assert rig.service.calls == ["STOPPING=1"]
+
+
+async def test_an_action_waiting_when_the_signal_handlers_fail_is_settled_as_stopping(
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml, handle_signals=True)
+    waiting: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    def fail(daemon: object) -> None:
+        # What an `apply` call that the API accepted just before leaves behind.
+        rig.daemon._waiting.add(waiting)
+        raise RuntimeError("no signal handlers")
+
+    monkeypatch.setattr("orchestrator.daemon.daemon.install_signal_handlers", fail)
+    with pytest.raises(RuntimeError, match="no signal handlers"):
+        await rig.daemon.run()
+    assert isinstance(waiting.exception(), DaemonStopping)
 
 
 async def test_health_invalid_body_conforms_to_contract(tmp_path: Path) -> None:

@@ -176,9 +176,9 @@ class Daemon:
         remove_handlers: Callable[[], None] | None = None
         exits: asyncio.Task[None] | None = None
         try:
+            exits = asyncio.create_task(self._watch_exits())
             if self._handle_signals:
                 remove_handlers = install_signal_handlers(self)
-            exits = asyncio.create_task(self._watch_exits())
             if not config.orchestrator.dry_run:
                 await adopt_sessions(config, self._shell, store, self._steps)
             await self._validate_mappings(config, store)
@@ -528,7 +528,8 @@ class Daemon:
 
     async def apply(self, work: Callable[[], Awaitable[None]]) -> None:
         """Runs `work` as a command, between two reconciles, and returns when it is done or
-        raises what it raised; `DaemonStopping` when the daemon stops before it ran."""
+        raises what it raised; `DaemonStopping` when the daemon stops before it ran. A caller that
+        gives up (cancelled, disconnected) does not withdraw the work: it still runs."""
         if self._stopping:
             raise DaemonStopping("the daemon is stopping")
         done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
