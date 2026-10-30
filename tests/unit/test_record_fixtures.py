@@ -341,6 +341,13 @@ OFFERED = {"Ready": ("3", "Start"), "In Progress": ("4", "Block"), "Blocked": ("
 AFTER = {"3": "In Progress", "4": "Blocked", "6": "Ready"}
 
 
+SCHEME = {
+    "name": "Acme scheme",
+    "defaultWorkflow": "Acme flow",
+    "issueTypeMappings": {"1": "Acme flow", "2": "Acme other", "3": "Acme flow"},
+}
+
+
 class FakeJira:
     """The few answers of a Jira site that the recording reads, with an issue to move."""
 
@@ -352,7 +359,11 @@ class FakeJira:
         refuse_start: bool = False,
         start_leads_to: str = "In Progress",
         offers_no: str | None = None,
+        scheme: int = 403,
+        workflows: int = 403,
     ) -> None:
+        self.scheme = scheme
+        self.workflows = workflows
         self.status = mover
         self.refuse_start = refuse_start
         self.start_leads_to = start_leads_to
@@ -382,8 +393,14 @@ class FakeJira:
             return Response(200, {}, {"transitions": [{"id": identifier, "name": name}]})
         if path.endswith("/issue/TEST-99") or "/NOPE" in path:
             return Response(404, {}, {"errorMessages": ["No."]})
-        if path.endswith("/workflowscheme/project") or path.endswith("/workflows"):
-            return Response(403, {}, {"errorMessages": ["No."]})
+        if path.endswith("/workflowscheme/project"):
+            if self.scheme == 200:
+                return Response(200, {}, {"values": [{"workflowScheme": SCHEME}]})
+            return Response(self.scheme, {}, {"errorMessages": ["No."]})
+        if path.endswith("/workflows"):
+            if self.workflows == 200:
+                return Response(200, {}, {"statuses": [], "workflows": []})
+            return Response(self.workflows, {}, {"errorMessages": ["No."]})
         if path.endswith("/search/jql"):
             return Response(200, {}, self.search(request.body))
         if path.endswith("/field"):
@@ -1023,3 +1040,239 @@ def test_an_account_without_a_display_name_is_still_replaced() -> None:
     [document] = cleaned({"accountId": ACCOUNT})
 
     assert document == {"accountId": "account-1"}
+
+
+def workflow_recordings(recorder: Any) -> list[tuple[str, int, str, Any]]:
+    return [
+        (recording.name, recording.response.status, recording.note, recording.request.body)
+        for recording in recorder.recordings
+        if "workflow" in recording.name
+    ]
+
+
+def test_an_account_that_is_refused_the_workflow_reads_gets_them_recorded_as_refusals() -> None:
+    recorder = recorder_of(FakeJira(), FakeGithub(), FakeGithub(True))
+
+    record_jira(recorder)
+
+    assert workflow_recordings(recorder) == [
+        (
+            "workflowscheme-project-test-forbidden",
+            403,
+            "The workflow scheme of the project, refused to an account that does not administer "
+            "Jira.",
+            None,
+        ),
+        (
+            "workflows-test-forbidden",
+            403,
+            "The definition of a workflow, refused to an account that does not administer Jira.",
+            {"workflowNames": ["jira"]},
+        ),
+    ]
+
+
+def test_an_administrator_gets_the_workflow_reads_recorded_with_the_names_its_scheme_answers() -> (
+    None
+):
+    recorder = recorder_of(FakeJira(scheme=200, workflows=200), FakeGithub(), FakeGithub(True))
+
+    record_jira(recorder)
+
+    assert workflow_recordings(recorder) == [
+        (
+            "workflowscheme-project-test",
+            200,
+            "The workflow scheme of the project, read by a Jira administrator.",
+            None,
+        ),
+        (
+            "workflows-test",
+            200,
+            "The definition of the workflows of the project, read by a Jira administrator.",
+            {"workflowNames": ["Acme flow", "Acme other"]},
+        ),
+    ]
+
+
+def test_a_scheme_that_is_read_and_workflows_that_are_refused_are_each_named_by_their_status() -> (
+    None
+):
+    recorder = recorder_of(FakeJira(scheme=200, workflows=403), FakeGithub(), FakeGithub(True))
+
+    record_jira(recorder)
+
+    assert [(name, status) for name, status, _, _ in workflow_recordings(recorder)] == [
+        ("workflowscheme-project-test", 200),
+        ("workflows-test-forbidden", 403),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scheme", "workflows", "message"),
+    [
+        pytest.param(
+            500,
+            403,
+            "GET /rest/api/3/workflowscheme/project answered 500, 200 or 403 expected",
+            id="scheme",
+        ),
+        pytest.param(
+            200,
+            404,
+            "POST /rest/api/3/workflows answered 404, 200 or 403 expected",
+            id="workflows",
+        ),
+    ],
+)
+def test_a_workflow_read_that_is_neither_answered_nor_refused_stops_the_recording(
+    scheme: int, workflows: int, message: str
+) -> None:
+    recorder = recorder_of(
+        FakeJira(scheme=scheme, workflows=workflows), FakeGithub(), FakeGithub(True)
+    )
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder)
+
+    assert str(raised.value) == message
+
+
+SCHEME_ANSWER = {
+    "values": [
+        {
+            "workflowScheme": {
+                "id": 10002,
+                "name": "PRIVATE: Software Simplified Workflow Scheme",
+                "defaultWorkflow": "Software Simplified Workflow for Project PRIVATE",
+                "issueTypeMappings": {"10001": "Other workflow of PRIVATE"},
+            }
+        }
+    ]
+}
+WORKFLOW_ID = "aaaaaaaa-1111-4222-8333-444444444444"
+VERSION_ID = "bbbbbbbb-1111-4222-8333-444444444444"
+WORKFLOWS_ANSWER = {
+    "statuses": [{"id": "10006", "name": "Blocked"}],
+    "workflows": [
+        {
+            "id": WORKFLOW_ID,
+            "name": "Software Simplified Workflow for Project PRIVATE",
+            "version": {"versionNumber": 2, "id": VERSION_ID},
+            "statuses": [],
+            "transitions": [],
+        },
+        {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "name": "Other workflow of PRIVATE",
+            "version": {"versionNumber": 1, "id": VERSION_ID},
+            "statuses": [],
+            "transitions": [],
+        },
+    ],
+}
+
+
+def test_the_names_of_the_workflows_and_of_the_scheme_are_replaced_by_numbered_placeholders() -> (
+    None
+):
+    scheme, workflows = cleaned(SCHEME_ANSWER, WORKFLOWS_ANSWER)
+
+    assert (scheme, [workflow["name"] for workflow in workflows["workflows"]]) == (
+        {
+            "values": [
+                {
+                    "workflowScheme": {
+                        "id": 10002,
+                        "name": "SWO workflow scheme",
+                        "defaultWorkflow": "SWO workflow",
+                        "issueTypeMappings": {"10001": "SWO workflow 2"},
+                    }
+                }
+            ]
+        },
+        ["SWO workflow", "SWO workflow 2"],
+    )
+
+
+def test_the_uuids_of_a_workflow_its_version_and_its_rules_are_numbered_in_the_order_met() -> None:
+    [workflows] = cleaned(WORKFLOWS_ANSWER)
+
+    assert [
+        workflows["workflows"][0]["id"],
+        workflows["workflows"][0]["version"]["id"],
+        workflows["workflows"][1]["id"],
+        workflows["workflows"][1]["version"]["id"],
+    ] == [
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003",
+        "00000000-0000-4000-8000-000000000002",
+    ]
+
+
+def test_a_workflow_name_or_a_uuid_left_in_a_document_is_reported_as_a_leak() -> None:
+    rules = discover([SCHEME_ANSWER, WORKFLOWS_ANSWER], ORIGIN)
+
+    still = {"a": "see Other workflow of PRIVATE", "b": WORKFLOW_ID}
+
+    assert leaks(still, rules) == ["Other workflow of PRIVATE", WORKFLOW_ID]
+
+
+def test_a_raw_answer_with_no_fixture_yet_replaces_a_handwritten_one_with_its_own_note(
+    tmp_path: Path,
+) -> None:
+    raw, fixtures = tmp_path / "raw", tmp_path / "fixtures"
+    answer = {
+        "note": "Read by an administrator.",
+        "recorded_on": "2026-10-30",
+        **raw_answer({"name": "Acme scheme", "defaultWorkflow": "Acme flow"}),
+    }
+    write(raw / "jira" / "workflows.json", answer)
+    write(fixtures / "jira" / "workflows.json", {"origin": "handwritten", "note": "Why."})
+
+    status = resanitise(raw, fixtures, ORIGIN)
+
+    rebuilt = json.loads((fixtures / "jira" / "workflows.json").read_text(encoding="utf-8"))
+    assert (status, rebuilt) == (
+        0,
+        {
+            "origin": "recorded",
+            "recorded_on": "2026-10-30",
+            "note": "Read by an administrator.",
+            "request": {"method": "GET", "path": "/p", "query": {}, "body": None},
+            "response": {
+                "status": 200,
+                "body": {"name": "SWO workflow scheme", "defaultWorkflow": "SWO workflow"},
+            },
+        },
+    )
+
+
+def test_a_raw_answer_with_no_fixture_and_no_note_stops_the_resanitising(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path / "raw" / "jira" / "new.json", raw_answer({}))
+
+    status = resanitise(tmp_path / "raw", tmp_path / "fixtures", ORIGIN)
+
+    assert (status, capsys.readouterr().err, (tmp_path / "fixtures").exists()) == (
+        1,
+        "no note or date for jira/new\n",
+        False,
+    )
+
+
+def test_the_raw_answers_kept_carry_the_note_and_the_date_that_resanitising_needs(
+    tmp_path: Path,
+) -> None:
+    recorder = recorder_of(FakeJira(scheme=200, workflows=200), FakeGithub(), FakeGithub(True))
+
+    run(recorder, ORIGIN, tmp_path / "raw", tmp_path / "fixtures", "2026-10-30")
+
+    kept = json.loads((tmp_path / "raw" / "jira" / "workflows-test.json").read_text("utf-8"))
+    assert (kept["note"], kept["recorded_on"], kept["request"]["body"]) == (
+        "The definition of the workflows of the project, read by a Jira administrator.",
+        "2026-10-30",
+        {"workflowNames": ["Acme flow", "Acme other"]},
+    )

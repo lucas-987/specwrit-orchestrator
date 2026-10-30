@@ -35,7 +35,15 @@ The script writes to the throwaway Jira project only (a start transition and a c
 to GitHub. The raw answers collected are kept even when the recording fails.
 
 `--resanitise` rebuilds the fixtures from the raw answers of an earlier run, with no network
-access, to apply a changed sanitising rule; the `note` and the date of each fixture are kept.
+access, to apply a changed sanitising rule; the `note` and the date of a fixture already
+recorded are kept. A raw answer that has no recorded fixture yet (one that replaces a handwritten
+fixture) is a file `{"note", "recorded_on", "request", "response"}` like the ones the script keeps.
+
+The workflow scheme and the workflow definition can only be read by a Jira administrator. The
+script tries both reads with the account it is given and keeps the answer under the name its
+status gives: `workflowscheme-project-test` and `workflows-test` for a 200,
+`workflowscheme-project-test-forbidden` and `workflows-test-forbidden` for a 403. The workflow
+names posted are the ones the scheme answers. Any other status stops the recording.
 """
 
 import argparse
@@ -59,6 +67,9 @@ SERVICE_EMAIL = "service@example.org"
 PLACEHOLDER_OWNER = "example-org"
 PLACEHOLDER_REPOSITORY = "alpha"
 PLACEHOLDER_LABEL = "example"
+WORKFLOW_NAME = "SWO workflow"
+SCHEME_NAME = "SWO workflow scheme"
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 VARIABLES = (
     "SWO_RECORD_JIRA_SITE",
@@ -130,11 +141,25 @@ def discover(documents: Iterable[Any], origin: Origin) -> Rules:
     accounts: dict[str, int] = {}
     entities: dict[int, int] = {}
     tokens: dict[str, int] = {}
+    uuids: dict[str, int] = {}
+    workflows: dict[str, int] = {}
+    schemes: dict[str, int] = {}
+
+    def numbered(base: str, known: dict[str, int], real: str) -> str:
+        number = known.setdefault(real, len(known) + 1)
+        return base if number == 1 else f"{base} {number}"
+
     stack = list(reversed(list(documents)))
     while stack:
         node = stack.pop()
         if isinstance(node, list):
             stack.extend(reversed(node))
+        elif isinstance(node, str) and UUID.fullmatch(node):
+            # The identifier of a project, a workflow, a version or a rule on the site.
+            number = uuids.setdefault(node, len(uuids) + 1)
+            placeholder = f"00000000-0000-4000-8000-{number:012d}"
+            rules.whole[node] = placeholder
+            rules.hidden.append(node)
         elif isinstance(node, dict):
             if isinstance(node.get("accountId"), str):
                 account = node["accountId"]
@@ -149,6 +174,13 @@ def discover(documents: Iterable[Any], origin: Origin) -> Rules:
                 # An opaque cursor, not a secret, but secret scanners take it for a key.
                 number = tokens.setdefault(node["nextPageToken"], len(tokens) + 1)
                 rules.whole[node["nextPageToken"]] = f"page-token-{number}"
+            for name in _workflow_names(node):
+                rules.hide(name, numbered(WORKFLOW_NAME, workflows, name))
+            if isinstance(node.get("defaultWorkflow"), str) and isinstance(node.get("name"), str):
+                # The name of a workflow or of a scheme can hold the name of a private project.
+                rules.hide(node["name"], numbered(SCHEME_NAME, schemes, node["name"]))
+            if isinstance(node.get("name"), str) and "transitions" in node and "statuses" in node:
+                rules.hide(node["name"], numbered(WORKFLOW_NAME, workflows, node["name"]))
             if isinstance(node.get("node_id"), str) and isinstance(node.get("id"), int):
                 # A user, a repository or a pull request of the code host: its ids identify it.
                 number = entities.setdefault(node["id"], len(entities) + 1)
@@ -159,6 +191,18 @@ def discover(documents: Iterable[Any], origin: Origin) -> Rules:
                     rules.hide(node["login"], f"user-{number}")
             stack.extend(reversed(list(node.values())))
     return rules
+
+
+def _workflow_names(node: Mapping[str, Any]) -> list[str]:
+    """The workflow names a workflow scheme holds, in the order they are listed. The names posted
+    to read the workflows are not learnt here: a refused read posts a stand-in that is no name."""
+    names = []
+    if isinstance(node.get("defaultWorkflow"), str):
+        names.append(node["defaultWorkflow"])
+    mappings = node.get("issueTypeMappings")
+    if isinstance(mappings, dict):
+        names.extend(name for name in mappings.values() if isinstance(name, str))
+    return names
 
 
 def sanitise(value: Any, rules: Rules) -> Any:
@@ -317,6 +361,23 @@ class Recorder:
             )
         if keep:
             self.recordings.append(Recording(folder, name, note, request, response))
+        return response
+
+    def read_either(
+        self, folder: str, request: Request, outcomes: Mapping[int, tuple[str, str]]
+    ) -> Response:
+        """Sends `request` and keeps the answer under the name and note that its status has in
+        `outcomes`: an account is either allowed the read or refused it, and each answer is a
+        fixture of its own."""
+        send = self.jira if folder == "jira" else self.github
+        response = send(request)
+        if response.status not in outcomes:
+            expected = " or ".join(str(status) for status in outcomes)
+            raise RecordingError(
+                f"{request.method} {request.path} answered {response.status}, {expected} expected"
+            )
+        name, note = outcomes[response.status]
+        self.recordings.append(Recording(folder, name, note, request, response))
         return response
 
 
@@ -484,21 +545,47 @@ def record_jira(recorder: Recorder) -> None:
         "The statuses of a project that does not exist.",
         expect=404,
     )
-    read(
-        "jira",
-        "workflowscheme-project-test-forbidden",
-        Request("GET", f"{API}/workflowscheme/project", {"projectId": project.body["id"]}),
-        "The workflow scheme of the project, refused to an account that does not administer Jira.",
-        expect=403,
-    )
-    read(
-        "jira",
-        "workflows-test-forbidden",
-        Request("POST", f"{API}/workflows", body={"workflowNames": ["jira"]}),
-        "The definition of a workflow, refused to an account that does not administer Jira.",
-        expect=403,
-    )
+    _record_workflow(recorder, str(project.body["id"]))
     _record_move(recorder)
+
+
+def _record_workflow(recorder: Recorder, project_id: str) -> None:
+    """The workflow scheme of the project and the workflows it names. Only a Jira administrator
+    is answered; any other account gets a 403, which is recorded under its own name. The workflows
+    read are the ones the scheme names, so what is posted is what the adapter would post."""
+    scheme = recorder.read_either(
+        "jira",
+        Request("GET", f"{API}/workflowscheme/project", {"projectId": project_id}),
+        {
+            200: (
+                "workflowscheme-project-test",
+                "The workflow scheme of the project, read by a Jira administrator.",
+            ),
+            403: (
+                "workflowscheme-project-test-forbidden",
+                "The workflow scheme of the project, refused to an account that does not "
+                "administer Jira.",
+            ),
+        },
+    )
+    names = ["jira"]
+    if scheme.status == 200:
+        names = _workflow_names(scheme.body["values"][0]["workflowScheme"])
+    recorder.read_either(
+        "jira",
+        Request("POST", f"{API}/workflows", body={"workflowNames": list(dict.fromkeys(names))}),
+        {
+            200: (
+                "workflows-test",
+                "The definition of the workflows of the project, read by a Jira administrator.",
+            ),
+            403: (
+                "workflows-test-forbidden",
+                "The definition of a workflow, refused to an account that does not administer "
+                "Jira.",
+            ),
+        },
+    )
 
 
 def _status_of(recorder: Recorder, key: str) -> str:
@@ -777,10 +864,10 @@ def run(recorder: Recorder, origin: Origin, raw: Path, fixtures: Path, today: st
         record_jira(recorder)
         record_github(recorder, repository)
     except RecordingError as failed:
-        _keep_raw(recorder, raw)
+        _keep_raw(recorder, raw, today)
         print(str(failed), file=sys.stderr)
         return 1
-    _keep_raw(recorder, raw)
+    _keep_raw(recorder, raw, today)
     try:
         built = build(recorder.recordings, origin, today)
     except RecordingError as failed:
@@ -797,36 +884,48 @@ def run(recorder: Recorder, origin: Origin, raw: Path, fixtures: Path, today: st
 
 
 def resanitise(raw: Path, fixtures: Path, origin: Origin) -> int:
-    """Rebuilds the recorded fixtures from the raw answers of an earlier run, keeping the note and
-    the date of each; the handwritten ones are left alone."""
+    """Rebuilds the recorded fixtures from the raw answers of an earlier run, with no request. The
+    note and the date of a fixture already recorded are kept; a raw answer with no recorded
+    fixture (a handwritten one it replaces, or a new one) brings its own `note` and
+    `recorded_on`. A recorded fixture with no raw answer stops the run; a handwritten fixture
+    with no raw answer is left alone."""
     recordings: list[Recording] = []
-    kept: dict[str, dict[str, Any]] = {}
+    kept: dict[str, tuple[str, str]] = {}
+    old: dict[str, dict[str, Any]] = {}
     for path in sorted(fixtures.glob("*/*.json")):
-        old = json.loads(path.read_text(encoding="utf-8"))
-        if old["origin"] != "recorded":
-            continue
-        source = raw / path.parent.name / path.name
-        if not source.exists():
+        document = json.loads(path.read_text(encoding="utf-8"))
+        old[f"{path.parent.name}/{path.stem}"] = document
+        if document["origin"] == "recorded" and not (raw / path.parent.name / path.name).exists():
             print(f"no raw answer for {path.parent.name}/{path.name}", file=sys.stderr)
             return 1
+    for source in sorted(raw.glob("*/*.json")):
+        key = f"{source.parent.name}/{source.stem}"
         answer = json.loads(source.read_text(encoding="utf-8"))
+        before = old.get(key)
+        if before is not None and before["origin"] == "recorded":
+            note, date = before["note"], before["recorded_on"]
+        elif "note" in answer and "recorded_on" in answer:
+            note, date = answer["note"], answer["recorded_on"]
+        else:
+            print(f"no note or date for {key}", file=sys.stderr)
+            return 1
         recordings.append(
             Recording(
-                path.parent.name,
-                path.stem,
-                old["note"],
+                source.parent.name,
+                source.stem,
+                note,
                 Request(**answer["request"]),
                 Response(**answer["response"]),
             )
         )
-        kept[f"{path.parent.name}/{path.stem}"] = old
+        kept[key] = (note, date)
     try:
         built = build(recordings, origin, "")
     except RecordingError as failed:
         print(str(failed), file=sys.stderr)
         return 1
     for key, document in built.items():
-        document["recorded_on"] = kept[key]["recorded_on"]
+        document["recorded_on"] = kept[key][1]
         (fixtures / f"{key}.json").write_text(
             json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -834,13 +933,15 @@ def resanitise(raw: Path, fixtures: Path, origin: Origin) -> int:
     return 0
 
 
-def _keep_raw(recorder: Recorder, raw: Path) -> None:
+def _keep_raw(recorder: Recorder, raw: Path, today: str) -> None:
     for recording in recorder.recordings:
         target = raw / recording.folder / f"{recording.name}.json"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             json.dumps(
                 {
+                    "note": recording.note,
+                    "recorded_on": today,
                     "request": recording.request.__dict__,
                     "response": {
                         "status": recording.response.status,
