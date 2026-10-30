@@ -41,6 +41,7 @@ from orchestrator.core.ports.store import NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
 from orchestrator.daemon.eligibility import EligibleSince
 from orchestrator.daemon.health import Health, Reason
+from orchestrator.daemon.operator import OperatorActions
 from orchestrator.daemon.schedule import Scheduler
 from orchestrator.daemon.service import ServiceManager
 from orchestrator.daemon.signals import install_signal_handlers
@@ -149,6 +150,12 @@ class Daemon:
             redactor,
             # Reads the config at call time and relies on `store` staying the same handle on reload.
             lambda: project_states(self.config.projects, store, self._reason_of),
+            OperatorActions(
+                store=store,
+                clock=self._shell.clock,
+                config=lambda: self.config,
+                apply=self._apply,
+            ),
         )
         try:
             await api.start()
@@ -512,6 +519,23 @@ class Daemon:
             return
         command = self._commands.popleft()
         self._command = asyncio.create_task(self._run_command(command))
+
+    async def _apply(self, work: Callable[[], Awaitable[None]]) -> None:
+        """Runs `work` as a command, between two reconciles, and returns when it is done or
+        raises what it raised."""
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        async def command() -> None:
+            try:
+                await work()
+            except Exception as error:
+                done.set_exception(error)
+            else:
+                done.set_result(None)
+
+        self._commands.append(command)
+        self._wake.set()
+        await done
 
     async def _run_command(self, command: Callable[[], Awaitable[None]]) -> None:
         try:

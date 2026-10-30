@@ -15,6 +15,7 @@ from openapi_core import OpenAPI
 from openapi_core.contrib.aiohttp import AIOHTTPOpenAPIWebRequest
 from openapi_core.validation.request.exceptions import RequestBodyValidationError
 
+from orchestrator.api.actions import ActionRefused, Actions
 from orchestrator.config.model import Api
 from orchestrator.redaction import Redactor
 
@@ -59,12 +60,14 @@ class Server:
         audit: Audit,
         redactor: Redactor,
         projects: Callable[[], list[dict[str, Any]]] = list,
+        actions: Actions | None = None,
     ) -> None:
         self._config = config
         self._health = health
         self._audit = audit
         self._redactor = redactor
         self._projects = projects
+        self._actions = actions
         self._runner: web.AppRunner | None = None
         contract = resources.files("orchestrator.api").joinpath("maintenance-api.yaml")
         self._openapi = OpenAPI.from_file_path(str(contract))
@@ -182,4 +185,23 @@ class Server:
             )
         if request.method == "GET" and request.path == "/v1/projects":
             return web.json_response({"projects": self._projects()})
+        if self._actions is not None:
+            try:
+                return await self._act(request, parsed)
+            except ActionRefused as refused:
+                return _error(refused.status, refused.code, refused.message)
+        return _error(404, "not_found", "Path is not known")
+
+    async def _act(self, request: web.Request, parsed: object) -> web.Response:
+        assert self._actions is not None
+        route = request.match_info.route.resource
+        template = route.canonical if route else ""
+        match request.method, template:
+            case "POST", "/v1/projects/{project}/pause":
+                project = request.match_info["project"]
+                reason = (
+                    parsed["reason"] if isinstance(parsed, dict) and "reason" in parsed else None
+                )
+                await self._actions.pause(project, reason)
+                return web.json_response({"project": project, "paused": True})
         return _error(404, "not_found", "Path is not known")
