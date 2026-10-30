@@ -7,15 +7,15 @@ from orchestrator.core.model.tracker_actions import StatusEntry
 from orchestrator.core.model.workflow import WorkflowState
 
 
-def _first_entry(history: Sequence[StatusEntry], state: WorkflowState) -> datetime | None:
+def first_entry(history: Sequence[StatusEntry], state: WorkflowState) -> datetime | None:
     return next((entry.entered_at for entry in history if entry.state is state), None)
 
 
 def lead_time(history: Sequence[StatusEntry]) -> timedelta | None:
     """From the first entry into `ready_to_pick` to the first entry into `awaiting_review`;
     None when the ticket never entered one of them."""
-    ready = _first_entry(history, WorkflowState.READY_TO_PICK)
-    submitted = _first_entry(history, WorkflowState.AWAITING_REVIEW)
+    ready = first_entry(history, WorkflowState.READY_TO_PICK)
+    submitted = first_entry(history, WorkflowState.AWAITING_REVIEW)
     if ready is None or submitted is None:
         return None
     return submitted - ready
