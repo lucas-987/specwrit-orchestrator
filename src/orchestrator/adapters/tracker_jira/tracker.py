@@ -31,7 +31,12 @@ from orchestrator.adapters.tracker_jira.errors import (
     UnrecognisedAnswer,
     Unusable,
 )
-from orchestrator.adapters.tracker_jira.issues import issue_state, move_issue, post_comment
+from orchestrator.adapters.tracker_jira.issues import (
+    issue_history,
+    issue_state,
+    move_issue,
+    post_comment,
+)
 from orchestrator.adapters.tracker_jira.milestones import read_milestones
 from orchestrator.adapters.tracker_jira.scopes import ProjectScope
 from orchestrator.adapters.tracker_jira.wire import (
@@ -47,7 +52,13 @@ from orchestrator.adapters.tracker_jira.wire import (
 )
 from orchestrator.adapters.validation import describe, parse
 from orchestrator.config.model import Tracker as TrackerConfig
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
 from orchestrator.core.model.values import TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, TransitionKey
 from orchestrator.core.ports.runtime import Clock
@@ -141,6 +152,10 @@ class JiraTracker(Tracker):
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
         with _recognised("state_of", ticket.text):
             return await issue_state(self._read, ticket.text, self._mapping_of(ticket))
+
+    async def history_of(self, ticket: TicketKey) -> Sequence[StatusEntry] | Refused:
+        with _recognised("history_of", ticket.text):
+            return await issue_history(self._read, ticket.text, self._mapping_of(ticket))
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         """Sent once: a lost answer raises `AnswerLost` and the caller reads the issue again."""

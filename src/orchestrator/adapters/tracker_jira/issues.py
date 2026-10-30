@@ -8,10 +8,11 @@ from pydantic import BaseModel
 
 from orchestrator.adapters.tracker_jira.changelog import (
     Changelog,
+    StatusChange,
     complete_changelog,
     status_changes,
 )
-from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer
+from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer, Unusable
 from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.adapters.tracker_jira.wire import (
     CommentRequest,
@@ -24,7 +25,13 @@ from orchestrator.adapters.tracker_jira.wire import (
     TransitionId,
     TransitionRequest,
 )
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
 NOT_FOUND = 404
@@ -47,6 +54,38 @@ async def issue_state(read: Reader, key: str, mapping: TrackerMapping) -> IssueS
         return await _state(read, key, mapping)
     except _IssueNotFound:
         return Refused()
+
+
+async def issue_history(
+    read: Reader, key: str, mapping: TrackerMapping
+) -> list[StatusEntry] | Refused:
+    """The first status is the source of the first change, entered at the creation of the issue,
+    or the current status when there is no change."""
+    try:
+        issue, log = await _read_issue(read, key)
+    except _IssueNotFound:
+        return Refused()
+    changes = sorted(log.changes, key=lambda change: change.at)
+    if not changes:
+        return [
+            StatusEntry(
+                state=mapping.translate(issue.fields.status.name), entered_at=issue.fields.created
+            )
+        ]
+    # Only the first change needs a source: later ones are read through their target.
+    first = changes[0].source
+    if first is None:
+        raise Unusable(f'a status change of "{key}" has no source')
+    return [
+        StatusEntry(state=mapping.translate(first), entered_at=issue.fields.created),
+        *(_entered(change, key, mapping) for change in changes),
+    ]
+
+
+def _entered(change: StatusChange, key: str, mapping: TrackerMapping) -> StatusEntry:
+    if change.target is None:
+        raise Unusable(f'a status change of "{key}" has no target')
+    return StatusEntry(state=mapping.translate(change.target), entered_at=change.at)
 
 
 async def move_issue(
@@ -88,13 +127,19 @@ async def post_comment(write: Writer, key: str, text: str) -> Posted | Refused:
     return Posted() if _accepted(status, call) else Refused(status=status)
 
 
-async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
+async def _read_issue(read: Reader, key: str) -> tuple[StateIssue, Changelog]:
+    """The issue with its whole changelog."""
     issue = await _get(read, _path(key), StateIssue, ISSUE_FIELDS)
     histories = issue.changelog.histories
     log = Changelog(
         key, status_changes(histories), recorded=len(histories), total=issue.changelog.total
     )
     await complete_changelog(read, log)
+    return issue, log
+
+
+async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
+    issue, log = await _read_issue(read, key)
     return IssueState(
         state=mapping.translate(issue.fields.status.name),
         entered_at=max((change.at for change in log.changes), default=issue.fields.created),

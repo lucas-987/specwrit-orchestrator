@@ -5,7 +5,13 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from orchestrator.core.model.snapshot import Ticket
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey
 
@@ -52,6 +58,12 @@ class Tracker(Protocol):
     `state_of` reads one issue again, for the caller whose write got no answer: the issue's
     mapped state and the entry time of its current status, or `Refused` when the tracker does
     not know it.
+
+    `history_of` reads every status one issue entered, mapped to its state, with the time it
+    entered it, oldest first: the first is the status the issue was created in, at its creation.
+    It answers `Refused` when the tracker does not know the issue. A status change without
+    target, or a first one without source, is an answer the adapter cannot use: it raises
+    `UnrecognisedAnswer`.
     """
 
     async def statuses(self, project_key: str) -> Sequence[str]: ...
@@ -65,6 +77,8 @@ class Tracker(Protocol):
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]: ...
 
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused: ...
+
+    async def history_of(self, ticket: TicketKey) -> Sequence[StatusEntry] | Refused: ...
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused: ...
 

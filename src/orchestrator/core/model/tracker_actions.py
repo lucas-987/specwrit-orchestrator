@@ -76,6 +76,14 @@ class IssueState:
 
 
 @dataclass(frozen=True, kw_only=True)
+class StatusEntry:
+    """A state an issue entered, and when."""
+
+    state: WorkflowState
+    entered_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResultLost:
     """The call gave no answer; the ticket was read again: its state and its current entry."""
 
