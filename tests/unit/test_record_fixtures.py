@@ -1,0 +1,846 @@
+import importlib.util
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "record_fixtures.py"
+_spec = importlib.util.spec_from_file_location("record_fixtures", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+
+Origin = _module.Origin
+discover = _module.discover
+sanitise = _module.sanitise
+leaks = _module.leaks
+fixture_document = _module.fixture_document
+missing_variables = _module.missing_variables
+main = _module.main
+Recorder = _module.Recorder
+Request = _module.Request
+Response = _module.Response
+RecordingError = _module.RecordingError
+record_jira = _module.record_jira
+record_github = _module.record_github
+run = _module.run
+build = _module.build
+Recording = _module.Recording
+resanitise = _module.resanitise
+http_transport = _module.http_transport
+
+ORIGIN = Origin(
+    host="acme.atlassian.net",
+    email="bot@acme.example",
+    owner="acme-dev",
+    repository="acme-sandbox",
+)
+ACCOUNT = "100000:aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb"
+OTHER_ACCOUNT = "100000:cccccccc-4444-5555-6666-dddddddddddd"
+
+
+def person(account: str, name: str, email: str | None = None) -> dict[str, Any]:
+    return {
+        "self": "https://acme.atlassian.net/rest/api/3/user?accountId="
+        + account.replace(":", "%3A"),
+        "accountId": account,
+        **({"emailAddress": email} if email else {}),
+        "displayName": name,
+    }
+
+
+def cleaned(*documents: Any) -> list[Any]:
+    rules = discover(documents, ORIGIN)
+    return [sanitise(document, rules) for document in documents]
+
+
+def test_the_site_host_and_its_name_are_replaced_in_every_url() -> None:
+    [document] = cleaned(
+        {
+            "self": "https://acme.atlassian.net/rest/api/3/issue/10001",
+            "list": ["acme.atlassian.net"],
+        }
+    )
+
+    assert document == {
+        "self": "https://example.atlassian.net/rest/api/3/issue/10001",
+        "list": ["example.atlassian.net"],
+    }
+
+
+def test_the_e_mail_of_the_service_account_becomes_the_placeholder_one() -> None:
+    [document] = cleaned(person(ACCOUNT, "Bot", email="bot@acme.example"))
+
+    assert document["emailAddress"] == "service@example.org"
+
+
+def test_another_e_mail_becomes_a_numbered_placeholder() -> None:
+    [document] = cleaned(person(OTHER_ACCOUNT, "Someone", email="someone@elsewhere.example"))
+
+    assert document["emailAddress"] == "person-1@example.org"
+
+
+def test_an_account_gets_the_same_placeholder_everywhere_in_its_plain_and_encoded_forms() -> None:
+    first, second = cleaned(
+        person(ACCOUNT, "Bot"),
+        {"author": person(ACCOUNT, "Bot"), "reporter": person(OTHER_ACCOUNT, "Someone")},
+    )
+
+    assert (first, second) == (
+        {
+            "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-1",
+            "accountId": "account-1",
+            "displayName": "Person 1",
+        },
+        {
+            "author": {
+                "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-1",
+                "accountId": "account-1",
+                "displayName": "Person 1",
+            },
+            "reporter": {
+                "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                "accountId": "account-2",
+                "displayName": "Person 2",
+            },
+        },
+    )
+
+
+def test_every_avatar_is_replaced_by_a_placeholder_url_of_the_same_size() -> None:
+    [document] = cleaned(
+        {"avatarUrls": {"16x16": "https://secure.gravatar.example/avatar/abc123?s=16"}}
+    )
+
+    assert document == {"avatarUrls": {"16x16": "https://example.atlassian.net/avatar/16x16"}}
+
+
+def test_the_owner_the_repository_and_the_user_of_the_code_host_are_replaced() -> None:
+    pull = {
+        "html_url": "https://github.com/acme-dev/acme-sandbox/pull/5",
+        "user": {
+            "login": "acme-dev",
+            "id": 41000017,
+            "node_id": "MDQ6VXNlcjQxMDAwMDE3",
+            "avatar_url": "https://avatars.githubusercontent.com/u/41000017?v=4",
+        },
+        "head": {"label": "acme-dev:milestone-m4"},
+    }
+
+    [document] = cleaned(pull)
+
+    assert document == {
+        "html_url": "https://github.com/example-org/alpha/pull/5",
+        "user": {
+            "login": "example-org",
+            "id": 1,
+            "node_id": "NODE-1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/1?v=4",
+        },
+        "head": {"label": "example-org:milestone-m4"},
+    }
+
+
+def test_a_page_token_gets_the_same_placeholder_where_it_is_sent_and_where_it_is_received() -> None:
+    received, sent, later = cleaned(
+        {"nextPageToken": "Q2Vyc29yQQ=="},
+        {"body": {"nextPageToken": "Q2Vyc29yQQ=="}},
+        {"nextPageToken": "Q2Vyc29yQg=="},
+    )
+
+    assert (received, sent, later) == (
+        {"nextPageToken": "page-token-1"},
+        {"body": {"nextPageToken": "page-token-1"}},
+        {"nextPageToken": "page-token-2"},
+    )
+
+
+def test_text_that_holds_nothing_private_is_left_as_it_is() -> None:
+    plain = {"key": "TEST-1", "labels": ["M1"], "total": 3, "ok": True, "none": None}
+
+    assert cleaned(plain) == [plain]
+
+
+def test_a_value_that_is_still_there_after_sanitising_is_reported() -> None:
+    rules = discover([person(ACCOUNT, "Bot")], ORIGIN)
+
+    still = {"note": f"kept for Acme.Atlassian.net and the account {ACCOUNT}"}
+
+    assert leaks(still, rules) == ["acme.atlassian.net", "acme", ACCOUNT]
+
+
+def test_a_sanitised_document_has_no_leak() -> None:
+    documents = [person(ACCOUNT, "Bot", email="bot@acme.example")]
+    rules = discover(documents, ORIGIN)
+
+    assert leaks(sanitise(documents[0], rules), rules) == []
+
+
+def test_a_fixture_document_keeps_the_request_the_status_and_the_link_header_only() -> None:
+    document = fixture_document(
+        origin_note="Recorded for the test.",
+        recorded_on="2026-10-30",
+        method="GET",
+        path="/repos/example-org/alpha/pulls",
+        query={"page": "1"},
+        request_body=None,
+        status=200,
+        headers={"Link": '<https://api.github.com/x?page=2>; rel="next"', "X-Secret": "no"},
+        body=[],
+    )
+
+    assert document == {
+        "origin": "recorded",
+        "recorded_on": "2026-10-30",
+        "note": "Recorded for the test.",
+        "request": {
+            "method": "GET",
+            "path": "/repos/example-org/alpha/pulls",
+            "query": {"page": "1"},
+            "body": None,
+        },
+        "response": {
+            "status": 200,
+            "headers": {"link": '<https://api.github.com/x?page=2>; rel="next"'},
+            "body": [],
+        },
+    }
+
+
+def test_a_fixture_document_without_a_link_header_has_no_headers_entry() -> None:
+    document = fixture_document(
+        origin_note="n",
+        recorded_on="2026-10-30",
+        method="GET",
+        path="/p",
+        query={},
+        request_body=None,
+        status=404,
+        headers={"Content-Type": "application/json"},
+        body={"message": "Not Found"},
+    )
+
+    assert document["response"] == {"status": 404, "body": {"message": "Not Found"}}
+
+
+@pytest.mark.parametrize(
+    ("environ", "missing"),
+    [
+        pytest.param(
+            {},
+            [
+                "SWO_RECORD_JIRA_SITE",
+                "SWO_RECORD_JIRA_EMAIL",
+                "SWO_RECORD_JIRA_TOKEN",
+                "SWO_RECORD_GITHUB_TOKEN",
+                "SWO_RECORD_GITHUB_REPOSITORY",
+            ],
+            id="none",
+        ),
+        pytest.param(
+            {
+                "SWO_RECORD_JIRA_SITE": "https://acme.atlassian.net",
+                "SWO_RECORD_JIRA_EMAIL": "",
+                "SWO_RECORD_JIRA_TOKEN": "t",
+                "SWO_RECORD_GITHUB_TOKEN": "g",
+                "SWO_RECORD_GITHUB_REPOSITORY": "acme-dev/acme-sandbox",
+            },
+            ["SWO_RECORD_JIRA_EMAIL"],
+            id="one-empty",
+        ),
+    ],
+)
+def test_the_variables_that_are_unset_or_empty_are_named(
+    environ: dict[str, str], missing: list[str]
+) -> None:
+    assert missing_variables(environ) == missing
+
+
+def test_a_fixture_document_is_plain_json() -> None:
+    document = fixture_document(
+        origin_note="n",
+        recorded_on="2026-10-30",
+        method="POST",
+        path="/p",
+        query={},
+        request_body={"a": 1},
+        status=204,
+        headers={},
+        body=None,
+    )
+
+    assert json.loads(json.dumps(document)) == document
+
+
+COMPLETE = {
+    "SWO_RECORD_JIRA_SITE": "https://acme.atlassian.net",
+    "SWO_RECORD_JIRA_EMAIL": "bot@acme.example",
+    "SWO_RECORD_JIRA_TOKEN": "t0ken",
+    "SWO_RECORD_GITHUB_TOKEN": "g0ken",
+    "SWO_RECORD_GITHUB_REPOSITORY": "acme-dev/acme-sandbox",
+}
+
+
+def test_the_script_stops_naming_the_missing_variables_and_never_a_value(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    environ = {**COMPLETE, "SWO_RECORD_JIRA_TOKEN": ""}
+
+    status = main(["--raw", str(tmp_path)], environ)
+
+    captured = capsys.readouterr()
+    assert (status, captured.out, captured.err) == (
+        2,
+        "",
+        "missing from the environment: SWO_RECORD_JIRA_TOKEN\n",
+    )
+
+
+def test_the_script_refuses_to_keep_the_raw_answers_inside_the_repository(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = main(["--raw", str(SCRIPT.parent / "raw")], COMPLETE)
+
+    assert (status, capsys.readouterr().err) == (2, "--raw must lie outside the repository\n")
+
+
+def test_an_answer_with_another_status_than_expected_stops_the_recording() -> None:
+    def refuse(request: Any) -> Any:
+        return Response(403, {}, {"errorMessages": ["No."]})
+
+    recorder = Recorder(jira=refuse, github=refuse, github_unauthenticated=refuse)
+
+    with pytest.raises(RecordingError) as raised:
+        recorder.read("jira", "project-test", Request("GET", "/rest/api/3/project/TEST"), "n")
+
+    assert (str(raised.value), recorder.recordings) == (
+        "project-test: GET /rest/api/3/project/TEST answered 403, 200 expected",
+        [],
+    )
+
+
+def test_an_answer_read_to_prepare_the_next_one_is_not_kept() -> None:
+    def answer(request: Any) -> Any:
+        return Response(200, {}, {})
+
+    recorder = Recorder(jira=answer, github=answer, github_unauthenticated=answer)
+
+    recorder.read("jira", "unused", Request("GET", "/x"), "", keep=False)
+
+    assert recorder.recordings == []
+
+
+LEXORANK = "com.pyxis.greenhopper.jira:gh-lexo-rank"
+OFFERED = {"Ready": ("3", "Start"), "In Progress": ("4", "Block"), "Blocked": ("6", "Unblock")}
+AFTER = {"3": "In Progress", "4": "Blocked", "6": "Ready"}
+
+
+class FakeJira:
+    """The few answers of a Jira site that the recording reads, with an issue to move."""
+
+    def __init__(
+        self, mover: str = "Ready", project: str = "TEST", refuse_comment: bool = False
+    ) -> None:
+        self.status = mover
+        self.project = project
+        self.refuse_comment = refuse_comment
+        self.sent: list[Any] = []
+
+    def __call__(self, request: Any) -> Any:
+        path = request.path
+        if request.method == "POST":
+            self.sent.append(request)
+        if path.endswith("/issue/TEST-6/transitions") and request.method == "POST":
+            self.status = AFTER[request.body["transition"]["id"]]
+            return Response(204, {}, None)
+        if path.endswith("/comment"):
+            if self.refuse_comment:
+                return Response(403, {}, {"errorMessages": ["No."]})
+            return Response(201, {}, {"id": "1"})
+        if path.endswith("/transitions"):
+            identifier, name = OFFERED[self.status]
+            return Response(200, {}, {"transitions": [{"id": identifier, "name": name}]})
+        if path.endswith("/issue/TEST-99") or "/NOPE" in path:
+            return Response(404, {}, {"errorMessages": ["No."]})
+        if path.endswith("/workflowscheme/project") or path.endswith("/workflows"):
+            return Response(403, {}, {"errorMessages": ["No."]})
+        if path.endswith("/search/jql"):
+            return Response(200, {}, self.search(request.body))
+        if path.endswith("/field"):
+            return Response(
+                200, {}, [{"id": "summary"}, {"id": "rank", "schema": {"custom": LEXORANK}}]
+            )
+        if path.endswith("/issue/TEST-6"):
+            return Response(200, {}, {"fields": {"status": {"name": self.status}}})
+        return Response(200, {}, {"id": "10036", "key": self.project})
+
+    @staticmethod
+    def search(body: Any) -> Any:
+        if 'issuetype = "Epic"' not in body["jql"]:
+            return {"issues": []}
+        epics = {"TEST-3": ["M2"], "TEST-1": ["M1"]}
+        issues = [{"key": key, "fields": {"labels": labels}} for key, labels in epics.items()]
+        if body["maxResults"] == 100:
+            return {"issues": issues}
+        pages = {None: (issues[:1], "a"), "a": (issues[1:], "b"), "b": ([], None)}
+        held, token = pages[body.get("nextPageToken")]
+        return {"issues": held, **({"nextPageToken": token} if token else {})}
+
+
+class FakeGithub:
+    def __init__(self, unauthenticated: bool = False) -> None:
+        self.unauthenticated = unauthenticated
+        self.requests: list[Any] = []
+
+    def __call__(self, request: Any) -> Any:
+        self.requests.append(request)
+        if self.unauthenticated:
+            return Response(401, {}, {"message": "Bad credentials"})
+        if "/hidden/" in request.path:
+            return Response(404, {}, {"message": "Not Found"})
+        return Response(200, {"Link": '<x>; rel="next"'}, [])
+
+
+def recorder_of(jira: FakeJira, github: FakeGithub, refused: FakeGithub) -> Any:
+    return Recorder(jira=jira, github=github, github_unauthenticated=refused)
+
+
+def test_the_jira_reads_are_recorded_under_the_names_of_the_fixtures_in_order() -> None:
+    recorder = recorder_of(FakeJira(), FakeGithub(), FakeGithub(True))
+
+    record_jira(recorder)
+
+    assert [recording.name for recording in recorder.recordings] == [
+        "project-test",
+        "project-test-statuses",
+        "issuelinktype",
+        "field-rank",
+        "search-epics-test",
+        "search-epics-test-first-page",
+        "search-epics-test-second-page",
+        "search-epics-test-third-page",
+        "search-tickets-test",
+        "search-tickets-test-m2",
+        "search-blockers-test",
+        "issue-test-2-in-review",
+        "transitions-test-2-in-review",
+        "issue-test-7-backlog",
+        "changelog-test-2-from-the-second-entry",
+        "issue-test-99-unknown",
+        "project-unknown",
+        "project-unknown-statuses",
+        "workflowscheme-project-test-forbidden",
+        "workflows-test-forbidden",
+        "issue-test-6-ready",
+        "transitions-test-6-ready",
+        "transition-test-6-start",
+        "issue-test-6-in-progress",
+        "comment-test-6-posted",
+    ]
+
+
+def test_the_task_searches_use_the_rank_field_of_the_site_and_the_labelled_epics() -> None:
+    recorder = recorder_of(FakeJira(), FakeGithub(), FakeGithub(True))
+
+    record_jira(recorder)
+
+    searches = {
+        recording.name: recording.request.body
+        for recording in recorder.recordings
+        if recording.request.path.endswith("/search/jql")
+    }
+    assert (
+        searches["search-tickets-test"],
+        searches["search-blockers-test"],
+        searches["search-epics-test-third-page"]["nextPageToken"],
+    ) == (
+        {
+            "jql": 'project = "TEST" AND issuetype = "Task" AND parent in (TEST-3, TEST-1)'
+            " ORDER BY Rank ASC",
+            "fields": ["status", "issuelinks", "created", "parent", "rank"],
+            "maxResults": 100,
+            "expand": "changelog",
+        },
+        {"jql": "key in (TEST-2)", "fields": ["status", "parent"], "maxResults": 100},
+        "b",
+    )
+
+
+def test_the_issue_that_is_moved_and_commented_is_put_back_in_ready() -> None:
+    jira = FakeJira()
+
+    record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (jira.status, [sent.path.rsplit("/", 1)[1] for sent in jira.sent[-4:]]) == (
+        "Ready",
+        ["transitions", "comment", "transitions", "transitions"],
+    )
+
+
+def test_an_issue_to_move_that_is_not_ready_stops_the_recording_before_any_write() -> None:
+    jira = FakeJira(mover="Blocked")
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (str(raised.value), [sent.path for sent in jira.sent if "TEST-6" in sent.path]) == (
+        "TEST-6 must be in Ready to be moved",
+        [],
+    )
+
+
+def test_the_pull_requests_of_each_branch_are_listed_and_a_refused_token_is_used_once() -> None:
+    github, refused = FakeGithub(), FakeGithub(True)
+    recorder = recorder_of(FakeJira(), github, refused)
+
+    record_github(recorder, "acme-dev/acme-sandbox")
+
+    assert (
+        [r.query["head"] for r in github.requests],
+        [r.query for r in github.requests[6:8]],
+        [r.path for r in refused.requests],
+        [recording.name for recording in recorder.recordings],
+    ) == (
+        [
+            "acme-dev:milestone-m1",
+            "acme-dev:milestone-m2",
+            "acme-dev:milestone-m3",
+            "acme-dev:milestone-m4",
+            "acme-dev:milestone-m5",
+            "acme-dev:milestone-m9",
+            "acme-dev:milestone-m4",
+            "acme-dev:milestone-m4",
+            "acme-dev:milestone-m2",
+        ],
+        [
+            {
+                "state": "all",
+                "head": "acme-dev:milestone-m4",
+                "per_page": "1",
+                "page": page,
+                "sort": "created",
+                "direction": "asc",
+            }
+            for page in ("1", "2")
+        ],
+        ["/repos/acme-dev/acme-sandbox/pulls"],
+        [
+            "pulls-merged",
+            "pulls-open",
+            "pulls-closed-without-merge",
+            "pulls-merged-and-open",
+            "pulls-closed-and-open",
+            "pulls-none",
+            "pulls-merged-and-open-paged-1",
+            "pulls-merged-and-open-paged-2",
+            "pulls-not-found",
+            "pulls-unauthorized",
+        ],
+    )
+
+
+def test_the_raw_answers_keep_the_real_values_and_the_fixtures_hold_none(
+    tmp_path: Path,
+) -> None:
+    class Located(FakeJira):
+        def __call__(self, request: Any) -> Any:
+            answer = super().__call__(request)
+            if request.path.endswith("/issueLinkType"):
+                return Response(
+                    200, {}, {"self": "https://acme.atlassian.net/x", "mail": "bot@acme.example"}
+                )
+            return answer
+
+    raw, fixtures = tmp_path / "raw", tmp_path / "fixtures"
+    recorder = recorder_of(Located(), FakeGithub(), FakeGithub(True))
+
+    status = run(recorder, ORIGIN, raw, fixtures, "2026-10-30")
+
+    kept = json.loads((raw / "jira" / "issuelinktype.json").read_text(encoding="utf-8"))
+    written = json.loads((fixtures / "jira" / "issuelinktype.json").read_text(encoding="utf-8"))
+    assert (
+        status,
+        kept["response"]["body"],
+        written["response"]["body"],
+        written["recorded_on"],
+    ) == (
+        0,
+        {"self": "https://acme.atlassian.net/x", "mail": "bot@acme.example"},
+        {"self": "https://example.atlassian.net/x", "mail": "service@example.org"},
+        "2026-10-30",
+    )
+
+
+def test_a_failed_recording_writes_no_fixture(tmp_path: Path) -> None:
+    recorder = recorder_of(FakeJira(mover="Blocked"), FakeGithub(), FakeGithub(True))
+
+    status = run(recorder, ORIGIN, tmp_path / "raw", tmp_path / "fixtures", "2026-10-30")
+
+    assert (status, sorted(path.name for path in tmp_path.iterdir())) == (1, ["raw"])
+
+
+class Echo(BaseHTTPRequestHandler):
+    def _answer(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        received = self.rfile.read(length).decode()
+        if self.path.startswith("/text"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"not json")
+            return
+        if self.path.startswith("/empty"):
+            self.send_response(204)
+            self.end_headers()
+            return
+        status = 404 if self.path.startswith("/missing") else 200
+        body = json.dumps(
+            {
+                "method": self.command,
+                "path": self.path,
+                "authorization": self.headers.get("Authorization"),
+                "content_type": self.headers.get("Content-Type"),
+                "body": received,
+            }
+        ).encode()
+        self.send_response(status)
+        self.send_header("Link", "<next>")
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def base() -> Iterator[str]:
+    server = HTTPServer(("127.0.0.1", 0), Echo)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def test_a_get_sends_its_query_and_headers_and_a_post_its_json_body(base: str) -> None:
+    send = http_transport(base, {"Authorization": "Bearer x"})
+
+    got = send(Request("GET", "/a", {"b": "1 2"}))
+    posted = send(Request("POST", "/a", body={"k": [1]}))
+
+    assert (got.status, got.headers["Link"], got.body, posted.body) == (
+        200,
+        "<next>",
+        {
+            "method": "GET",
+            "path": "/a?b=1+2",
+            "authorization": "Bearer x",
+            "content_type": None,
+            "body": "",
+        },
+        {
+            "method": "POST",
+            "path": "/a",
+            "authorization": "Bearer x",
+            "content_type": "application/json",
+            "body": '{"k": [1]}',
+        },
+    )
+
+
+def test_a_refusal_is_an_answer_and_an_empty_body_is_none(base: str) -> None:
+    send = http_transport(base, {})
+
+    refused = send(Request("GET", "/missing"))
+    empty = send(Request("POST", "/empty"))
+
+    assert (refused.status, refused.body["path"], empty.status, empty.body) == (
+        404,
+        "/missing",
+        204,
+        None,
+    )
+
+
+def test_a_real_value_left_after_sanitising_refuses_the_whole_build() -> None:
+    """The name is replaced where it is written as learned; another case of it is not."""
+    answer = Response(200, {}, {**person(ACCOUNT, "Bot"), "note": "BOT"})
+    recorder = recorder_of(FakeJira(), FakeGithub(), FakeGithub(True))
+    recorder.recordings.append(
+        Recording("jira", "user-test", "n", Request("GET", "/rest/api/3/myself"), answer)
+    )
+
+    with pytest.raises(RecordingError) as raised:
+        build(recorder.recordings, ORIGIN, "2026-10-30")
+
+    assert str(raised.value) == "user-test: 1 real value(s) left after sanitising"
+
+
+REPOSITORY_ID = 2200300400
+PULL_ID = 6100700800
+
+
+def test_the_ids_and_node_ids_of_pull_requests_and_repositories_are_replaced_with_their_links() -> (
+    None
+):
+    pull = {
+        "id": PULL_ID,
+        "node_id": "PR_kwDOabcdefM8AAAAB",
+        "head": {
+            "repo": {
+                "id": REPOSITORY_ID,
+                "node_id": "R_kgDOabcdefg",
+                "full_name": "acme-dev/acme-sandbox",
+            }
+        },
+    }
+    link = {"link": f"<https://api.github.com/repositories/{REPOSITORY_ID}/pulls?page=2>"}
+
+    cleaned_pull, cleaned_link = cleaned(pull, link)
+
+    assert (cleaned_pull, cleaned_link) == (
+        {
+            "id": 1,
+            "node_id": "NODE-1",
+            "head": {"repo": {"id": 2, "node_id": "NODE-2", "full_name": "example-org/alpha"}},
+        },
+        {"link": "<https://api.github.com/repositories/2/pulls?page=2>"},
+    )
+
+
+def test_a_number_is_replaced_only_as_a_whole_not_inside_a_hash_or_a_longer_number() -> None:
+    user = {"login": "someone", "id": 4100, "node_id": "U_x"}
+    other = {"sha": "ab4100cd", "count": 41001, "avatar": "https://h/u/4100?v=4"}
+
+    [_, cleaned_other] = cleaned(user, other)
+
+    assert cleaned_other == {"sha": "ab4100cd", "count": 41001, "avatar": "https://h/u/1?v=4"}
+
+
+def test_the_ids_left_in_a_document_are_reported_as_leaks() -> None:
+    rules = discover([{"id": REPOSITORY_ID, "node_id": "R_kgDOabcdefg"}], ORIGIN)
+
+    still = {"link": f"/repositories/{REPOSITORY_ID}/pulls", "node": "R_kgDOabcdefg"}
+
+    assert leaks(still, rules) == [str(REPOSITORY_ID), "R_kgDOabcdefg"]
+
+
+def test_the_site_name_is_replaced_as_a_word_and_not_inside_another_word() -> None:
+    [document] = cleaned({"a": "the Acme team", "b": "acmeish"})
+
+    assert document == {"a": "the example team", "b": "acmeish"}
+
+
+def test_a_site_name_that_is_part_of_the_placeholders_is_refused() -> None:
+    origin = Origin(host="example.atlassian.net", email="a@b.c", owner="o", repository="r")
+
+    with pytest.raises(RecordingError) as raised:
+        discover([], origin)
+
+    assert str(raised.value) == 'the site name "example" is part of the placeholders'
+
+
+def test_a_failure_after_the_start_puts_the_issue_back_in_ready() -> None:
+    jira = FakeJira(refuse_comment=True)
+
+    with pytest.raises(RecordingError):
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert jira.status == "Ready"
+
+
+def test_the_raw_answers_collected_are_kept_when_the_recording_fails(tmp_path: Path) -> None:
+    recorder = recorder_of(FakeJira(refuse_comment=True), FakeGithub(), FakeGithub(True))
+
+    status = run(recorder, ORIGIN, tmp_path / "raw", tmp_path / "fixtures", "2026-10-30")
+
+    assert (status, (tmp_path / "raw" / "jira" / "issue-test-6-in-progress.json").exists()) == (
+        1,
+        True,
+    )
+    assert not (tmp_path / "fixtures").exists()
+
+
+def test_a_project_read_that_is_not_the_throwaway_project_stops_before_any_write() -> None:
+    jira = FakeJira(project="REAL")
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (str(raised.value), jira.sent) == (
+        "the project read is not TEST: nothing is written",
+        [],
+    )
+
+
+def test_an_answer_that_is_not_json_and_a_connection_refused_are_recording_errors(
+    base: str,
+) -> None:
+    send = http_transport(base, {})
+    refused = http_transport("http://127.0.0.1:1", {})
+
+    with pytest.raises(RecordingError) as not_json:
+        send(Request("GET", "/text"))
+    with pytest.raises(RecordingError) as unreachable:
+        refused(Request("GET", "/a"))
+
+    assert (str(not_json.value), str(unreachable.value)) == (
+        "GET /text: no usable answer (JSONDecodeError)",
+        "GET /a: no usable answer (URLError)",
+    )
+
+
+def write(path: Path, document: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def raw_answer(body: Any) -> dict[str, Any]:
+    return {
+        "request": {"method": "GET", "path": "/p", "query": {}, "body": None},
+        "response": {"status": 200, "headers": {}, "body": body},
+    }
+
+
+def test_resanitising_rebuilds_the_recorded_fixtures_and_keeps_their_note_and_date(
+    tmp_path: Path,
+) -> None:
+    raw, fixtures = tmp_path / "raw", tmp_path / "fixtures"
+    real = {"self": "https://acme.atlassian.net/x", "id": 77, "node_id": "N_abcdef"}
+    write(raw / "jira" / "one.json", raw_answer(real))
+    write(
+        fixtures / "jira" / "one.json",
+        {"origin": "recorded", "recorded_on": "2026-01-02", "note": "Kept note."},
+    )
+    handwritten = {"origin": "handwritten", "note": "Why."}
+    write(fixtures / "jira" / "two.json", handwritten)
+
+    status = resanitise(raw, fixtures, ORIGIN)
+
+    rebuilt = json.loads((fixtures / "jira" / "one.json").read_text(encoding="utf-8"))
+    assert (status, rebuilt["recorded_on"], rebuilt["note"], rebuilt["response"]["body"]) == (
+        0,
+        "2026-01-02",
+        "Kept note.",
+        {"self": "https://example.atlassian.net/x", "id": 1, "node_id": "NODE-1"},
+    )
+    assert json.loads((fixtures / "jira" / "two.json").read_text(encoding="utf-8")) == handwritten
+
+
+def test_resanitising_names_a_recorded_fixture_that_has_no_raw_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        tmp_path / "fixtures" / "jira" / "one.json",
+        {"origin": "recorded", "recorded_on": "2026-01-02", "note": "n"},
+    )
+
+    status = resanitise(tmp_path / "raw", tmp_path / "fixtures", ORIGIN)
+
+    assert (status, capsys.readouterr().err) == (1, "no raw answer for jira/one.json\n")
