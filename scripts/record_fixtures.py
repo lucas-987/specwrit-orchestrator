@@ -702,6 +702,18 @@ def build(recordings: Sequence[Recording], origin: Origin, today: str) -> dict[s
     return result
 
 
+def origin_from(environ: Mapping[str, str]) -> Origin:
+    """What is real, from the environment: the host of the site, the e-mail, the owner and the
+    name of the repository."""
+    repository = environ["SWO_RECORD_GITHUB_REPOSITORY"]
+    return Origin(
+        host=urllib.parse.urlparse(environ["SWO_RECORD_JIRA_SITE"]).netloc,
+        email=environ["SWO_RECORD_JIRA_EMAIL"],
+        owner=repository.partition("/")[0],
+        repository=repository.partition("/")[2],
+    )
+
+
 def _basic(email: str, token: str) -> str:
     return "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
 
@@ -730,13 +742,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] = os.envi
         print("--raw must lie outside the repository", file=sys.stderr)
         return 2
     site = environ["SWO_RECORD_JIRA_SITE"].rstrip("/")
-    repository = environ["SWO_RECORD_GITHUB_REPOSITORY"]
-    origin = Origin(
-        host=urllib.parse.urlparse(site).netloc,
-        email=environ["SWO_RECORD_JIRA_EMAIL"],
-        owner=repository.partition("/")[0],
-        repository=repository.partition("/")[2],
-    )
+    origin = origin_from(environ)
     if arguments.resanitise:
         return resanitise(raw, arguments.fixtures, origin)
     github_headers = {

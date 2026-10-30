@@ -31,6 +31,8 @@ run = _module.run
 build = _module.build
 Recording = _module.Recording
 resanitise = _module.resanitise
+origin_from = _module.origin_from
+_basic = _module._basic
 http_transport = _module.http_transport
 
 ORIGIN = Origin(
@@ -343,9 +345,18 @@ class FakeJira:
     """The few answers of a Jira site that the recording reads, with an issue to move."""
 
     def __init__(
-        self, mover: str = "Ready", project: str = "TEST", refuse_comment: bool = False
+        self,
+        mover: str = "Ready",
+        project: str = "TEST",
+        refuse_comment: bool = False,
+        refuse_start: bool = False,
+        start_leads_to: str = "In Progress",
+        offers_no: str | None = None,
     ) -> None:
         self.status = mover
+        self.refuse_start = refuse_start
+        self.start_leads_to = start_leads_to
+        self.offers_no = offers_no
         self.project = project
         self.refuse_comment = refuse_comment
         self.sent: list[Any] = []
@@ -355,14 +366,19 @@ class FakeJira:
         if request.method == "POST":
             self.sent.append(request)
         if path.endswith("/issue/TEST-6/transitions") and request.method == "POST":
-            self.status = AFTER[request.body["transition"]["id"]]
+            if self.refuse_start and request.body["transition"]["id"] == "3":
+                return Response(500, {}, None)
+            identifier = request.body["transition"]["id"]
+            self.status = self.start_leads_to if identifier == "3" else AFTER[identifier]
             return Response(204, {}, None)
         if path.endswith("/comment"):
             if self.refuse_comment:
                 return Response(403, {}, {"errorMessages": ["No."]})
             return Response(201, {}, {"id": "1"})
         if path.endswith("/transitions"):
-            identifier, name = OFFERED[self.status]
+            identifier, name = OFFERED.get(self.status, ("9", "Other"))
+            if name == self.offers_no:
+                return Response(200, {}, {"transitions": []})
             return Response(200, {}, {"transitions": [{"id": identifier, "name": name}]})
         if path.endswith("/issue/TEST-99") or "/NOPE" in path:
             return Response(404, {}, {"errorMessages": ["No."]})
@@ -703,6 +719,7 @@ def test_the_ids_and_node_ids_of_pull_requests_and_repositories_are_replaced_wit
     link = {"link": f"<https://api.github.com/repositories/{REPOSITORY_ID}/pulls?page=2>"}
 
     cleaned_pull, cleaned_link = cleaned(pull, link)
+    rules = discover([pull, link], ORIGIN)
 
     assert (cleaned_pull, cleaned_link) == (
         {
@@ -712,6 +729,7 @@ def test_the_ids_and_node_ids_of_pull_requests_and_repositories_are_replaced_wit
         },
         {"link": "<https://api.github.com/repositories/2/pulls?page=2>"},
     )
+    assert leaks([cleaned_pull, cleaned_link], rules) == []
 
 
 def test_a_number_is_replaced_only_as_a_whole_not_inside_a_hash_or_a_longer_number() -> None:
@@ -749,10 +767,13 @@ def test_a_site_name_that_is_part_of_the_placeholders_is_refused() -> None:
 def test_a_failure_after_the_start_puts_the_issue_back_in_ready() -> None:
     jira = FakeJira(refuse_comment=True)
 
-    with pytest.raises(RecordingError):
+    with pytest.raises(RecordingError) as raised:
         record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
 
-    assert jira.status == "Ready"
+    assert (str(raised.value), jira.status) == (
+        "comment-test-6-posted: POST /rest/api/3/issue/TEST-6/comment answered 403, 201 expected",
+        "Ready",
+    )
 
 
 def test_the_raw_answers_collected_are_kept_when_the_recording_fails(tmp_path: Path) -> None:
@@ -844,3 +865,161 @@ def test_resanitising_names_a_recorded_fixture_that_has_no_raw_answer(
     status = resanitise(tmp_path / "raw", tmp_path / "fixtures", ORIGIN)
 
     assert (status, capsys.readouterr().err) == (1, "no raw answer for jira/one.json\n")
+
+
+def transitions_sent(jira: FakeJira) -> list[str]:
+    return [
+        sent.body["transition"]["id"] for sent in jira.sent if "transition" in (sent.body or {})
+    ]
+
+
+def test_a_start_that_fails_leaves_the_issue_alone_and_sends_nothing_more() -> None:
+    jira = FakeJira(refuse_start=True)
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (str(raised.value), transitions_sent(jira), jira.status) == (
+        "transition-test-6-start: POST /rest/api/3/issue/TEST-6/transitions answered 500, "
+        "204 expected",
+        ["3"],
+        "Ready",
+    )
+
+
+def test_an_issue_left_in_a_state_the_script_cannot_leave_is_named_for_a_manual_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restore error replaces the one that led to it, which stays its context."""
+    monkeypatch.setattr(_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(_module, "SETTLE_TRIES", 2)
+    jira = FakeJira(start_leads_to="Done")
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (str(raised.value), str(raised.value.__context__), jira.status) == (
+        "TEST-6 is in 'Done': put it back in Ready by hand",
+        "TEST-6 did not reach 'In Progress'",
+        "Done",
+    )
+
+
+def test_a_transition_the_issue_does_not_offer_when_it_is_put_back_is_named() -> None:
+    jira = FakeJira(refuse_comment=True, offers_no="Block")
+
+    with pytest.raises(RecordingError) as raised:
+        record_jira(recorder_of(jira, FakeGithub(), FakeGithub(True)))
+
+    assert (str(raised.value), jira.status) == (
+        "TEST-6 does not offer 'Block'",
+        "In Progress",
+    )
+
+
+def leaking(body_note: str = "BOT") -> Any:
+    class Leaking(FakeJira):
+        def __call__(self, request: Any) -> Any:
+            if request.path.endswith("/issueLinkType"):
+                return Response(200, {}, {**person(ACCOUNT, "Bot"), "note": body_note})
+            return super().__call__(request)
+
+    return Leaking()
+
+
+def test_a_real_value_left_stops_a_run_before_any_fixture_is_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = recorder_of(leaking(), FakeGithub(), FakeGithub(True))
+
+    status = run(recorder, ORIGIN, tmp_path / "raw", tmp_path / "fixtures", "2026-10-30")
+
+    assert (status, capsys.readouterr().err, (tmp_path / "fixtures").exists()) == (
+        1,
+        "issuelinktype: 1 real value(s) left after sanitising\n",
+        False,
+    )
+
+
+def test_a_real_value_left_stops_a_resanitising_and_changes_no_fixture(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw, fixtures = tmp_path / "raw", tmp_path / "fixtures"
+    write(raw / "jira" / "one.json", raw_answer({**person(ACCOUNT, "Bot"), "note": "BOT"}))
+    old = {"origin": "recorded", "recorded_on": "2026-01-02", "note": "Kept note."}
+    write(fixtures / "jira" / "one.json", old)
+
+    status = resanitise(raw, fixtures, ORIGIN)
+
+    assert (
+        status,
+        capsys.readouterr().err,
+        json.loads((fixtures / "jira" / "one.json").read_text(encoding="utf-8")),
+    ) == (1, "one: 1 real value(s) left after sanitising\n", old)
+
+
+@pytest.mark.parametrize(
+    ("site", "repository", "expected"),
+    [
+        pytest.param(
+            "https://acme.atlassian.net/",
+            "acme-dev/acme-sandbox",
+            Origin("acme.atlassian.net", "bot@acme.example", "acme-dev", "acme-sandbox"),
+            id="trailing-slash",
+        ),
+        pytest.param(
+            "https://acme.atlassian.net/jira",
+            "acme-dev/acme-sandbox",
+            Origin("acme.atlassian.net", "bot@acme.example", "acme-dev", "acme-sandbox"),
+            id="site-with-a-path",
+        ),
+        pytest.param(
+            "https://acme.atlassian.net",
+            "acme-dev",
+            Origin("acme.atlassian.net", "bot@acme.example", "acme-dev", ""),
+            id="repository-without-a-slash",
+        ),
+    ],
+)
+def test_the_origin_is_the_host_of_the_site_the_e_mail_and_the_owner_and_name_of_the_repository(
+    site: str, repository: str, expected: Any
+) -> None:
+    environ = {
+        **COMPLETE,
+        "SWO_RECORD_JIRA_SITE": site,
+        "SWO_RECORD_GITHUB_REPOSITORY": repository,
+    }
+
+    assert origin_from(environ) == expected
+
+
+def test_the_resanitise_flag_rebuilds_the_fixtures_without_any_request(tmp_path: Path) -> None:
+    raw, fixtures = tmp_path / "raw", tmp_path / "fixtures"
+    write(raw / "jira" / "one.json", raw_answer({"self": "https://acme.atlassian.net/x"}))
+    write(
+        fixtures / "jira" / "one.json",
+        {"origin": "recorded", "recorded_on": "2026-01-02", "note": "n"},
+    )
+    environ = {**COMPLETE, "SWO_RECORD_JIRA_SITE": "https://acme.atlassian.net/"}
+
+    status = main(["--raw", str(raw), "--fixtures", str(fixtures), "--resanitise"], environ)
+
+    rebuilt = json.loads((fixtures / "jira" / "one.json").read_text(encoding="utf-8"))
+    assert (status, rebuilt["response"]["body"]) == (0, {"self": "https://example.atlassian.net/x"})
+
+
+def test_the_basic_header_is_the_encoded_e_mail_and_token() -> None:
+    assert _basic("bot@acme.example", "t0ken") == "Basic Ym90QGFjbWUuZXhhbXBsZTp0MGtlbg=="
+
+
+def test_the_same_user_in_two_places_is_reported_once_when_it_leaks() -> None:
+    user = {"login": "someone", "id": 4100, "node_id": "U_abcdef"}
+    rules = discover([user, {"again": user}], ORIGIN)
+
+    assert leaks({"left": user}, rules) == ["4100", "U_abcdef", "someone"]
+
+
+def test_an_account_without_a_display_name_is_still_replaced() -> None:
+    [document] = cleaned({"accountId": ACCOUNT})
+
+    assert document == {"accountId": "account-1"}

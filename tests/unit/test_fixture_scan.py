@@ -17,6 +17,12 @@ def test_a_document_with_placeholders_only_is_clean() -> None:
         "emailAddress": "service@example.org",
         "other": "person-2@example.org",
         "ssh": "git@github.com:example-org/alpha.git",
+        "repo": {
+            "id": 3,
+            "node_id": "NODE-3",
+            "owner": {"login": "user-2", "id": 2, "node_id": "NODE-2"},
+        },
+        "link": "<https://api.github.com/repositories/3/pulls>",
     }
 
     assert scan(document, JIRA_HOSTS | GITHUB_HOSTS) == CLEAN
@@ -53,6 +59,24 @@ def test_a_document_with_placeholders_only_is_clean() -> None:
             "account ids",
             ["5b10a2844c20165700ede210"],
             id="legacy-account-id",
+        ),
+        pytest.param(
+            {"id": 4, "node_id": "R_kgDOxxxxxxx"},
+            "ids",
+            ["node_id R_kgDOxxxxxxx"],
+            id="node-id-not-the-placeholder",
+        ),
+        pytest.param(
+            {"user": {"login": "somebody", "id": 3, "node_id": "NODE-3"}},
+            "ids",
+            ["login somebody"],
+            id="login",
+        ),
+        pytest.param(
+            {"link": "</repositories/1234567890/pulls>"},
+            "ids",
+            ["repositories/1234567890"],
+            id="repository-in-a-link",
         ),
         pytest.param({"token": "ATATT3xFfGF0"}, "tokens", ["ATATT"], id="atlassian-token"),
         pytest.param({"token": "ghp_" + "a" * 36}, "tokens", ["ghp_"], id="github-token"),
