@@ -650,7 +650,7 @@ async def test_audit_persists_redacted_body_and_null_for_bad_json(
             async with client.post(
                 "http://localhost/v1/projects/alpha/pause", json={"reason": "secret"}
             ) as response:
-                assert response.status == 404
+                assert response.status == 200
             async with client.post(
                 "http://localhost/v1/projects/alpha/pause",
                 data="bad",
@@ -661,7 +661,7 @@ async def test_audit_persists_redacted_body_and_null_for_bad_json(
             assert conn.execute(
                 "SELECT body_json, status, result FROM audit ORDER BY id"
             ).fetchall() == [
-                ('{"reason":"[redacted]"}', 404, "not_found"),
+                ('{"reason":"[redacted]"}', 200, "ok"),
                 (None, 400, "invalid_body"),
             ]
     finally:

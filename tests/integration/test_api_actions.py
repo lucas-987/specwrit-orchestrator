@@ -1,8 +1,11 @@
 """The operator's actions on a running daemon: pause, resume, stop, release, kill switch."""
 
 import asyncio
+import gc
+import logging
+import os
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -20,7 +23,7 @@ from orchestrator.core.model.workflow import WorkflowState
 from orchestrator.core.ports.engine import Container, ContainerRole, EngineUnavailable
 from orchestrator.core.ports.tracker import TrackedMilestone
 from orchestrator.daemon.daemon import DaemonStopping
-from support.daemon import INTERVAL, HeldEngine, Rig, a_rig, actions_of, until
+from support.daemon import INTERVAL, HeldEngine, Rig, a_rig, actions_of, events, until
 from support.fakes import FakeTracker, Stopped
 from support.maintenance_api import response_errors
 from support.reconcile_once import ALPHA, READY_SINCE, a_ticket, with_ready_ticket
@@ -99,6 +102,19 @@ def audited(rig: Rig) -> list[tuple[Any, ...]]:
 # --- pause
 
 
+def a_manual_pause(rig: Rig) -> None:
+    with rig.store() as store:
+        store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=SINCE, reason="maintenance"))
+
+
+def a_usage_limit_pause(rig: Rig) -> None:
+    with rig.store() as store:
+        store.set_pause(
+            ALPHA,
+            Pause(cause=PauseCause.USAGE_LIMIT, since=SINCE, until=RESET, reason="limit reached"),
+        )
+
+
 async def test_pausing_a_project_pauses_it_for_the_operator_with_the_reason_given(
     tmp_path: Path, minimal_toml: str
 ) -> None:
@@ -129,26 +145,26 @@ async def test_pausing_without_a_body_leaves_the_reason_empty(
     assert (pause.cause, pause.until, pause.reason) == (PauseCause.MANUAL, None, None)
 
 
-async def test_a_manual_pause_replaces_a_usage_limit_pause(
-    tmp_path: Path, minimal_toml: str
+@pytest.mark.parametrize("given", [a_manual_pause, a_usage_limit_pause], ids=["manual", "usage"])
+async def test_a_manual_pause_replaces_the_pause_there_is(
+    tmp_path: Path, minimal_toml: str, given: Callable[[Rig], None]
 ) -> None:
     rig = a_rig(tmp_path, minimal_toml)
-    with rig.store() as store:
-        store.set_pause(
-            ALPHA,
-            Pause(cause=PauseCause.USAGE_LIMIT, since=SINCE, until=RESET, reason="limit reached"),
-        )
+    given(rig)
     async with serving(rig):
-        status, _ = await post(rig, "/v1/projects/alpha/pause", json={"reason": "maintenance"})
+        status, body = await post(rig, "/v1/projects/alpha/pause", json={"reason": "again"})
         pause = paused(rig)
 
-    assert status == 200
+    assert (status, valid("/v1/projects/alpha/pause", status, body)) == (
+        200,
+        {"project": "alpha", "paused": True},
+    )
     assert pause is not None
     assert (pause.cause, pause.since, pause.until, pause.reason) == (
         PauseCause.MANUAL,
         rig.clock.now(),
         None,
-        "maintenance",
+        "again",
     )
 
 
@@ -162,22 +178,6 @@ async def test_pausing_an_unknown_project_is_refused_as_not_found(
         404,
         {"error": "not_found", "message": "no project beta", "details": {}},
     )
-
-
-async def test_a_pause_body_with_an_unknown_field_is_refused_and_changes_nothing(
-    tmp_path: Path, minimal_toml: str
-) -> None:
-    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
-        status, body = await post(
-            rig, "/v1/projects/alpha/pause", json={"reason": "maintenance", "until": "tonight"}
-        )
-        pause = paused(rig)
-
-    assert (status, valid("/v1/projects/alpha/pause", status, body)) == (
-        400,
-        {"error": "invalid_body", "message": "Request is invalid", "details": {}},
-    )
-    assert pause is None
 
 
 @pytest.mark.scenario("M3-S16")
@@ -194,33 +194,114 @@ async def test_malformed_identifiers_are_refused_before_anything_is_done(
     tmp_path: Path, minimal_toml: str, path: str, template: str
 ) -> None:
     """Malformed identifiers are refused before anything is done."""
-    rig = a_rig(tmp_path, minimal_toml)
+    engine = HeldEngine()
+    engine.leave(runner_of_alpha_10())
+    rig = a_rig(tmp_path, minimal_toml, tracker=worked_tracker(), engine=engine)
+    with rig.store() as store:
+        store.put_hold(ALPHA, held(ALPHA_11))
+        store.save_attempt(ALPHA, first_attempt())
     async with serving(rig):
+        with rig.store() as store:
+            before = (store.pause(ALPHA), store.holds(ALPHA), store.attempts(ALPHA))
         status, body = await post(rig, path)
         with rig.store() as store:
-            changed = (store.pause(ALPHA), store.holds(ALPHA), store.attempts(ALPHA))
+            after = (store.pause(ALPHA), store.holds(ALPHA), store.attempts(ALPHA))
+        engine.release.set()
 
     assert (status, valid(path, status, body, template)) == (
         400,
         {"error": "invalid_parameter", "message": "Request is invalid", "details": {}},
     )
-    assert changed == (None, (), ())
+    assert (after, engine.stopped) == (before, [])
+    assert before[1:] == ((held(ALPHA_11),), (first_attempt(),))
+
+
+# --- the logs of pause and resume
+
+
+async def test_pausing_a_project_logs_a_manual_pause_with_no_end(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        await post(rig, "/v1/projects/alpha/pause", json={"reason": "maintenance"})
+
+    assert events(caplog, "project.paused", "project.resumed") == [
+        {
+            "level": "warning",
+            "event": "project.paused",
+            "project": "alpha",
+            "until": None,
+            "cause": "manual",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("given", "logged"),
+    [(a_manual_pause, True), (a_usage_limit_pause, True), (lambda rig: None, False)],
+    ids=["manual", "usage", "not-paused"],
+)
+async def test_resuming_a_project_logs_only_when_a_pause_was_lifted(
+    tmp_path: Path,
+    minimal_toml: str,
+    caplog: pytest.LogCaptureFixture,
+    given: Callable[[Rig], None],
+    logged: bool,
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    given(rig)
+    caplog.set_level(logging.INFO)
+    async with serving(rig):
+        await post(rig, "/v1/projects/alpha/resume")
+
+    assert events(caplog, "project.paused", "project.resumed") == (
+        [{"level": "info", "event": "project.resumed", "project": "alpha"}] if logged else []
+    )
+
+
+# --- bodies the contract refuses
+
+
+@pytest.mark.parametrize(
+    ("path", "kwargs"),
+    [
+        ("/v1/projects/alpha/pause", {"json": {"reason": "maintenance", "until": "tonight"}}),
+        ("/v1/projects/alpha/pause", {"json": {"reason": 5}}),
+        ("/v1/projects/alpha/pause", {"json": {"reason": None}}),
+        ("/v1/kill-switch", {"json": {"enabled": "yes"}}),
+        ("/v1/kill-switch", {"json": {}}),
+        ("/v1/kill-switch", {}),
+    ],
+    ids=[
+        "pause-extra-field",
+        "pause-reason-number",
+        "pause-reason-null",
+        "kill-wrong-type",
+        "kill-empty-object",
+        "kill-no-body",
+    ],
+)
+async def test_a_body_the_contract_refuses_is_answered_as_invalid_and_changes_nothing(
+    tmp_path: Path, minimal_toml: str, path: str, kwargs: dict[str, Any]
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, path, **kwargs)
+        pause = paused(rig)
+        switch = await call(rig, "GET", "/v1/kill-switch")
+
+    assert (status, valid(path, status, body)) == (
+        400,
+        {"error": "invalid_body", "message": "Request is invalid", "details": {}},
+    )
+    assert (pause, switch[0], valid_get("/v1/kill-switch", *switch)) == (
+        None,
+        200,
+        {"enabled": False},
+    )
 
 
 # --- resume
-
-
-def a_manual_pause(rig: Rig) -> None:
-    with rig.store() as store:
-        store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=SINCE, reason="maintenance"))
-
-
-def a_usage_limit_pause(rig: Rig) -> None:
-    with rig.store() as store:
-        store.set_pause(
-            ALPHA,
-            Pause(cause=PauseCause.USAGE_LIMIT, since=SINCE, until=RESET, reason="limit reached"),
-        )
 
 
 @pytest.mark.parametrize("given", [a_manual_pause, a_usage_limit_pause], ids=["manual", "usage"])
@@ -289,26 +370,14 @@ async def test_the_kill_switch_read_back_after_turning_it_on_and_off(
         {"enabled": True},
         {"enabled": False},
     ]
-    assert (on[0], read_on, off[0], read_off) == (
-        200,
-        (200, {"enabled": True}),
-        200,
-        (200, {"enabled": False}),
-    )
-
-
-async def test_a_kill_switch_body_of_the_wrong_type_is_refused_and_changes_nothing(
-    tmp_path: Path, minimal_toml: str
-) -> None:
-    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
-        status, body = await post(rig, "/v1/kill-switch", json={"enabled": "yes"})
-        read = await call(rig, "GET", "/v1/kill-switch")
-
-    assert (status, valid("/v1/kill-switch", status, body)) == (
-        400,
-        {"error": "invalid_body", "message": "Request is invalid", "details": {}},
-    )
-    assert read == (200, {"enabled": False})
+    assert (
+        on[0],
+        read_on[0],
+        valid_get("/v1/kill-switch", *read_on),
+        off[0],
+        read_off[0],
+        valid_get("/v1/kill-switch", *read_off),
+    ) == (200, 200, {"enabled": True}, 200, 200, {"enabled": False})
 
 
 @pytest.mark.scenario("M3-S06")
@@ -333,7 +402,7 @@ async def test_the_kill_switch_survives_a_restart(tmp_path: Path, minimal_toml: 
         rig.daemon.request_reconcile("alpha")
         await until(lambda: len(rig.engine.started) == 1)
 
-    assert read == (200, {"enabled": True})
+    assert (read[0], valid_get("/v1/kill-switch", *read)) == (200, {"enabled": True})
     assert (actions_of(entry.decision), started_while_on) == ([], [])
 
 
@@ -370,11 +439,15 @@ async def test_releasing_a_ticket_held_in_another_project_removes_its_hold(
     with rig.store() as store:
         store.put_hold(BETA, held(BETA_5))
     async with serving(rig):
-        status, _ = await post(rig, "/v1/tickets/BETA-5/release")
+        status, body = await post(rig, "/v1/tickets/BETA-5/release")
         with rig.store() as store:
             left = store.holds(BETA)
 
-    assert (status, left) == (200, ())
+    assert (status, valid("/v1/tickets/BETA-5/release", status, body), left) == (
+        200,
+        {"ticket": "BETA-5", "held": False},
+        (),
+    )
 
 
 async def test_releasing_a_ticket_without_a_hold_is_refused_as_not_found(
@@ -485,8 +558,25 @@ async def test_stopping_an_unknown_attempt_is_refused_as_not_found(
     )
 
 
+async def test_stopping_another_attempt_of_a_known_session_is_refused_as_not_found(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, record(1, state=AttemptState.FAILED))
+    async with serving(rig):
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a2/stop")
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a2/stop", status, body)) == (
+        404,
+        {"error": "not_found", "message": "no attempt ALPHA-10-a2", "details": {}},
+    )
+
+
 @pytest.mark.parametrize(
-    "state", [state for state in AttemptState if state is not AttemptState.RUNNING]
+    "state",
+    [state for state in AttemptState if state is not AttemptState.RUNNING],
+    ids=lambda state: state.value,
 )
 async def test_stopping_an_attempt_that_is_not_running_is_refused_with_its_state(
     tmp_path: Path, minimal_toml: str, state: AttemptState
@@ -549,12 +639,16 @@ async def test_stopping_a_session_of_a_disabled_project_stops_it(
     with rig.store() as store:
         store.save_attempt(BETA, first_attempt())
     async with serving(rig):
-        status, _ = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
         with rig.store() as store:
             [saved] = store.attempts(BETA)
         engine.release.set()
 
-    assert (status, saved.stop_cause, len(engine.stopped)) == (200, StopCause.OPERATOR, 1)
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        200,
+        {"attempt": "ALPHA-10-a1", "outcome": "cancelled"},
+    )
+    assert (saved.stop_cause, len(engine.stopped)) == (StopCause.OPERATOR, 1)
 
 
 async def test_stopping_a_session_whose_container_is_gone_still_cancels_it(
@@ -666,18 +760,33 @@ class GatedTracker(FakeTracker):
         return list(await super().milestones(project_key))
 
 
+def spying_on_apply(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[Callable[[], Any]]:
+    """The works the actions submit to the daemon, in order; set before the daemon runs. A work
+    is listed in the step that queues it, so a listed work is waiting for the loop."""
+    submitted: list[Callable[[], Any]] = []
+    original = rig.daemon.apply
+
+    async def apply(work: Callable[[], Awaitable[None]]) -> None:
+        submitted.append(work)
+        await original(work)
+
+    monkeypatch.setattr(rig.daemon, "apply", apply)
+    return submitted
+
+
 INTERNAL_ERROR = {"error": "500", "message": "Internal server error", "details": {}}
 
 
 async def test_an_action_still_waiting_for_the_loop_when_the_daemon_stops_is_answered_with_an_error(
-    tmp_path: Path, minimal_toml: str
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tracker = GatedTracker()
     rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    submitted = spying_on_apply(rig, monkeypatch)
     rig.run()
     await until(lambda: "READY=1" in rig.service.calls)
     waiting = asyncio.create_task(post(rig, "/v1/projects/alpha/pause"))
-    await until(lambda: len(rig.daemon._commands) == 1)
+    await until(lambda: len(submitted) == 1)
 
     await rig.stop()
     status, body = await asyncio.wait_for(waiting, timeout=3)
@@ -701,3 +810,161 @@ async def test_the_daemon_applies_no_action_once_it_is_stopping(
 
         with pytest.raises(DaemonStopping):
             await rig.daemon.apply(work)
+
+
+async def test_commands_are_applied_in_the_order_they_were_submitted(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = GatedTracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    applied: list[str] = []
+
+    def writing(name: str) -> Callable[[], Awaitable[None]]:
+        async def work() -> None:
+            applied.append(name)
+
+        return work
+
+    rig.run()
+    await until(lambda: "READY=1" in rig.service.calls)
+    tasks = [asyncio.create_task(rig.daemon.apply(writing(name))) for name in ("first", "second")]
+    await asyncio.sleep(0)
+    assert applied == []
+    tracker.open.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=3)
+    await rig.stop()
+
+    assert applied == ["first", "second"]
+
+
+async def test_a_caller_that_gives_up_before_its_command_runs_does_not_break_the_command(
+    tmp_path: Path, minimal_toml: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracker = GatedTracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    ran: list[str] = []
+
+    async def work() -> None:
+        ran.append("ran")
+
+    rig.run()
+    await until(lambda: "READY=1" in rig.service.calls)
+    caller = asyncio.create_task(rig.daemon.apply(work))
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    tracker.open.set()
+    await until(lambda: ran == ["ran"])
+    after = await rig.stop()
+
+    assert (ran, after, events(caplog, "command.failed")) == (["ran"], 0, [])
+
+
+async def test_a_caller_that_gives_up_before_the_daemon_stops_does_not_break_the_stop(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = GatedTracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    loop = asyncio.get_running_loop()
+    unretrieved: list[dict[str, Any]] = []
+    loop.set_exception_handler(lambda _, context: unretrieved.append(context))
+    ran: list[str] = []
+
+    async def work() -> None:
+        ran.append("ran")
+
+    rig.run()
+    await until(lambda: "READY=1" in rig.service.calls)
+    caller = asyncio.create_task(rig.daemon.apply(work))
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    after = await rig.stop()
+    del caller
+    gc.collect()
+
+    assert (ran, after, unretrieved) == ([], 0, [])
+
+
+# --- the audit
+
+
+@pytest.mark.scenario("M3-S17")
+async def test_every_action_is_audited(tmp_path: Path, minimal_toml: str) -> None:
+    """Every action is audited."""
+    rig = a_rig(tmp_path, minimal_toml)
+    with rig.store() as store:
+        store.put_hold(ALPHA, held())
+    async with serving(rig):
+        await post(rig, "/v1/projects/alpha/pause", json={"reason": "maintenance"})
+        await post(rig, "/v1/tickets/ALPHA-10/release")
+        await post(rig, "/v1/kill-switch", json={"enabled": True})
+
+    uid = os.getuid()
+    assert audited(rig) == [
+        (uid, "POST", "/v1/projects/alpha/pause", '{"reason":"maintenance"}', 200, "ok"),
+        (uid, "POST", "/v1/tickets/ALPHA-10/release", None, 200, "ok"),
+        (uid, "POST", "/v1/kill-switch", '{"enabled":true}', 200, "ok"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "kwargs", "audit"),
+    [
+        ("/v1/projects/alpha/resume", {}, (None, 200, "ok")),
+        ("/v1/sessions/ALPHA-10-a1/stop", {}, (None, 200, "ok")),
+        ("/v1/sessions/ALPHA-10-a2/stop", {}, (None, 404, "not_found")),
+        ("/v1/sessions/ALPHA-11-a1/stop", {}, (None, 409, "conflict")),
+        (
+            "/v1/projects/beta/pause",
+            {"json": {"reason": "x"}},
+            ('{"reason":"x"}', 404, "not_found"),
+        ),
+    ],
+    ids=["resume", "stop", "stop-unknown", "stop-not-running", "pause-unknown"],
+)
+async def test_every_other_action_and_refusal_is_audited(
+    tmp_path: Path,
+    minimal_toml: str,
+    path: str,
+    kwargs: dict[str, Any],
+    audit: tuple[str | None, int, str],
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    async with serving(rig):
+        with rig.store() as store:
+            store.save_attempt(ALPHA, record(1, state=AttemptState.RUNNING))
+            store.save_attempt(
+                ALPHA,
+                record(1, SessionId("ALPHA-11"), AttemptState.FAILED, ticket=ALPHA_11),
+            )
+        await post(rig, path, **kwargs)
+
+    assert audited(rig) == [(os.getuid(), "POST", path, *audit)]
+
+
+async def test_a_refused_action_is_audited_with_its_status_and_code(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        await post(rig, "/v1/tickets/ALPHA-10/release")
+
+    assert audited(rig) == [
+        (os.getuid(), "POST", "/v1/tickets/ALPHA-10/release", None, 404, "not_found")
+    ]
+
+
+async def test_an_operation_without_a_handler_is_still_not_found(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        # `/v1/metrics/summary` is in the contract but no handler serves it yet, so its 404
+        # is not a contract response and is not validated.
+        status, body = await call(rig, "GET", "/v1/metrics/summary")
+
+    assert (status, body) == (
+        404,
+        {"error": "not_found", "message": "Path is not known", "details": {}},
+    )
