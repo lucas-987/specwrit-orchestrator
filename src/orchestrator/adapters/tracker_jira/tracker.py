@@ -264,9 +264,9 @@ class _UnlistedStatus(Unusable):
 
 @contextmanager
 def _recognised(read: str, key: str) -> Iterator[None]:
-    """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`; the 200 answers of
-    the workflow scheme and of the workflow definition are not confirmed against a real site,
-    since reading them needs a Jira administrator."""
+    """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`. Every shape read
+    is confirmed by a recording of a real site; the workflow scheme and the workflow definition
+    were recorded by a Jira administrator, since an ordinary account is refused them."""
     try:
         yield
     except Unusable as bad:

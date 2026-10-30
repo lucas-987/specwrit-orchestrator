@@ -8,10 +8,9 @@ from support.jira_replay import FIXTURES
 
 FILES = sorted(FIXTURES.glob("*.json"))
 
-# The answers that cannot be recorded, with the reason each file gives: reading a workflow is
-# reserved to Jira administrators, and a refused comment cannot be provoked in the throwaway
+# The answers that cannot be recorded: a refused comment cannot be provoked in the throwaway
 # project.
-HANDWRITTEN = {"comment-test-6-forbidden", "workflows-test", "workflowscheme-project-test"}
+HANDWRITTEN = {"comment-test-6-forbidden"}
 
 
 def test_the_fixtures_are_found() -> None:

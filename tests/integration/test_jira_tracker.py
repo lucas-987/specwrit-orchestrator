@@ -125,7 +125,7 @@ async def test_link_types_are_those_of_the_site(connect: Connect) -> None:
     )
 
 
-async def test_transitions_come_from_the_workflow_with_a_global_one_from_every_other_status(
+async def test_transitions_come_from_the_recorded_workflow_without_its_initial_one(
     connect: Connect,
 ) -> None:
     c = await connect(*recorded("project-test", "workflowscheme-project-test", "workflows-test"))
@@ -134,20 +134,17 @@ async def test_transitions_come_from_the_workflow_with_a_global_one_from_every_o
 
     assert (transitions, c.replay.requests) == (
         [
-            Transition("Mark ready", "To Do Human", "Ready"),
+            Transition("Mark ready", "Backlog", "Ready"),
+            Transition("Assign to human", "Backlog", "To Do Human"),
             Transition("Start", "Ready", "In Progress"),
-            Transition("Resume", "Changes Requested", "In Progress"),
-            Transition("Submit for review", "In Progress", "In Review"),
-            Transition("Block", "To Do Human", "Blocked"),
-            Transition("Block", "Ready", "Blocked"),
             Transition("Block", "In Progress", "Blocked"),
-            Transition("Block", "In Review", "Blocked"),
-            Transition("Block", "Changes Requested", "Blocked"),
-            Transition("Block", "Done", "Blocked"),
+            Transition("Submit for review", "In Progress", "In Review"),
+            Transition("Unblock", "Blocked", "Ready"),
+            Transition("Take over", "Blocked", "To Do Human"),
             Transition("Request changes", "In Review", "Changes Requested"),
             Transition("Complete", "In Review", "Done"),
-            Transition("Reopen", "Done", "To Do Human"),
-            Transition("Reopen", "Blocked", "To Do Human"),
+            Transition("Resume", "Changes Requested", "In Progress"),
+            Transition("Start manually", "To Do Human", "In Progress"),
         ],
         [
             seen(PROJECT, {"expand": "issueTypes"}),
@@ -368,8 +365,8 @@ async def test_transitions_are_unknown_when_jira_reserves_the_workflow_to_admini
 ) -> None:
     exchanges = {
         "scheme": recorded("project-test", "workflowscheme-project-test-forbidden"),
-        # The scheme is the handwritten one that names "SWO workflow": the recorded refusal of
-        # the workflows read asks for the workflow of another name, so its request is set to it.
+        # The recorded refusal of the workflows read was asked when the scheme was refused too,
+        # so it names no real workflow: its request is set to the one the recorded scheme names.
         "workflows": [
             *recorded("project-test", "workflowscheme-project-test"),
             dataclasses.replace(

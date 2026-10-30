@@ -1,5 +1,4 @@
-"""Every field the adapters read is shown by at least one recording, and the fields no recording
-shows are the ones the specification reports as unconfirmed."""
+"""Every field the adapters read is shown by at least one recording."""
 
 import inspect
 import json
@@ -30,25 +29,12 @@ JIRA_READS: dict[str, Any] = {
     "issue-test-2-in-review": wire.StateIssue,
     "transitions-test-2-in-review": wire.OfferedTransitions,
     "changelog-test-2-from-the-second-entry": wire.ChangelogPage,
-    # Handwritten: the service account may not read them (Jira administrators only).
+    # Recorded by a Jira administrator: the service account is refused these two reads.
     "workflowscheme-project-test": wire.SchemesOfProject,
     "workflows-test": wire.Workflows,
 }
 GITHUB_READS: dict[str, Any] = {
     "pulls-merged-and-open": list[_Pull],
-}
-# The models whose fields only a handwritten fixture shows: the workflow scheme and the workflow
-# definition, which the service account cannot read.
-UNCONFIRMED_MODELS = {
-    "SchemeOfProject",
-    "SchemesOfProject",
-    "Workflow",
-    "WorkflowLink",
-    "WorkflowScheme",
-    "WorkflowStatus",
-    "WorkflowTransition",
-    "Workflows",
-    "NamedWorkflowStatus",
 }
 
 
@@ -126,18 +112,8 @@ def unshown(folder: Path, reads: dict[str, Any]) -> set[str]:
     return every - seen
 
 
-def test_every_field_the_jira_adapter_reads_is_shown_by_a_recording_but_the_workflow_ones() -> None:
-    missing = {
-        field
-        for field in unshown(FIXTURES, JIRA_READS)
-        if field.split(".")[0] not in UNCONFIRMED_MODELS
-    }
-
-    assert missing == set()
-
-
-def test_the_jira_fields_no_recording_shows_are_those_of_the_workflow_answers() -> None:
-    assert {field.split(".")[0] for field in unshown(FIXTURES, JIRA_READS)} == UNCONFIRMED_MODELS
+def test_every_field_the_jira_adapter_reads_is_shown_by_a_recording() -> None:
+    assert unshown(FIXTURES, JIRA_READS) == set()
 
 
 def test_every_field_the_code_host_adapter_reads_is_shown_by_a_recording() -> None:
