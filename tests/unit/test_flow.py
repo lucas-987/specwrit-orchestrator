@@ -87,3 +87,7 @@ def test_review_rounds_are_the_entries_into_changes_to_address() -> None:
 
 def test_review_rounds_are_zero_without_a_change_to_address() -> None:
     assert review_rounds([entry(REVIEW, 9)]) == 0
+
+
+def test_needs_human_time_is_zero_for_an_empty_history() -> None:
+    assert needs_human_time([], now=at(12)) == timedelta(0)

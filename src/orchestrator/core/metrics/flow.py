@@ -27,7 +27,7 @@ def needs_human_time(history: Sequence[StatusEntry], *, now: datetime) -> timede
     return sum(
         (
             left - entry.entered_at
-            for entry, left in zip(history, leaving, strict=True)
+            for entry, left in zip(history, leaving, strict=False)
             if entry.state is WorkflowState.NEEDS_HUMAN
         ),
         timedelta(0),
