@@ -45,6 +45,16 @@ class OperatorActions:
 
         await self._apply(work)
 
+    async def resume(self, project: str) -> None:
+        async def work() -> None:
+            name = self._known(project)
+            if self._store.pause(name) is None:
+                return
+            self._store.clear_pause(name)
+            logger.info("project.resumed", extra={"event": "project.resumed", "project": project})
+
+        await self._apply(work)
+
     def _known(self, project: str) -> ProjectId:
         if project not in self._config().projects:
             raise ActionRefused(404, "not_found", f"no project {project}")

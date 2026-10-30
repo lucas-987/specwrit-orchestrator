@@ -1,10 +1,9 @@
 """The operator's actions on a running daemon: pause, resume, stop, release, kill switch."""
 
-import os
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -170,3 +169,62 @@ async def test_malformed_identifiers_are_refused_before_anything_is_done(
         {"error": "invalid_parameter", "message": "Request is invalid", "details": {}},
     )
     assert changed == (None, (), ())
+
+
+# --- resume
+
+
+def a_manual_pause(rig: Rig) -> None:
+    with rig.store() as store:
+        store.set_pause(ALPHA, Pause(cause=PauseCause.MANUAL, since=SINCE, reason="maintenance"))
+
+
+def a_usage_limit_pause(rig: Rig) -> None:
+    with rig.store() as store:
+        store.set_pause(
+            ALPHA,
+            Pause(cause=PauseCause.USAGE_LIMIT, since=SINCE, until=RESET, reason="limit reached"),
+        )
+
+
+@pytest.mark.parametrize("given", [a_manual_pause, a_usage_limit_pause], ids=["manual", "usage"])
+async def test_resuming_a_paused_project_lifts_its_pause(
+    tmp_path: Path, minimal_toml: str, given: Callable[[Rig], None]
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    given(rig)
+    async with serving(rig):
+        status, body = await post(rig, "/v1/projects/alpha/resume")
+        pause = paused(rig)
+
+    assert (status, valid("/v1/projects/alpha/resume", status, body)) == (
+        200,
+        {"project": "alpha", "paused": False},
+    )
+    assert pause is None
+
+
+async def test_resuming_a_project_that_is_not_paused_answers_its_unchanged_state(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, "/v1/projects/alpha/resume")
+        pause = paused(rig)
+
+    assert (status, valid("/v1/projects/alpha/resume", status, body)) == (
+        200,
+        {"project": "alpha", "paused": False},
+    )
+    assert pause is None
+
+
+async def test_resuming_an_unknown_project_is_refused_as_not_found(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, "/v1/projects/beta/resume")
+
+    assert (status, valid("/v1/projects/beta/resume", status, body)) == (
+        404,
+        {"error": "not_found", "message": "no project beta", "details": {}},
+    )
