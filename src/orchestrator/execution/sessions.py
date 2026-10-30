@@ -32,7 +32,6 @@ from orchestrator.core.ports.engine import (
     ContainerEngine,
     ContainerRole,
     EngineUnavailable,
-    NoSuchContainer,
     container_name,
 )
 from orchestrator.core.ports.runtime import Clock
@@ -41,8 +40,8 @@ from orchestrator.core.ports.tracker import Tracker
 from orchestrator.core.session.preparation import MaintenanceStep, Preparation, prepare
 from orchestrator.execution.fields import attempt_fields
 from orchestrator.execution.followers import SessionFollowers
-from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
+from orchestrator.execution.stopping import RunnerStop
 from orchestrator.execution.transitions import save_and_log_transition
 from orchestrator.observation.observer import ENGINE_UNREACHABLE
 from orchestrator.sessions.collector import SessionCollector
@@ -83,10 +82,8 @@ class SessionSteps:
     logged as a warning. A move whose answer is lost is read again. Container ids are the
     derived container names: the engine does not hand over its own.
 
-    A stop writes its cause on the attempt first, so that a restart still computes `timed_out`
-    or `cancelled`, then stops the runner waiting `stop_grace`. A container already gone, or an
-    engine that does not answer, leaves the cause in place and is logged as a warning: the next
-    reconcile decides again.
+    A stop is delegated to `RunnerStop`; `stop` here drops the bool it returns (whether the
+    engine answered), which the reconcile does not need and the operator's stop does.
 
     Writers of an attempt: a stop owns `stop_cause` only and changes nothing else; the collector,
     running meanwhile, owns the state, exit code and end time and reads the cause again from the
@@ -113,7 +110,7 @@ class SessionSteps:
         self._starter = starter
         self._maintenance = maintenance
         self._followers = SessionFollowers(collector)
-        self._stop_grace = stop_grace
+        self._runner_stop = RunnerStop(store, engine, stop_grace)
         self._settings = settings
         self._eligible_since = {} if eligible_since is None else eligible_since
 
@@ -173,21 +170,7 @@ class SessionSteps:
         await self._followers.wait_until_collected()
 
     async def stop(self, project: ProjectId, action: StopSession) -> None:
-        attempt = stored_attempt(self._store, project, action.session, action.attempt)
-        stopping = dataclasses.replace(attempt, stop_cause=action.cause)
-        self._store.save_attempt(project, stopping)
-        try:
-            await self._engine.stop(action.session, ContainerRole.RUNNER, self._stop_grace)
-        except NoSuchContainer:
-            self._warn("session.stop_container_gone", project, stopping, cause=action.cause.value)
-        except EngineUnavailable as unavailable:
-            self._warn(
-                "session.stop_failed",
-                project,
-                stopping,
-                cause=action.cause.value,
-                error=str(unavailable),
-            )
+        await self._runner_stop.stop(project, action)
 
     async def _new_attempt_record(self, action: StartSession, image: str) -> AttemptRecord:
         common: dict[str, Any] = {

@@ -30,6 +30,7 @@ from orchestrator.core.ports.tracker import Tracker
 from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
+from orchestrator.execution.releasing import release_ticket
 from orchestrator.execution.sessions import SessionSteps
 from orchestrator.execution.transitions import save_and_log_transition
 
@@ -226,15 +227,7 @@ class _Run:
         )
 
     def _release_ticket(self, action: ReleaseHold) -> None:
-        self._store.release_hold(action.ticket)
-        logger.info(
-            "ticket.released",
-            extra={
-                "event": "ticket.released",
-                "project": str(self._project),
-                "ticket": str(action.ticket),
-            },
-        )
+        release_ticket(self._store, self._project, action.ticket)
 
     def _pause_project(self, action: PauseProject) -> None:
         current = self._store.pause(self._project)
