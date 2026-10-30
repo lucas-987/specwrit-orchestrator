@@ -23,15 +23,12 @@ def lead_time(history: Sequence[StatusEntry]) -> timedelta | None:
 
 def needs_human_time(history: Sequence[StatusEntry], *, now: datetime) -> timedelta:
     """The time spent in `needs_human` over all the stays; a stay still open counts up to `now`."""
-    leaving = [entry.entered_at for entry in history[1:]] + [now]
-    return sum(
-        (
-            left - entry.entered_at
-            for entry, left in zip(history, leaving, strict=False)
-            if entry.state is WorkflowState.NEEDS_HUMAN
-        ),
-        timedelta(0),
-    )
+    total = timedelta(0)
+    for index, entry in enumerate(history):
+        if entry.state is WorkflowState.NEEDS_HUMAN:
+            left = history[index + 1].entered_at if index + 1 < len(history) else now
+            total += left - entry.entered_at
+    return total
 
 
 def review_rounds(history: Sequence[StatusEntry]) -> int:
