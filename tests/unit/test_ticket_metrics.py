@@ -93,3 +93,9 @@ def test_the_flow_metrics_of_a_ticket_come_from_its_history() -> None:
         timedelta(minutes=30),
         1,
     )
+
+
+def test_a_stay_still_open_counts_up_to_the_time_of_the_query() -> None:
+    history = [entry(WorkflowState.NEEDS_HUMAN, 11, 30)]
+
+    assert ticket_metrics([], history, now=NOW).needs_human_time == timedelta(minutes=30)

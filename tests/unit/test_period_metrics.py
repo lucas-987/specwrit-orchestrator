@@ -1,4 +1,8 @@
+import time
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta, timezone
+
+import pytest
 
 from orchestrator.core.metrics.period_metrics import PeriodMetrics, by_day, by_week, period_metrics
 from orchestrator.core.metrics.totals import Total
@@ -108,3 +112,19 @@ def test_attempts_are_bucketed_per_iso_week_starting_on_monday() -> None:
 
 def test_no_attempt_gives_no_bucket() -> None:
     assert (by_day([]), by_week([])) == ({}, {})
+
+
+@pytest.fixture
+def tokyo_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.usefixtures("tokyo_time")
+def test_the_day_is_the_utc_day_whatever_the_time_zone_of_the_host() -> None:
+    evening_utc = datetime(2026, 10, 11, 20, 0, tzinfo=UTC)
+
+    assert list(by_day([measured(1, requested_at=evening_utc)])) == [date(2026, 10, 11)]
