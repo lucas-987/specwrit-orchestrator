@@ -28,6 +28,7 @@ SINCE = datetime(2026, 10, 15, 11, 0, tzinfo=UTC)
 RESET = datetime(2026, 10, 15, 17, 10, tzinfo=UTC)
 BETA = ProjectId("beta")
 BETA_5 = TicketKey("BETA-5")
+ALPHA_20 = TicketKey("ALPHA-20")
 BETA_TOML = """
 [projects.beta]
 tracker_key = "BETA"
@@ -599,3 +600,48 @@ async def test_stopping_a_session_while_the_engine_does_not_answer_is_refused_as
         },
     )
     assert (saved.state, saved.stop_cause) == (AttemptState.RUNNING, StopCause.OPERATOR)
+
+
+@pytest.mark.scenario("M3-S09")
+async def test_pausing_a_project_stops_new_starts_not_the_running_session(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """Pausing a project stops new starts, not the running session."""
+    engine = HeldEngine()
+    engine.leave(runner_of_alpha_10())
+    tracker = worked_tracker()
+    rig = a_rig(
+        tmp_path,
+        minimal_toml,
+        tracker=tracker,
+        engine=engine,
+        extra="[sessions]\nmax_concurrent = 2\n",
+    )
+    with rig.store() as store:
+        store.save_attempt(ALPHA, first_attempt())
+    async with serving(rig):
+        tracker.add_issue(ALPHA_20, "Ready", READY_SINCE)
+        tracker.milestones_of["ALPHA"].append(
+            TrackedMilestone(
+                key=Milestone("M4"),
+                issue=TicketKey("ALPHA-904"),
+                tickets=(a_ticket("ALPHA-20", WorkflowState.READY_TO_PICK, "Ready"),),
+            )
+        )
+        pausing = await post(rig, "/v1/projects/alpha/pause", json={"reason": "maintenance"})
+        pause = paused(rig)
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: rig.decided() == 2)
+        while_paused = (list(engine.started), list(engine.stopped), stored_attempts(rig)[0].state)
+        await post(rig, "/v1/projects/alpha/resume")
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: len(engine.started) == 1)
+        engine.release.set()
+
+    assert pausing[0] == 200
+    assert pause is not None
+    assert (pause.cause, pause.reason) == (PauseCause.MANUAL, "maintenance")
+    assert while_paused == ([], [], AttemptState.RUNNING)
+    assert [spec.container.session for spec in engine.started] == [SessionId("ALPHA-20")]
