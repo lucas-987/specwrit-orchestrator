@@ -8,6 +8,7 @@ from orchestrator.api.reconciles import (
     RequestFailure,
     RequestStatus,
     RequestStore,
+    request_view,
 )
 from orchestrator.core.model.decision import Decision
 from orchestrator.core.model.values import ProjectId
@@ -132,9 +133,9 @@ def test_the_oldest_finished_request_is_dropped_past_the_limit() -> None:
         requests.start(request)
         requests.succeed(request, an_entry())
 
-    requests.submit("c", dry_run=False)
+    third = requests.submit("c", dry_run=False)
 
-    assert [requests.get(f"r-{n}") is None for n in (1, 2, 3)] == [True, False, False]
+    assert [requests.get(f"r-{n}") for n in (1, 2, 3)] == [None, second, third]
 
 
 def test_an_unfinished_request_is_never_dropped() -> None:
@@ -146,24 +147,18 @@ def test_an_unfinished_request_is_never_dropped() -> None:
     requests.start(done)
     requests.succeed(done, an_entry())
 
-    requests.submit("d", dry_run=False)
+    fourth = requests.submit("d", dry_run=False)
 
-    assert [requests.get(f"r-{n}") for n in (1, 2, 3, 4)] == [
-        waiting,
-        running,
-        None,
-        requests.get("r-4"),
-    ]
-    assert requests.get("r-4") is not None
+    assert [requests.get(f"r-{n}") for n in (1, 2, 3, 4)] == [waiting, running, None, fourth]
 
 
 def test_requests_all_unfinished_are_kept_past_the_limit() -> None:
     requests = a_store(limit=1)
 
-    requests.submit("a", dry_run=False)
-    requests.submit("b", dry_run=False)
+    first = requests.submit("a", dry_run=False)
+    second = requests.submit("b", dry_run=False)
 
-    assert [requests.get(f"r-{n}") is not None for n in (1, 2)] == [True, True]
+    assert [requests.get(f"r-{n}") for n in (1, 2)] == [first, second]
 
 
 def test_the_default_ids_are_distinct_uuids() -> None:
@@ -174,3 +169,35 @@ def test_the_default_ids_are_distinct_uuids() -> None:
 
     assert first.id != second.id
     assert len(first.id) == 36
+
+
+def test_a_finished_request_is_kept_while_the_store_is_within_its_limit() -> None:
+    requests = a_store(limit=3)
+    done = requests.submit("a", dry_run=False)
+    requests.start(done)
+    requests.succeed(done, an_entry())
+
+    second = requests.submit("b", dry_run=False)
+    third = requests.submit("c", dry_run=False)
+
+    assert [requests.get(f"r-{n}") for n in (1, 2, 3)] == [done, second, third]
+
+
+def test_the_view_of_a_failed_request_has_its_error_message_redacted() -> None:
+    request = ReconcileRequest(
+        id="r-1",
+        project="alpha",
+        dry_run=True,
+        status=RequestStatus.FAILED,
+        failure=RequestFailure("peer_unavailable", "bad token sk-1"),
+    )
+
+    view = request_view(request, lambda text: text.replace("sk-1", "[hidden]"))
+
+    assert view == {
+        "id": "r-1",
+        "project": "alpha",
+        "dry_run": True,
+        "status": "failed",
+        "error": {"error": "peer_unavailable", "message": "bad token [hidden]", "details": {}},
+    }
