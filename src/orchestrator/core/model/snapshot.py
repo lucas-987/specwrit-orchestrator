@@ -1,7 +1,7 @@
 """Everything one reconcile of one project observed."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
@@ -105,6 +105,9 @@ class Preconditions:
 class Snapshot:
     """`holds` maps each held ticket to its hold: a ticket is held at most once.
 
+    `releases` maps a ticket to the time an operator last released its hold: the retry budget
+    counts from it.
+
     `code_host_known` is False when the code host did not answer: the pull requests are then
     not known, and nothing is published nor finished. `degraded` is the reason the daemon holds
     the project degraded (the overlay that starts nothing), None when it is not."""
@@ -120,6 +123,8 @@ class Snapshot:
     preconditions: Preconditions
     code_host_known: bool = True
     degraded: str | None = None
+    releases: Mapping[TicketKey, datetime] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "holds", MappingProxyType(dict(self.holds)))
+        object.__setattr__(self, "releases", MappingProxyType(dict(self.releases)))

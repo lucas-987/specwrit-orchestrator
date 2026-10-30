@@ -2,6 +2,7 @@ import dataclasses
 import os
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 
@@ -39,7 +40,7 @@ def test_the_digest_of_a_snapshot_is_the_same_in_every_process() -> None:
 
     assert (
         snapshot_digest(snapshot)
-        == "b2c085b15442e23d35bc522dcbe2ad0a1c4d7cdba8a49921e73766a6b4557548"
+        == "f308ed18e8bf027aefb90aed044a657ab0ab82153a01133fda2ba1a07a468b60"
     )
 
 
@@ -123,3 +124,12 @@ def test_a_value_with_no_json_form_is_refused_rather_than_digested() -> None:
 
     with pytest.raises(TypeError, match="object has no JSON form"):
         snapshot_digest(unsupported)
+
+
+def test_a_release_changes_the_digest() -> None:
+    free = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    released = (
+        given().milestone("M1").ticket("ALPHA-10").ready().released_ago(timedelta(hours=1)).build()
+    )
+
+    assert snapshot_digest(free) != snapshot_digest(released)

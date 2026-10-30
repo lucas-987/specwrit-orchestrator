@@ -587,3 +587,28 @@ def test_an_attempt_that_pauses_the_project_is_recorded_with_the_next_attempt() 
         ),
         outcome_of(AttemptState.FAILED),
     ]
+
+
+def collect_after_a_release(auto_resume: int, failed: Past) -> tuple[object, ...]:
+    spent = (
+        replace(FIRST, requested_ago=timedelta(hours=10), ended_ago=timedelta(hours=9)),
+        replace(RESUMED, requested_ago=timedelta(hours=8), ended_ago=timedelta(hours=7)),
+    )
+    released = worked(*spent, failed).ticket("ALPHA-10").released_ago(timedelta(hours=1))
+    return decide(released.build(), a_project_config(auto_resume=auto_resume)).actions
+
+
+def test_a_released_ticket_is_held_again_once_its_fresh_budget_is_spent() -> None:
+    failed = replace(JUST_FAILED, requested_ago=timedelta(minutes=30))
+
+    assert collect_after_a_release(1, failed) == (
+        outcome_of(AttemptState.FAILED, attempt=3),
+        hold_of(spent=1, allowed=1),
+        held_notice(3, "failed"),
+    )
+
+
+def test_a_released_ticket_is_not_held_again_while_its_fresh_budget_lasts() -> None:
+    failed = replace(JUST_FAILED, requested_ago=timedelta(minutes=30))
+
+    assert collect_after_a_release(2, failed) == (outcome_of(AttemptState.FAILED, attempt=3),)

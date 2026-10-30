@@ -28,7 +28,7 @@ from support.histories import (
     Past,
     worked,
 )
-from support.snapshots import ENTERED, SnapshotBuilder, given
+from support.snapshots import ENTERED, NOW, SnapshotBuilder, given
 
 ALPHA_10 = TicketKey("ALPHA-10")
 BACKOFF = timedelta(minutes=10)
@@ -374,3 +374,94 @@ def test_a_resumption_takes_a_slot_and_leaves_the_others_to_the_other_milestones
         first_session_of_m4,
     )
     assert actions_of(two, max_concurrent=1) == (resumption(2),)
+
+
+RELEASED_AGO = timedelta(hours=1)
+SPENT_BEFORE_THE_RELEASE = (
+    replace(FIRST, requested_ago=timedelta(hours=10), ended_ago=timedelta(hours=9)),
+    replace(RESUMED, requested_ago=timedelta(hours=8), ended_ago=timedelta(hours=7)),
+)
+
+
+def after_the_release(*, ended_ago: timedelta) -> Past:
+    return replace(RESUMED, requested_ago=timedelta(minutes=30), ended_ago=ended_ago)
+
+
+def released(*attempts: Past, ago: timedelta = RELEASED_AGO) -> SnapshotBuilder:
+    return worked(*attempts).ticket("ALPHA-10").released_ago(ago)
+
+
+def test_a_released_ticket_whose_budget_was_spent_is_resumed() -> None:
+    assert actions_of(released(*SPENT_BEFORE_THE_RELEASE)) == (resumption(3),)
+
+
+def test_the_fresh_budget_allows_as_many_resumptions_as_the_configuration_says() -> None:
+    once = after_the_release(ended_ago=BACKOFF)
+    twice = replace(once, requested_ago=timedelta(minutes=40))
+
+    assert actions_of(released(*SPENT_BEFORE_THE_RELEASE, once), auto_resume=2) == (resumption(4),)
+    assert actions_of(released(*SPENT_BEFORE_THE_RELEASE, twice, once), auto_resume=2) == ()
+
+
+@pytest.mark.parametrize(
+    ("requested_after_the_release", "resumed"),
+    [
+        pytest.param(-timedelta(seconds=1), True, id="one-second-before"),
+        pytest.param(timedelta(0), True, id="at-the-release"),
+        pytest.param(timedelta(seconds=1), False, id="one-second-after"),
+    ],
+)
+def test_only_the_attempts_requested_after_the_release_count_against_the_budget(
+    requested_after_the_release: timedelta, resumed: bool
+) -> None:
+    stopped = replace(
+        RESUMED,
+        requested_ago=RELEASED_AGO - requested_after_the_release,
+        ended_ago=BACKOFF,
+    )
+    first = replace(FIRST, requested_ago=timedelta(hours=10), ended_ago=timedelta(hours=9))
+
+    assert actions_of(released(first, stopped)) == ((resumption(3),) if resumed else ())
+
+
+def test_a_release_before_the_state_entry_leaves_the_whole_entry_counted() -> None:
+    entered_after_the_release = RELEASED_AGO - timedelta(minutes=30)
+    moved = (
+        given()
+        .milestone("M3")
+        .ticket("ALPHA-10")
+        .being_worked()
+        .entered(NOW - entered_after_the_release)
+        .attempt_of("ALPHA-10")
+        .in_situation(Situation.RESUME_TICKET)
+        .requested_in_state_entered_at(NOW - entered_after_the_release)
+        .ended(AttemptState.AGENT_STOPPED)
+        .ended_ago(BACKOFF)
+        .ticket("ALPHA-10")
+        .released_ago(RELEASED_AGO)
+    )
+
+    assert actions_of(moved) == ()
+
+
+@pytest.mark.parametrize("state", [AttemptState.TIMED_OUT, AttemptState.CANCELLED])
+@pytest.mark.parametrize(
+    ("released_ago", "resumed"),
+    [
+        pytest.param(None, False, id="never-released"),
+        pytest.param(timedelta(hours=8), False, id="released-before-the-attempt-ended"),
+        pytest.param(timedelta(hours=7), True, id="released-when-the-attempt-ended"),
+        pytest.param(RELEASED_AGO, True, id="released-after-the-attempt-ended"),
+    ],
+)
+def test_a_timed_out_or_cancelled_session_is_resumed_only_once_its_hold_was_released(
+    state: AttemptState, released_ago: timedelta | None, resumed: bool
+) -> None:
+    ended = replace(
+        FIRST, state=state, requested_ago=timedelta(hours=10), ended_ago=timedelta(hours=7)
+    )
+    builder = worked(ended).ticket("ALPHA-10")
+    if released_ago is not None:
+        builder = builder.released_ago(released_ago)
+
+    assert actions_of(builder) == ((resumption(2),) if resumed else ())

@@ -50,15 +50,27 @@ def created_entry(attempt: AttemptRecord, entered: datetime) -> bool:
     return entered in (attempt.moved_state_entered_at, attempt.request_state_entered_at)
 
 
-def resumptions(snapshot: Snapshot, session: SessionId, entered: datetime) -> int:
-    """The attempts requested in the state entry `entered` that count against the budget."""
+def resumptions(snapshot: Snapshot, ticket: TicketKey, entered: datetime) -> int:
+    """The attempts requested in the state entry `entered` that count against the budget.
+
+    An operator's release that came after the entry starts the count again: only the attempts
+    requested after it are counted."""
+    session = ticket_session(ticket)
+    released = snapshot.releases.get(ticket)
     return sum(
         1
         for attempt in snapshot.attempts
         if attempt.session == session
         and attempt.request_state_entered_at == entered
         and attempt.counts_against_budget
+        and (released is None or released <= entered or attempt.requested_at > released)
     )
+
+
+def released_after(snapshot: Snapshot, attempt: TicketAttempt) -> bool:
+    """Whether an operator released the ticket after the attempt ended."""
+    released = snapshot.releases.get(attempt.ticket)
+    return released is not None and attempt.ended_at is not None and released >= attempt.ended_at
 
 
 def is_held(snapshot: Snapshot, ticket: TicketKey, entered: datetime) -> bool:

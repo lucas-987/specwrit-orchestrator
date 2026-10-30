@@ -123,6 +123,7 @@ class _Ticket:
     blockers: list[TicketKey] = field(default_factory=list)
     entered_at: datetime = ENTERED
     hold: tuple[HoldReason, datetime | None] | None = None
+    released_ago: timedelta | None = None
 
 
 @dataclass
@@ -155,6 +156,7 @@ class _Attempt:
     usage_limit: UsageLimitNotice | None = None
     usage: Usage = field(default_factory=Usage)
     stop_cause: StopCause | None = None
+    requested_ago: timedelta = REQUESTED_AGO
 
 
 class _RecordFields(TypedDict):
@@ -273,6 +275,10 @@ class SnapshotBuilder:
         self._current_ticket().hold = (reason, state_entered_at)
         return self
 
+    def released_ago(self, duration: timedelta) -> Self:
+        self._current_ticket().released_ago = duration
+        return self
+
     def milestone_held(self, reason: HoldReason) -> Self:
         self._current_milestone().hold = reason
         return self
@@ -366,6 +372,10 @@ class SnapshotBuilder:
         )
         return self
 
+    def requested_ago(self, duration: timedelta) -> Self:
+        self._current_attempt().requested_ago = duration
+        return self
+
     def requested_in_state_entered_at(self, at: datetime) -> Self:
         self._current_attempt().request_state_entered_at = at
         return self
@@ -419,6 +429,11 @@ class SnapshotBuilder:
                     *(self._hold(t) for t in self._tickets.values() if t.hold is not None),
                     *(self._milestone_hold(m) for m in self._milestones.values() if m.hold),
                 )
+            },
+            releases={
+                t.key: self._now - t.released_ago
+                for t in self._tickets.values()
+                if t.released_ago is not None
             },
             pause=self._pause,
             kill_switch=self._kill_switch,
@@ -508,7 +523,7 @@ class SnapshotBuilder:
         )
 
     def _attempt_record(self, attempt: _Attempt) -> AttemptRecord:
-        requested_at = self._now - REQUESTED_AGO
+        requested_at = self._now - attempt.requested_ago
         output = None
         if (
             attempt.final_message is not None
