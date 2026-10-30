@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -111,70 +112,157 @@ def one_epic_board(*issues: dict[str, Any]) -> list[Exchange]:
     ]
 
 
+def instant(day: int, hour: int, minute: int, second: int, millisecond: int) -> datetime:
+    return datetime(2026, 10, day, hour, minute, second, millisecond * 1000, tzinfo=UTC)
+
+
 async def test_a_project_with_two_active_milestones_returns_both_with_their_tickets(
     connect_project: Connect,
 ) -> None:
     """Both milestones, each with its tickets, states, ranks, entry times and dependencies."""
     found, requests = await read_one(
         connect_project,
-        *recorded("search-epics-test", "field-rank", "search-tickets-test", "search-blockers-test"),
-        milestones=["M2", "M3"],
+        *recorded("search-epics-test", "field-rank", "search-tickets-test"),
     )
 
+    # TEST-2 was last touched by link changes, long after it entered review: only the status
+    # change sets its entry time. The changelog of every issue lists the newest entry first.
     assert (found, requests) == (
         [
             tracked(
-                "M2",
-                "TEST-10",
+                "M1",
+                "TEST-1",
                 ticket(
-                    "TEST-11",
-                    WorkflowState.BEING_WORKED,
-                    "In Progress",
-                    at(3, 10),
-                    rank="0|i00010:",
+                    "TEST-2",
+                    WorkflowState.AWAITING_REVIEW,
+                    "In Review",
+                    instant(25, 23, 58, 43, 358),
+                    rank="0|i000ew:",
                 ),
                 ticket(
-                    "TEST-12",
+                    "TEST-6",
                     WorkflowState.READY_TO_PICK,
                     "Ready",
-                    at(4, 9, 30),
-                    rank="0|i00020:",
-                    dependencies=(dependency("TEST-11", "M2", WorkflowState.BEING_WORKED),),
+                    instant(30, 21, 1, 45, 226),
+                    rank="0|i000kx:",
                 ),
             ),
             tracked(
-                "M3",
-                "TEST-20",
+                "M2",
+                "TEST-3",
                 ticket(
-                    "TEST-21",
+                    "TEST-4",
+                    WorkflowState.BEING_WORKED,
+                    "In Progress",
+                    instant(30, 20, 38, 32, 24),
+                    rank="0|i000kn:",
+                    dependencies=(dependency("TEST-2", "M1", WorkflowState.AWAITING_REVIEW),),
+                ),
+                ticket(
+                    "TEST-5",
                     WorkflowState.READY_TO_PICK,
                     "Ready",
-                    at(2, 7),
-                    rank="0|i00030:",
-                    dependencies=(
-                        dependency("TEST-12", "M2", WorkflowState.READY_TO_PICK),
-                        dependency("TEST-2", "M1", WorkflowState.FINISHED),
-                    ),
+                    instant(30, 20, 38, 11, 527),
+                    rank="0|i000kw:",
+                    dependencies=(dependency("TEST-4", "M2", WorkflowState.BEING_WORKED),),
                 ),
                 ticket(
-                    "TEST-22",
+                    "TEST-7",
                     WorkflowState.NOT_READY,
                     "Backlog",
-                    at(2, 7, 20),
-                    rank="0|i00040:",
-                    dependencies=(dependency("TEST-21", "M3", WorkflowState.READY_TO_PICK),),
+                    instant(30, 20, 57, 27, 106),
+                    rank="0|i000l5:",
                 ),
             ),
+        ],
+        [EPICS_SEARCH, RANK_FIELD, ticket_search("TEST-3", "TEST-1")],
+    )
+
+
+async def test_the_blocker_of_a_listed_milestone_that_lies_in_another_is_read_by_key(
+    connect_project: Connect,
+) -> None:
+    found, requests = await read_one(
+        connect_project,
+        *recorded(
+            "search-epics-test", "field-rank", "search-tickets-test-m2", "search-blockers-test"
+        ),
+        milestones=["M2"],
+    )
+
+    assert ([ticket.dependencies for ticket in found[0].tickets], requests) == (
+        [
+            (dependency("TEST-2", "M1", WorkflowState.AWAITING_REVIEW),),
+            (dependency("TEST-4", "M2", WorkflowState.BEING_WORKED),),
+            (),
         ],
         [
             EPICS_SEARCH,
             RANK_FIELD,
-            ticket_search("TEST-10", "TEST-20"),
+            ticket_search("TEST-3"),
             post(
                 SEARCH,
                 {"jql": "key in (TEST-2)", "fields": ["status", "parent"], "maxResults": PAGE},
             ),
         ],
+    )
+
+
+async def test_the_recorded_pages_of_the_epic_search_are_followed_with_the_token_of_the_first(
+    connect_project: Connect,
+) -> None:
+    """The recorded pages hold one Epic each; the adapter asks for more per page, so their
+    requests are set to its size."""
+    pages = [
+        replace(
+            exchange,
+            request_body={**exchange.request_body, "maxResults": PAGE},
+        )
+        for exchange in recorded(
+            "search-epics-test-first-page",
+            "search-epics-test-second-page",
+            "search-epics-test-third-page",
+        )
+    ]
+
+    found, requests = await read_one(
+        connect_project, *pages, *recorded("field-rank", "search-tickets-test")
+    )
+
+    # Jira announces a next page after the last Epic: the page that follows is empty.
+    assert ([milestone.issue for milestone in found], [r.body for r in requests[:3]]) == (
+        [TicketKey("TEST-1"), TicketKey("TEST-3")],
+        [
+            pages[0].request_body,
+            {**pages[0].request_body, "nextPageToken": pages[0].body["nextPageToken"]},
+            {**pages[0].request_body, "nextPageToken": pages[1].body["nextPageToken"]},
+        ],
+    )
+
+
+async def test_the_rest_of_a_recorded_changelog_is_read_from_the_entry_after_the_first_page(
+    connect_project: Connect,
+) -> None:
+    """The first page of the changelog of TEST-2 is cut to its newest entry, so that the rest is
+    read from the recorded second page, which holds the status change of the entry time."""
+    board = Exchange.recorded("search-tickets-test")
+    first = board.body["issues"][0]
+    assert first["key"] == "TEST-2"
+    first["changelog"]["histories"] = first["changelog"]["histories"][:1]
+
+    found, requests = await read_one(
+        connect_project,
+        *recorded("search-epics-test", "field-rank"),
+        board,
+        *recorded("changelog-test-2-from-the-second-entry"),
+    )
+
+    assert (found[0].tickets[0].state_entered_at, requests[-1]) == (
+        instant(25, 23, 58, 43, 358),
+        get(
+            "/rest/api/3/issue/TEST-2/changelog",
+            {"startAt": "1", "maxResults": "100"},
+        ),
     )
 
 

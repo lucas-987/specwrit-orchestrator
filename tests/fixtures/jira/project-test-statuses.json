@@ -1,350 +1,652 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The statuses of the project, per issue type.",
   "request": {
     "method": "GET",
+    "path": "/rest/api/3/project/TEST/statuses",
     "query": {},
-    "body": null,
-    "path": "/rest/api/3/project/TEST/statuses"
+    "body": null
   },
   "response": {
     "status": 200,
     "body": [
       {
-        "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
-        "id": "10001",
+        "self": "https://example.atlassian.net/rest/api/3/issuetype/10006",
+        "id": "10006",
+        "name": "Sub-task",
+        "subtask": true,
+        "statuses": [
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10005",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Ready",
+            "untranslatedName": "Ready",
+            "id": "10005",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10004",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Backlog",
+            "untranslatedName": "Backlog",
+            "id": "10004",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/3",
+            "description": "This work item is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "untranslatedName": "In Progress",
+            "id": "3",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10037",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/",
+            "name": "To Do Human",
+            "untranslatedName": "To Do Human",
+            "id": "10037",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "untranslatedName": "Done",
+            "id": "10009",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10007",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "In Review",
+            "untranslatedName": "In Review",
+            "id": "10007",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Changes Requested",
+            "untranslatedName": "Changes Requested",
+            "id": "10008",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10006",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Blocked",
+            "untranslatedName": "Blocked",
+            "id": "10006",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          }
+        ]
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+        "id": "10000",
         "name": "Epic",
         "subtask": false,
         "statuses": [
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10000",
+            "self": "https://example.atlassian.net/rest/api/3/status/10005",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "To Do Human",
-            "untranslatedName": "To Do Human",
-            "id": "10000",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
-              "id": 2,
-              "key": "new",
-              "colorName": "blue-gray",
-              "name": "TODO"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10001",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
             "name": "Ready",
             "untranslatedName": "Ready",
-            "id": "10001",
+            "id": "10005",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
               "id": 2,
               "key": "new",
               "colorName": "blue-gray",
-              "name": "TODO"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10002",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "In Progress",
-            "untranslatedName": "In Progress",
-            "id": "10002",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10003",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Blocked",
-            "untranslatedName": "Blocked",
-            "id": "10003",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "name": "To Do"
             }
           },
           {
             "self": "https://example.atlassian.net/rest/api/3/status/10004",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "In Review",
-            "untranslatedName": "In Review",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Backlog",
+            "untranslatedName": "Backlog",
             "id": "10004",
             "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
               "id": 2,
-              "key": "indeterminate",
+              "key": "new",
               "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "name": "To Do"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10005",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Changes Requested",
-            "untranslatedName": "Changes Requested",
-            "id": "10005",
+            "self": "https://example.atlassian.net/rest/api/3/status/3",
+            "description": "This work item is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "untranslatedName": "In Progress",
+            "id": "3",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
+              "id": 4,
               "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10037",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/",
+            "name": "To Do Human",
+            "untranslatedName": "To Do Human",
+            "id": "10037",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
               "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "untranslatedName": "Done",
+            "id": "10009",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10007",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "In Review",
+            "untranslatedName": "In Review",
+            "id": "10007",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Changes Requested",
+            "untranslatedName": "Changes Requested",
+            "id": "10008",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           },
           {
             "self": "https://example.atlassian.net/rest/api/3/status/10006",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Done",
-            "untranslatedName": "Done",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Blocked",
+            "untranslatedName": "Blocked",
             "id": "10006",
             "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
-              "id": 2,
-              "key": "done",
-              "colorName": "blue-gray",
-              "name": "DONE"
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           }
         ]
       },
       {
-        "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
-        "id": "10002",
+        "self": "https://example.atlassian.net/rest/api/3/issuetype/10005",
+        "id": "10005",
+        "name": "Story",
+        "subtask": false,
+        "statuses": [
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10005",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Ready",
+            "untranslatedName": "Ready",
+            "id": "10005",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10004",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Backlog",
+            "untranslatedName": "Backlog",
+            "id": "10004",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/3",
+            "description": "This work item is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "untranslatedName": "In Progress",
+            "id": "3",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10037",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/",
+            "name": "To Do Human",
+            "untranslatedName": "To Do Human",
+            "id": "10037",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "untranslatedName": "Done",
+            "id": "10009",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10007",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "In Review",
+            "untranslatedName": "In Review",
+            "id": "10007",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Changes Requested",
+            "untranslatedName": "Changes Requested",
+            "id": "10008",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10006",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Blocked",
+            "untranslatedName": "Blocked",
+            "id": "10006",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          }
+        ]
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/3/issuetype/10007",
+        "id": "10007",
+        "name": "Bug",
+        "subtask": false,
+        "statuses": [
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10005",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Ready",
+            "untranslatedName": "Ready",
+            "id": "10005",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10004",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Backlog",
+            "untranslatedName": "Backlog",
+            "id": "10004",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/3",
+            "description": "This work item is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "untranslatedName": "In Progress",
+            "id": "3",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10037",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/",
+            "name": "To Do Human",
+            "untranslatedName": "To Do Human",
+            "id": "10037",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+              "id": 2,
+              "key": "new",
+              "colorName": "blue-gray",
+              "name": "To Do"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "untranslatedName": "Done",
+            "id": "10009",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10007",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "In Review",
+            "untranslatedName": "In Review",
+            "id": "10007",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Changes Requested",
+            "untranslatedName": "Changes Requested",
+            "id": "10008",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          {
+            "self": "https://example.atlassian.net/rest/api/3/status/10006",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Blocked",
+            "untranslatedName": "Blocked",
+            "id": "10006",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          }
+        ]
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/3/issuetype/10008",
+        "id": "10008",
         "name": "Task",
         "subtask": false,
         "statuses": [
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10000",
+            "self": "https://example.atlassian.net/rest/api/3/status/10005",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "To Do Human",
-            "untranslatedName": "To Do Human",
-            "id": "10000",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
-              "id": 2,
-              "key": "new",
-              "colorName": "blue-gray",
-              "name": "TODO"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10001",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
             "name": "Ready",
             "untranslatedName": "Ready",
-            "id": "10001",
+            "id": "10005",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
               "id": 2,
               "key": "new",
               "colorName": "blue-gray",
-              "name": "TODO"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10002",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "In Progress",
-            "untranslatedName": "In Progress",
-            "id": "10002",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10003",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Blocked",
-            "untranslatedName": "Blocked",
-            "id": "10003",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "name": "To Do"
             }
           },
           {
             "self": "https://example.atlassian.net/rest/api/3/status/10004",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "In Review",
-            "untranslatedName": "In Review",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Backlog",
+            "untranslatedName": "Backlog",
             "id": "10004",
             "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
               "id": 2,
-              "key": "indeterminate",
+              "key": "new",
               "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "name": "To Do"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10005",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Changes Requested",
-            "untranslatedName": "Changes Requested",
-            "id": "10005",
+            "self": "https://example.atlassian.net/rest/api/3/status/3",
+            "description": "This work item is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "untranslatedName": "In Progress",
+            "id": "3",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
+              "id": 4,
               "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10006",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Done",
-            "untranslatedName": "Done",
-            "id": "10006",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
-              "id": 2,
-              "key": "done",
-              "colorName": "blue-gray",
-              "name": "DONE"
-            }
-          }
-        ]
-      },
-      {
-        "self": "https://example.atlassian.net/rest/api/3/issuetype/10003",
-        "id": "10003",
-        "name": "Subtask",
-        "subtask": true,
-        "statuses": [
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10000",
+            "self": "https://example.atlassian.net/rest/api/3/status/10037",
             "description": "",
             "iconUrl": "https://example.atlassian.net/",
             "name": "To Do Human",
             "untranslatedName": "To Do Human",
-            "id": "10000",
+            "id": "10037",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
               "id": 2,
               "key": "new",
               "colorName": "blue-gray",
-              "name": "TODO"
+              "name": "To Do"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10001",
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Ready",
-            "untranslatedName": "Ready",
-            "id": "10001",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "untranslatedName": "Done",
+            "id": "10009",
             "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
-              "id": 2,
-              "key": "new",
-              "colorName": "blue-gray",
-              "name": "TODO"
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10002",
+            "self": "https://example.atlassian.net/rest/api/3/status/10007",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "In Progress",
-            "untranslatedName": "In Progress",
-            "id": "10002",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10003",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Blocked",
-            "untranslatedName": "Blocked",
-            "id": "10003",
-            "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
-              "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
-            }
-          },
-          {
-            "self": "https://example.atlassian.net/rest/api/3/status/10004",
-            "description": "",
-            "iconUrl": "https://example.atlassian.net/",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
             "name": "In Review",
             "untranslatedName": "In Review",
-            "id": "10004",
+            "id": "10007",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
+              "id": 4,
               "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           },
           {
-            "self": "https://example.atlassian.net/rest/api/3/status/10005",
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
             "name": "Changes Requested",
             "untranslatedName": "Changes Requested",
-            "id": "10005",
+            "id": "10008",
             "statusCategory": {
               "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
-              "id": 2,
+              "id": 4,
               "key": "indeterminate",
-              "colorName": "blue-gray",
-              "name": "IN_PROGRESS"
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           },
           {
             "self": "https://example.atlassian.net/rest/api/3/status/10006",
             "description": "",
-            "iconUrl": "https://example.atlassian.net/",
-            "name": "Done",
-            "untranslatedName": "Done",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Blocked",
+            "untranslatedName": "Blocked",
             "id": "10006",
             "statusCategory": {
-              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
-              "id": 2,
-              "key": "done",
-              "colorName": "blue-gray",
-              "name": "DONE"
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
             }
           }
         ]

@@ -1,10 +1,10 @@
 {
   "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "note": "Written by hand, not recorded: reading a workflow scheme or a workflow is reserved to Jira administrators and the service account is not one (its real answer is the 403 recorded in workflowscheme-project-test-forbidden). The shape of the answer that succeeds follows the Atlassian REST v3 documentation. To record it, run scripts/record_fixtures.py once with an administrator's credentials.",
   "request": {
     "method": "GET",
     "query": {
-      "projectId": "10100"
+      "projectId": "10036"
     },
     "body": null,
     "path": "/rest/api/3/workflowscheme/project"
@@ -19,7 +19,7 @@
       "values": [
         {
           "projectIds": [
-            "10100"
+            "10036"
           ],
           "workflowScheme": {
             "id": 10200,

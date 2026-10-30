@@ -1,0 +1,25 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The Epics of the project, one per page: the empty last page.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/search/jql",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Epic\"",
+      "fields": [
+        "labels"
+      ],
+      "maxResults": 1,
+      "nextPageToken": "page-token-2"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [],
+      "isLast": true
+    }
+  }
+}

@@ -90,13 +90,14 @@ async def test_statuses_are_those_of_the_project_listed_once_across_its_issue_ty
 
     assert (names, c.replay.requests) == (
         [
-            "To Do Human",
             "Ready",
+            "Backlog",
             "In Progress",
-            "Blocked",
+            "To Do Human",
+            "Done",
             "In Review",
             "Changes Requested",
-            "Done",
+            "Blocked",
         ],
         [seen(f"{PROJECT}/statuses")],
     )
@@ -108,7 +109,7 @@ async def test_issue_types_are_those_of_the_project(connect: Connect) -> None:
     names = await c.tracker.issue_types("TEST")
 
     assert (names, c.replay.requests) == (
-        ["Epic", "Task", "Subtask"],
+        ["Sub-task", "Epic", "Story", "Bug", "Task"],
         [seen(PROJECT, {"expand": "issueTypes"})],
     )
 
@@ -150,7 +151,7 @@ async def test_transitions_come_from_the_workflow_with_a_global_one_from_every_o
         ],
         [
             seen(PROJECT, {"expand": "issueTypes"}),
-            seen("/rest/api/3/workflowscheme/project", {"projectId": "10100"}),
+            seen("/rest/api/3/workflowscheme/project", {"projectId": "10036"}),
             Seen("POST", WORKFLOWS, {}, {"workflowNames": ["SWO workflow"]}, BASIC_FOR_ENVIRON),
         ],
     )
@@ -365,11 +366,19 @@ async def test_a_scheme_without_any_workflow_is_reported_as_no_scheme(
 async def test_transitions_are_unknown_when_jira_reserves_the_workflow_to_administrators(
     connect: Connect, stage: str
 ) -> None:
-    exchanges = two_workflows()
-    refused = {"scheme": 1, "workflows": 2}[stage]
-    exchanges[refused].status = 403
-    exchanges[refused].body = {"errorMessages": ["Only Jira administrators."]}
-    c = await connect(*exchanges)
+    exchanges = {
+        "scheme": recorded("project-test", "workflowscheme-project-test-forbidden"),
+        # The scheme is the handwritten one that names "SWO workflow": the recorded refusal of
+        # the workflows read asks for the workflow of another name, so its request is set to it.
+        "workflows": [
+            *recorded("project-test", "workflowscheme-project-test"),
+            dataclasses.replace(
+                Exchange.recorded("workflows-test-forbidden"),
+                request_body={"workflowNames": ["SWO workflow"]},
+            ),
+        ],
+    }
+    c = await connect(*exchanges[stage])
 
     assert await c.tracker.transitions("TEST") is None
 

@@ -1,11 +1,12 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The link types of the site.",
   "request": {
     "method": "GET",
+    "path": "/rest/api/3/issueLinkType",
     "query": {},
-    "body": null,
-    "path": "/rest/api/3/issueLinkType"
+    "body": null
   },
   "response": {
     "status": 200,
