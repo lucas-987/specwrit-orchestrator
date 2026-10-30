@@ -4,6 +4,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from orchestrator.api.actions import ActionRefused
+from orchestrator.api.reconciles import ReconcileRequest, RequestStore
 from orchestrator.config import Config
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState, StopCause
 from orchestrator.core.model.decision import StopSession
@@ -32,12 +33,16 @@ class OperatorActions:
         engine: Callable[[], ContainerEngine],
         config: Callable[[], Config],
         apply: Apply,
+        requests: RequestStore,
+        wake: Callable[[], None],
     ) -> None:
         self._store = store
         self._engine = engine
         self._clock = clock
         self._config = config
         self._apply = apply
+        self._requests = requests
+        self._wake = wake
 
     async def pause(self, project: str, reason: str | None) -> None:
         async def work() -> None:
@@ -116,6 +121,20 @@ class OperatorActions:
 
     def kill_switch(self) -> bool:
         return self._store.kill_switch()
+
+    def request_reconcile(self, project: str, dry_run: bool) -> ReconcileRequest:
+        self._known(project)
+        if not self._config().projects[project].enabled:
+            raise ActionRefused(409, "conflict", f"project {project} is disabled")
+        request = self._requests.submit(project, dry_run)
+        self._wake()
+        return request
+
+    def reconcile_request(self, request_id: str) -> ReconcileRequest:
+        request = self._requests.get(request_id)
+        if request is None:
+            raise ActionRefused(404, "not_found", f"no reconcile request {request_id}")
+        return request
 
     def _known(self, project: str) -> ProjectId:
         if project not in self._config().projects:

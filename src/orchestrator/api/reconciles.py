@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from orchestrator.core.ports.store import DecisionEntry
 
@@ -36,10 +36,40 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
+def request_view(request: ReconcileRequest, redact: Callable[[str], str]) -> dict[str, Any]:
+    """The request as `GET /v1/reconciles/{id}` answers it; `redact` cleans a failure message."""
+    view: dict[str, Any] = {
+        "id": request.id,
+        "project": request.project,
+        "dry_run": request.dry_run,
+        "status": request.status.value,
+    }
+    if request.decision is not None:
+        decision = request.decision.decision
+        view["decision"] = {
+            "id": request.decision.id,
+            "dry_run": request.decision.dry_run,
+            "milestones": [
+                {"milestone": str(milestone), "phase": phase.value}
+                for milestone, phase in decision.phases.items()
+            ],
+            "actions": [
+                {"rule": action.rule, "reason": action.reason} for action in decision.actions
+            ],
+        }
+    if request.failure is not None:
+        view["error"] = {
+            "error": request.failure.error,
+            "message": redact(request.failure.message),
+            "details": {},
+        }
+    return view
+
+
 class RequestStore:
-    """At most `limit` requests are kept once they are finished: past it, the oldest finished
-    one is dropped. A request that has not finished is never dropped, so the store can hold
-    more than `limit` of them."""
+    """When the store holds more than `limit` requests, the oldest finished ones are dropped
+    until it holds `limit`. A request that has not finished is never dropped, so the store can
+    hold more than `limit` of them."""
 
     def __init__(self, limit: int, new_id: Callable[[], str] = _new_id) -> None:
         self._limit = limit

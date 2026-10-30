@@ -27,6 +27,7 @@ from orchestrator.adapters.store_sqlite.audit import SqliteAuditLog
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.errors import JiraError
 from orchestrator.api.projects import project_states
+from orchestrator.api.reconciles import ReconcileRequest, RequestFailure, RequestStore
 from orchestrator.api.server import ApiStartupError, Server
 from orchestrator.config import Config
 from orchestrator.config.effective import effective
@@ -37,7 +38,7 @@ from orchestrator.core.model.decision import Severity
 from orchestrator.core.model.snapshot import Pause, PauseCause
 from orchestrator.core.model.values import ProjectId
 from orchestrator.core.ports.engine import EngineUnavailable, RunnerExit
-from orchestrator.core.ports.store import NotificationPayload, Store
+from orchestrator.core.ports.store import DecisionEntry, NotificationPayload, Store
 from orchestrator.core.ports.tracker import Tracker
 from orchestrator.daemon.eligibility import EligibleSince
 from orchestrator.daemon.health import Health, Reason
@@ -58,6 +59,7 @@ logger = logging.getLogger(__name__)
 type Wait = Callable[[timedelta, asyncio.Event], Awaitable[None]]
 
 START_PAUSED_REASON = "orchestrator.start_paused"
+REQUESTS_KEPT = 100
 
 
 def _describe(error: Exception) -> str:
@@ -116,6 +118,8 @@ class Daemon:
         self._audit: AuditLog | None = None
         self._health = Health()
         self._validated: set[str] = set()
+        self._requests = RequestStore(REQUESTS_KEPT)
+        self._serving: dict[str, ReconcileRequest] = {}
 
     @property
     def config(self) -> Config:
@@ -161,6 +165,8 @@ class Daemon:
                 engine=self._shell.engine,
                 config=lambda: self.config,
                 apply=self.apply,
+                requests=self._requests,
+                wake=self._wake.set,
             ),
         )
         try:
@@ -237,9 +243,16 @@ class Daemon:
         self._service.watchdog()
         while not self._stopping:
             now = clock.now()
-            self._scheduler.sync(self._enabled(), now)
+            enabled = self._enabled()
+            self._scheduler.sync(enabled, now)
             self._take_command()
             if self._command is None and not self._commands:
+                for request in self._requests.queued():
+                    # A request for a project a reload disabled or removed stays queued.
+                    if request.project in enabled and not self._scheduler.is_running(
+                        request.project
+                    ):
+                        self._start_reconcile(request.project, store, request)
                 for project in self._scheduler.due(now):
                     self._start_reconcile(project, store)
             if now - last_watchdog >= self._watchdog_interval:
@@ -261,8 +274,13 @@ class Daemon:
 
     # The reconciles
 
-    def _start_reconcile(self, project: str, store: Store) -> None:
+    def _start_reconcile(
+        self, project: str, store: Store, request: ReconcileRequest | None = None
+    ) -> None:
         self._scheduler.started(project)
+        if request is not None:
+            self._requests.start(request)
+            self._serving[project] = request
         task = asyncio.create_task(self._reconcile(project, store))
         self._tasks[project] = task
 
@@ -273,16 +291,20 @@ class Daemon:
         deadline = began + config.reconcile.max_duration.total_seconds()
         extra = {"project": project}
         logger.debug("reconcile.started", extra={"event": "reconcile.started", **extra})
+        outcome: DecisionEntry | RequestFailure | None = None
         try:
-            await self._reconcile_within(project, store, config, deadline, began)
+            outcome = await self._reconcile_within(project, store, config, deadline, began)
         except asyncio.CancelledError:
+            outcome = RequestFailure("peer_unavailable", "the daemon stopped")
             raise
         except UNUSABLE as error:
+            outcome = RequestFailure("peer_unavailable", str(error))
             logger.error(
                 "reconcile.failed",
                 extra={"event": "reconcile.failed", "error": str(error), **extra},
             )
         except Exception as error:
+            outcome = RequestFailure("peer_unavailable", _describe(error))
             logger.error(
                 "reconcile.failed",
                 extra={
@@ -293,35 +315,54 @@ class Daemon:
                 exc_info=True,
             )
         finally:
+            self._settle(project, outcome)
             self._observing.discard(project)
             del self._tasks[project]
             self._steps = [steps for steps in self._steps if steps.is_following()]
             self._finished(project)
 
+    def _settle(self, project: str, outcome: DecisionEntry | RequestFailure | None) -> None:
+        """Gives the request the reconcile served, if any, its result."""
+        request = self._serving.get(project)
+        if request is None or outcome is None:
+            return
+        if isinstance(outcome, RequestFailure):
+            self._requests.fail(request, outcome)
+        else:
+            self._requests.succeed(request, outcome)
+
     def _finished(self, project: str) -> None:
-        """The next reconcile of the project is scheduled whatever came of this one."""
+        """The next reconcile of the project is scheduled whatever came of this one, unless it
+        was a dry run of the operator, which leaves the schedule as it was."""
         config = self.config
-        interval = effective(config, project).settings[("reconcile", "interval")].value
-        self._scheduler.finished(
-            project, self._shell.clock.now(), interval, config.reconcile.jitter
-        )
+        now = self._shell.clock.now()
+        # `_settle` has read the request already: it is forgotten only here.
+        request = self._serving.pop(project, None)
+        if request is not None and request.dry_run:
+            self._scheduler.released(project, now)
+        else:
+            interval = effective(config, project).settings[("reconcile", "interval")].value
+            self._scheduler.finished(project, now, interval, config.reconcile.jitter)
         self._wake.set()
 
     async def _reconcile_within(
         self, project: str, store: Store, config: Config, deadline: float, began: float
-    ) -> None:
+    ) -> DecisionEntry | RequestFailure:
         loop = asyncio.get_running_loop()
         shell = self._shell
-        dry_run = config.orchestrator.dry_run
+        request = self._serving.get(project)
+        dry_run = config.orchestrator.dry_run or (request is not None and request.dry_run)
         self._observing.add(project)
         async with shell.connect(config, project, shell.environ, shell.clock) as peers:
             limit = asyncio.timeout_at(deadline)
             try:
                 async with limit:
-                    if project not in self._validated and not await self._validate_mapping(
-                        config, project, peers.tracker, store
+                    if project not in self._validated and (
+                        problems := await self._validate_mapping(
+                            config, project, peers.tracker, store
+                        )
                     ):
-                        return
+                        return RequestFailure("peer_unavailable", problems)
                     journaled = await decide_and_journal(
                         config,
                         project,
@@ -335,10 +376,9 @@ class Daemon:
                 if not limit.expired():
                     raise
                 self._abandoned(project, "observing", began)
-                self._failed(
-                    project, Reason.RECONCILE_ABANDONED, "abandoned while observing", store
-                )
-                return
+                detail = "abandoned while observing"
+                self._failed(project, Reason.RECONCILE_ABANDONED, detail, store)
+                return RequestFailure("reconcile_abandoned", detail)
             except (ObservationFailed, PeerUnavailable, JiraError) as error:
                 self._failed(project, Reason.TRACKER_UNREACHABLE, str(error), store)
                 raise
@@ -370,13 +410,16 @@ class Daemon:
                 steps=steps,
             )
             overran = overran or loop.time() >= deadline
+        failure: RequestFailure | None = None
         if overran:
             self._abandoned(project, "acting", began)
-            self._failed(project, Reason.RECONCILE_ABANDONED, "abandoned while acting", store)
+            detail = "abandoned while acting"
+            self._failed(project, Reason.RECONCILE_ABANDONED, detail, store)
+            failure = RequestFailure("reconcile_abandoned", detail)
         elif not journaled.code_host_known:
-            self._failed(
-                project, Reason.CODEHOST_UNREACHABLE, "the code host did not answer", store
-            )
+            detail = "the code host did not answer"
+            self._failed(project, Reason.CODEHOST_UNREACHABLE, detail, store)
+            failure = RequestFailure("peer_unavailable", detail)
         else:
             self._succeeded(project, store)
         if not overran and acted.completed:
@@ -392,6 +435,7 @@ class Daemon:
                     "duration_ms": (loop.time() - began) * 1000,
                 },
             )
+        return failure or entry
 
     def _abandoned(self, project: str, stage: str, began: float) -> None:
         loop = asyncio.get_running_loop()
@@ -411,11 +455,21 @@ class Daemon:
         reason = self._health.reason(project)
         return None if reason is None else reason.value
 
+    def _counts(self, project: str) -> bool:
+        """A dry run of the operator acts on nothing, so it neither degrades a project nor
+        lifts its degradation."""
+        request = self._serving.get(project)
+        return request is None or not request.dry_run
+
     def _failed(self, project: str, reason: Reason, detail: str, store: Store) -> None:
-        if self._health.failed(project, reason, self.config.health.degraded_after):
+        if self._counts(project) and self._health.failed(
+            project, reason, self.config.health.degraded_after
+        ):
             self._entered_degraded(project, reason, detail, store)
 
     def _succeeded(self, project: str, store: Store) -> None:
+        if not self._counts(project):
+            return
         left = self._health.succeeded(project)
         if left is None:
             return
@@ -490,15 +544,16 @@ class Daemon:
 
     async def _validate_mapping(
         self, config: Config, project: str, tracker: Tracker, store: Store
-    ) -> bool:
-        """Whether the mapping of `project` fits the tracker; if not, the problems are logged and
-        the reconcile counts as failed."""
+    ) -> str | None:
+        """None when the mapping of `project` fits the tracker; if not, the problems are logged,
+        the reconcile counts as failed and they are returned."""
         problems = await self._mapping_problems(config, project, tracker)
         if problems:
-            self._failed(project, Reason.MAPPING_INVALID, self._logged(project, problems), store)
-            return False
+            text = self._logged(project, problems)
+            self._failed(project, Reason.MAPPING_INVALID, text, store)
+            return text
         self._validated.add(project)
-        return True
+        return None
 
     async def _mapping_problems(
         self, config: Config, project: str, tracker: Tracker

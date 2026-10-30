@@ -224,6 +224,13 @@ def with_max_duration(duration: timedelta) -> Callable[[Config], Config]:
     return configure
 
 
+def with_degraded_after(failures: int) -> Callable[[Config], Config]:
+    def configure(config: Config) -> Config:
+        return replace(config, health=replace(config.health, degraded_after=failures))
+
+    return configure
+
+
 @contextmanager
 def json_log(config: Config) -> Iterator[Callable[[], list[dict[str, Any]]]]:
     """Installs the JSON log on a buffer; the reader gives the lines, each validated."""

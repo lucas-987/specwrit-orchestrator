@@ -16,6 +16,7 @@ from openapi_core.contrib.aiohttp import AIOHTTPOpenAPIWebRequest
 from openapi_core.validation.request.exceptions import RequestBodyValidationError
 
 from orchestrator.api.actions import ActionRefused, Actions
+from orchestrator.api.reconciles import request_view
 from orchestrator.config.model import Api
 from orchestrator.redaction import Redactor
 
@@ -213,6 +214,19 @@ class Server:
                 ticket = request.match_info["key"]
                 await self._actions.release(ticket)
                 return web.json_response({"ticket": ticket, "held": False})
+            case "POST", "/v1/reconcile":
+                # The contract validation has refused any `dry_run` other than "true" or "false".
+                queued = self._actions.request_reconcile(
+                    body["project"], request.query.get("dry_run") == "true"
+                )
+                return web.json_response(
+                    {"id": queued.id, "status": queued.status.value},
+                    status=202,
+                    headers={"Location": f"/v1/reconciles/{queued.id}"},
+                )
+            case "GET", "/v1/reconciles/{id}":
+                found = self._actions.reconcile_request(request.match_info["id"])
+                return web.json_response(request_view(found, self._redactor.redact))
             case "GET", "/v1/kill-switch":
                 return web.json_response({"enabled": self._actions.kill_switch()})
             case "POST", "/v1/kill-switch":
