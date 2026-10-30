@@ -16,7 +16,13 @@ import aiohttp
 import pytest
 from yarl import URL
 
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.model.attempts import (
+    AttemptRecord,
+    AttemptState,
+    Situation,
+    StopCause,
+    TicketSituation,
+)
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
@@ -460,6 +466,29 @@ async def test_releasing_a_ticket_without_a_hold_is_refused_as_not_found(
         404,
         {"error": "not_found", "message": "ALPHA-10 is not held", "details": {}},
     )
+
+
+async def test_releasing_a_held_ticket_records_the_time_of_the_release(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    with rig.store() as store:
+        store.put_hold(ALPHA, held(ALPHA_10))
+    async with serving(rig):
+        await post(rig, "/v1/tickets/ALPHA-10/release")
+        with rig.store() as store:
+            releases = store.releases(ALPHA)
+
+    assert releases == {ALPHA_10: rig.clock.now()}
+
+
+async def test_a_refused_release_records_nothing(tmp_path: Path, minimal_toml: str) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        await post(rig, "/v1/tickets/ALPHA-10/release")
+        with rig.store() as store:
+            releases = store.releases(ALPHA)
+
+    assert releases == {}
 
 
 # --- stop
@@ -967,4 +996,56 @@ async def test_an_operation_without_a_handler_is_still_not_found(
     assert (status, body) == (
         404,
         {"error": "not_found", "message": "Path is not known", "details": {}},
+    )
+
+
+# --- the resumption after a release
+
+
+def stopped_attempt(number: int, situation: TicketSituation) -> AttemptRecord:
+    """An attempt of ALPHA-10 in the state entry it is worked in, ended `agent_stopped` long ago."""
+    return replace(
+        record(number, state=AttemptState.AGENT_STOPPED, situation=situation),
+        requested_at=SINCE,
+        ended_at=SINCE,
+        request_state_entered_at=READY_SINCE if number > 1 else BEFORE_START,
+        moved_state_entered_at=READY_SINCE if number == 1 else None,
+    )
+
+
+@pytest.mark.scenario("M3-S21")
+async def test_a_held_ticket_can_be_released(tmp_path: Path, minimal_toml: str) -> None:
+    """A held ticket can be released."""
+    engine = HeldEngine()
+    rig = a_rig(tmp_path, minimal_toml, tracker=worked_tracker(), engine=engine)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, stopped_attempt(1, Situation.START_TICKET))
+        store.save_attempt(ALPHA, stopped_attempt(2, Situation.RESUME_TICKET))
+        store.put_hold(
+            ALPHA,
+            Hold(
+                ticket=ALPHA_10,
+                reason=HoldReason.BUDGET_EXHAUSTED,
+                held_at=SINCE,
+                held_state_entered_at=READY_SINCE,
+            ),
+        )
+    async with serving(rig):
+        status, body = await post(rig, "/v1/tickets/ALPHA-10/release")
+        with rig.store() as store:
+            holds = store.holds(ALPHA)
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: len(engine.started) == 1)
+
+    assert (status, valid("/v1/tickets/ALPHA-10/release", status, body)) == (
+        200,
+        {"ticket": "ALPHA-10", "held": False},
+    )
+    assert holds == ()
+    [resumed] = engine.started
+    assert (resumed.container.session, resumed.container.attempt, resumed.container.situation) == (
+        SessionId("ALPHA-10"),
+        Attempt(3),
+        Situation.RESUME_TICKET,
     )

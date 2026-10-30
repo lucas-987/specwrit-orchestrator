@@ -365,6 +365,16 @@ async def test_the_facts_of_another_project_are_left_out() -> None:
     )
 
 
+async def test_the_releases_of_the_project_are_copied_into_the_snapshot() -> None:
+    store = FakeStore()
+    store.put_release(ALPHA, TEN, ENTERED)
+    store.put_release(BETA, TicketKey("BETA-5"), ENTERED)
+
+    snapshot = await observer(store=store).observe(project())
+
+    assert dict(snapshot.releases) == {TEN: ENTERED}
+
+
 async def test_the_time_of_the_snapshot_is_the_clock_s() -> None:
     clock = FakeClock(current=datetime(2026, 11, 2, 8, 30, tzinfo=UTC))
 

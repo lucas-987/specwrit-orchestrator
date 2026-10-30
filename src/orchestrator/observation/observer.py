@@ -82,6 +82,7 @@ class Observer:
             containers=containers,
             attempts=self._store.attempts(config.project),
             holds={hold.ticket: hold for hold in self._store.holds(config.project)},
+            releases=self._store.releases(config.project),
             pause=self._store.pause(config.project),
             kill_switch=self._store.kill_switch(),
             preconditions=preconditions,

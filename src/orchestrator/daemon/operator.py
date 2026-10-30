@@ -101,6 +101,7 @@ class OperatorActions:
             for project in self._config().projects:
                 name = ProjectId(project)
                 if any(hold.ticket == key for hold in self._store.holds(name)):
+                    self._store.put_release(name, key, self._clock.now())
                     release_ticket(self._store, name, key)
                     return
             raise ActionRefused(404, "not_found", f"{ticket} is not held")
