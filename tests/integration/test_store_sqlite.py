@@ -637,6 +637,28 @@ def test_a_hold_is_stored_with_its_project_and_times(conn: sqlite3.Connection) -
     ]
 
 
+def test_a_release_is_stored_with_its_project_and_its_time(conn: sqlite3.Connection) -> None:
+    store = SqliteStore(conn, NO_REDACTION, FakeClock())
+
+    store.put_release(ALPHA, ALPHA_10, NOW)
+
+    assert conn.execute("SELECT * FROM ticket_release").fetchall() == [
+        ("ALPHA-10", "alpha", "2026-10-15T12:00:00Z")
+    ]
+
+
+def test_the_release_of_a_ticket_survives_a_reopen(tmp_path: Path) -> None:
+    first = open_store(tmp_path)
+    SqliteStore(first, NO_REDACTION, FakeClock()).put_release(ALPHA, ALPHA_10, NOW)
+    first.close()
+
+    second = open_store(tmp_path)
+    try:
+        assert SqliteStore(second, NO_REDACTION, FakeClock()).releases(ALPHA) == {ALPHA_10: NOW}
+    finally:
+        second.close()
+
+
 def test_a_stored_decision_of_an_unknown_kind_is_refused_on_read(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT INTO decision"

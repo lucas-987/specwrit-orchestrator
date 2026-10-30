@@ -578,6 +578,32 @@ def test_releasing_a_ticket_that_is_not_held_changes_nothing(store: Store) -> No
     assert store.holds(ALPHA) == ()
 
 
+def test_the_release_of_a_ticket_is_kept_per_project_with_its_time(store: Store) -> None:
+    assert store.releases(ALPHA) == {}
+
+    store.put_release(ALPHA, ALPHA_10, NOW)
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW}
+    assert store.releases(BETA) == {}
+
+
+def test_a_later_release_of_a_ticket_replaces_the_earlier_one(store: Store) -> None:
+    store.put_release(ALPHA, ALPHA_10, NOW)
+    store.put_release(ALPHA, ALPHA_11, NOW)
+
+    store.put_release(ALPHA, ALPHA_10, NOW + timedelta(hours=1))
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW + timedelta(hours=1), ALPHA_11: NOW}
+
+
+def test_releasing_a_hold_keeps_the_recorded_release_of_the_ticket(store: Store) -> None:
+    store.put_release(ALPHA, ALPHA_10, NOW)
+
+    store.release_hold(ALPHA_10)
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW}
+
+
 def test_a_usage_limit_pause_keeps_its_end_and_its_message(store: Store) -> None:
     pause = Pause(
         cause=PauseCause.USAGE_LIMIT,

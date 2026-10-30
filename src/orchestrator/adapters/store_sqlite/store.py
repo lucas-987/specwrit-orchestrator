@@ -6,7 +6,7 @@ and times are not: they are built from validated values and never carry free tex
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from typing import Any
@@ -472,6 +472,20 @@ class SqliteStore(Store):
 
     def release_hold(self, ticket: TicketKey) -> None:
         self._conn.execute("DELETE FROM ticket_hold WHERE ticket = ?", (str(ticket),))
+
+    def releases(self, project: ProjectId) -> Mapping[TicketKey, datetime]:
+        rows = self._conn.execute(
+            "SELECT ticket, released_at FROM ticket_release WHERE project = ?", (str(project),)
+        ).fetchall()
+        return {TicketKey(ticket): read_time(released_at) for ticket, released_at in rows}
+
+    def put_release(self, project: ProjectId, ticket: TicketKey, released_at: datetime) -> None:
+        self._conn.execute(
+            "INSERT INTO ticket_release (ticket, project, released_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (ticket) DO UPDATE SET project = excluded.project,"
+            " released_at = excluded.released_at",
+            (str(ticket), str(project), time_text(released_at)),
+        )
 
     def pause(self, project: ProjectId) -> Pause | None:
         row = self._conn.execute(

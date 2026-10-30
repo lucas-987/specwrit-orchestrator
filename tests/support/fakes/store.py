@@ -1,7 +1,7 @@
 """A store keeping everything in memory, with the semantics the protocol states."""
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -30,6 +30,7 @@ class FakeStore:
     _transitions: dict[_AttemptKey, list[AttemptTransition]] = field(default_factory=dict)
     _metrics: dict[_AttemptKey, AttemptMetrics] = field(default_factory=dict)
     _holds: dict[TicketKey, tuple[ProjectId, Hold]] = field(default_factory=dict)
+    _releases: dict[TicketKey, tuple[ProjectId, datetime]] = field(default_factory=dict)
     _pauses: dict[ProjectId, Pause] = field(default_factory=dict)
     _kill_switch: bool = False
     _decisions: list[DecisionEntry] = field(default_factory=list)
@@ -167,6 +168,16 @@ class FakeStore:
 
     def release_hold(self, ticket: TicketKey) -> None:
         self._holds.pop(ticket, None)
+
+    def releases(self, project: ProjectId) -> Mapping[TicketKey, datetime]:
+        return {
+            ticket: released_at
+            for ticket, (owner, released_at) in self._releases.items()
+            if owner == project
+        }
+
+    def put_release(self, project: ProjectId, ticket: TicketKey, released_at: datetime) -> None:
+        self._releases[ticket] = (project, released_at)
 
     def pause(self, project: ProjectId) -> Pause | None:
         return self._pauses.get(project)

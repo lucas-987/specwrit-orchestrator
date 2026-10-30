@@ -1,5 +1,6 @@
 """What the orchestrator keeps between reconciles, in the vocabulary of the snapshot."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -163,6 +164,10 @@ class Store(Protocol):
     def put_hold(self, project: ProjectId, hold: Hold) -> None: ...
 
     def release_hold(self, ticket: TicketKey) -> None: ...
+
+    def releases(self, project: ProjectId) -> Mapping[TicketKey, datetime]: ...
+
+    def put_release(self, project: ProjectId, ticket: TicketKey, released_at: datetime) -> None: ...
 
     def pause(self, project: ProjectId) -> Pause | None: ...
 
