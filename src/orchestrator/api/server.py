@@ -6,6 +6,7 @@ import socket
 import stat
 import struct
 from collections.abc import Callable
+from functools import cache
 from importlib import metadata, resources
 from typing import Any
 
@@ -29,6 +30,14 @@ _NOT_JSON = object()
 
 class ApiStartupError(Exception):
     pass
+
+
+@cache
+def _contract() -> tuple[OpenAPI, dict[str, Any]]:
+    """The contract and its parsed text, read once per process: validating it is slow and blocks
+    the event loop, and a daemon can be started many times."""
+    contract = resources.files("orchestrator.api").joinpath("maintenance-api.yaml")
+    return OpenAPI.from_file_path(str(contract)), yaml.safe_load(contract.read_bytes())
 
 
 def _decode(raw: bytes | None) -> object:
@@ -70,9 +79,7 @@ class Server:
         self._projects = projects
         self._actions = actions
         self._runner: web.AppRunner | None = None
-        contract = resources.files("orchestrator.api").joinpath("maintenance-api.yaml")
-        self._openapi = OpenAPI.from_file_path(str(contract))
-        data = yaml.safe_load(contract.read_bytes())
+        self._openapi, data = _contract()
         app = web.Application(client_max_size=int(config.max_request_size))
         for path, methods in data["paths"].items():
             for method in methods:

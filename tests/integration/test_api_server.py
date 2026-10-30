@@ -38,6 +38,32 @@ async def call(path: Path, method: str, url: str, **kwargs: Any) -> tuple[int, A
         return response.status, await response.json()
 
 
+def test_the_contract_is_read_and_validated_once_for_all_the_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validating the contract takes a good part of a second and blocks the event loop; a daemon
+    restarted many times in one process (as the chaos test does) must not pay it each time."""
+    from openapi_core import OpenAPI
+
+    from orchestrator.api import server as module
+
+    module._contract.cache_clear()
+    loaded: list[str] = []
+    original = OpenAPI.from_file_path
+
+    def counting(path: str) -> OpenAPI:
+        loaded.append(path)
+        return original(path)
+
+    monkeypatch.setattr(OpenAPI, "from_file_path", counting)
+    for name in ("one.sock", "two.sock"):
+        Server(
+            Api(socket=tmp_path / name), lambda: "ok", lambda *args: None, Redactor(frozenset(), ())
+        )
+
+    assert len(loaded) == 1
+
+
 async def test_the_socket_is_readable_by_its_owner_only(tmp_path: Path) -> None:
     path = tmp_path / "api.sock"
     server = Server(Api(socket=path), lambda: "ok", lambda *args: None, Redactor(frozenset(), ()))
