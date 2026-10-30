@@ -153,6 +153,7 @@ class Daemon:
             OperatorActions(
                 store=store,
                 clock=self._shell.clock,
+                engine=self._shell.engine,
                 config=lambda: self.config,
                 apply=self._apply,
             ),

@@ -3,7 +3,8 @@
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,13 +12,17 @@ import aiohttp
 import pytest
 from yarl import URL
 
+from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation, StopCause
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.model.values import ProjectId, TicketKey
-from support.daemon import INTERVAL, Rig, a_rig, actions_of, until
-from support.fakes import FakeTracker
+from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
+from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.ports.engine import Container, ContainerRole, EngineUnavailable
+from orchestrator.core.ports.tracker import TrackedMilestone
+from support.daemon import INTERVAL, HeldEngine, Rig, a_rig, actions_of, until
+from support.fakes import FakeTracker, Stopped
 from support.maintenance_api import response_errors
-from support.reconcile_once import ALPHA, with_ready_ticket
-from support.records import ALPHA_10, ALPHA_11
+from support.reconcile_once import ALPHA, READY_SINCE, a_ticket, with_ready_ticket
+from support.records import ALPHA_10, ALPHA_11, publishing, record
 
 SINCE = datetime(2026, 10, 15, 11, 0, tzinfo=UTC)
 RESET = datetime(2026, 10, 15, 17, 10, tzinfo=UTC)
@@ -379,3 +384,218 @@ async def test_releasing_a_ticket_without_a_hold_is_refused_as_not_found(
         404,
         {"error": "not_found", "message": "ALPHA-10 is not held", "details": {}},
     )
+
+
+# --- stop
+
+BEFORE_START = READY_SINCE - timedelta(days=1)
+
+
+def worked_tracker() -> FakeTracker:
+    """ALPHA-10, being worked since READY_SINCE, in the milestone M1 of ALPHA."""
+    tracker = FakeTracker()
+    tracker.add_issue(ALPHA_10, "In Progress", READY_SINCE)
+    tracker.milestones_of = {
+        "ALPHA": [
+            TrackedMilestone(
+                key=Milestone("M1"),
+                issue=TicketKey("ALPHA-900"),
+                tickets=(a_ticket("ALPHA-10", WorkflowState.BEING_WORKED, "In Progress"),),
+            )
+        ]
+    }
+    return tracker
+
+
+def first_attempt(state: AttemptState = AttemptState.RUNNING) -> AttemptRecord:
+    """The first attempt of ALPHA-10, which started the state entry it is worked in."""
+    return replace(
+        record(1, state=state),
+        request_state_entered_at=BEFORE_START,
+        moved_state_entered_at=READY_SINCE,
+    )
+
+
+def runner_of_alpha_10() -> Container:
+    return Container(
+        session=SessionId("ALPHA-10"),
+        attempt=Attempt(1),
+        project=ALPHA,
+        situation=Situation.START_TICKET,
+        role=ContainerRole.RUNNER,
+    )
+
+
+def stored_attempts(rig: Rig) -> tuple[AttemptRecord, ...]:
+    with rig.store() as store:
+        return store.attempts(ALPHA)
+
+
+def held_tickets(rig: Rig) -> list[tuple[TicketKey, HoldReason]]:
+    with rig.store() as store:
+        return [(hold.ticket, hold.reason) for hold in store.holds(ALPHA)]
+
+
+@pytest.mark.scenario("M3-S10")
+async def test_stopping_a_session_cancels_it_and_holds_the_ticket_without_touching_the_tracker(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """Stopping a session cancels it and holds the ticket without touching the tracker."""
+    engine = HeldEngine()
+    engine.leave(runner_of_alpha_10())
+    tracker = worked_tracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker, engine=engine)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, first_attempt())
+    async with serving(rig):
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        [saved] = stored_attempts(rig)
+        engine.release.set()
+        await until(lambda: stored_attempts(rig)[0].state is AttemptState.COLLECTING)
+        rig.clock.advance(INTERVAL)
+        rig.daemon.request_reconcile("alpha")
+        await until(lambda: held_tickets(rig) != [])
+        [ended] = stored_attempts(rig)
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        200,
+        {"attempt": "ALPHA-10-a1", "outcome": "cancelled"},
+    )
+    assert (saved.state, saved.stop_cause) == (AttemptState.RUNNING, StopCause.OPERATOR)
+    assert engine.stopped == [
+        Stopped(SessionId("ALPHA-10"), ContainerRole.RUNNER, rig.daemon.config.sessions.stop_grace)
+    ]
+    assert ended.state is AttemptState.CANCELLED
+    assert held_tickets(rig) == [(ALPHA_10, HoldReason.CANCELLED)]
+    assert (tracker.written, tracker.status_of(ALPHA_10)) == ([], "In Progress")
+
+
+async def test_stopping_an_unknown_attempt_is_refused_as_not_found(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        404,
+        {"error": "not_found", "message": "no attempt ALPHA-10-a1", "details": {}},
+    )
+
+
+@pytest.mark.parametrize(
+    "state", [state for state in AttemptState if state is not AttemptState.RUNNING]
+)
+async def test_stopping_an_attempt_that_is_not_running_is_refused_with_its_state(
+    tmp_path: Path, minimal_toml: str, state: AttemptState
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    async with serving(rig):
+        with rig.store() as store:
+            store.save_attempt(ALPHA, record(1, state=state))
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        [kept] = stored_attempts(rig)
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        409,
+        {
+            "error": "conflict",
+            "message": f"attempt ALPHA-10-a1 is {state.value}, not running",
+            "details": {},
+        },
+    )
+    assert (kept.state, kept.stop_cause, rig.engine.stopped) == (state, None, [])
+
+
+async def test_stopping_the_publication_of_a_milestone_stops_its_session(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    engine = HeldEngine()
+    rig = a_rig(tmp_path, minimal_toml, engine=engine)
+    engine.leave(
+        Container(
+            session=SessionId("alpha-m1-publish"),
+            attempt=Attempt(1),
+            project=ALPHA,
+            situation=Situation.PUBLISH_MILESTONE,
+            role=ContainerRole.RUNNER,
+        )
+    )
+    with rig.store() as store:
+        store.save_attempt(ALPHA, publishing())
+    async with serving(rig):
+        status, body = await post(rig, "/v1/sessions/alpha-m1-publish-a1/stop")
+        [saved] = stored_attempts(rig)
+        engine.release.set()
+
+    assert (status, valid("/v1/sessions/alpha-m1-publish-a1/stop", status, body)) == (
+        200,
+        {"attempt": "alpha-m1-publish-a1", "outcome": "cancelled"},
+    )
+    assert (saved.stop_cause, [stop.session for stop in engine.stopped]) == (
+        StopCause.OPERATOR,
+        [SessionId("alpha-m1-publish")],
+    )
+
+
+async def test_stopping_a_session_of_a_disabled_project_stops_it(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    engine = HeldEngine()
+    rig = a_rig(tmp_path, minimal_toml, extra=BETA_TOML, engine=engine)
+    engine.leave(replace(runner_of_alpha_10(), project=BETA))
+    with rig.store() as store:
+        store.save_attempt(BETA, first_attempt())
+    async with serving(rig):
+        status, _ = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        with rig.store() as store:
+            [saved] = store.attempts(BETA)
+        engine.release.set()
+
+    assert (status, saved.stop_cause, len(engine.stopped)) == (200, StopCause.OPERATOR, 1)
+
+
+async def test_stopping_a_session_whose_container_is_gone_still_cancels_it(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    async with serving(rig):
+        with rig.store() as store:
+            store.save_attempt(ALPHA, first_attempt())
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        [saved] = stored_attempts(rig)
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        200,
+        {"attempt": "ALPHA-10-a1", "outcome": "cancelled"},
+    )
+    assert saved.stop_cause is StopCause.OPERATOR
+
+
+@dataclass
+class DeafEngine(HeldEngine):
+    async def stop(self, session: SessionId, role: ContainerRole, grace: timedelta) -> None:
+        raise EngineUnavailable("the engine went away")
+
+
+async def test_stopping_a_session_while_the_engine_does_not_answer_is_refused_as_unavailable(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    engine = DeafEngine()
+    engine.leave(runner_of_alpha_10())
+    rig = a_rig(tmp_path, minimal_toml, tracker=worked_tracker(), engine=engine)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, first_attempt())
+    async with serving(rig):
+        status, body = await post(rig, "/v1/sessions/ALPHA-10-a1/stop")
+        [saved] = stored_attempts(rig)
+        engine.release.set()
+
+    assert (status, valid("/v1/sessions/ALPHA-10-a1/stop", status, body)) == (
+        503,
+        {
+            "error": "peer_unavailable",
+            "message": "the container engine did not answer",
+            "details": {},
+        },
+    )
+    assert (saved.state, saved.stop_cause) == (AttemptState.RUNNING, StopCause.OPERATOR)

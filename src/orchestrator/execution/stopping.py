@@ -31,7 +31,8 @@ class RunnerStop:
         self._engine = engine
         self._stop_grace = stop_grace
 
-    async def stop(self, project: ProjectId, action: StopSession) -> None:
+    async def stop(self, project: ProjectId, action: StopSession) -> bool:
+        """Whether the engine answered: it did not when it was unavailable."""
         attempt = stored_attempt(self._store, project, action.session, action.attempt)
         stopping = dataclasses.replace(attempt, stop_cause=action.cause)
         self._store.save_attempt(project, stopping)
@@ -41,6 +42,8 @@ class RunnerStop:
             self._warn("session.stop_container_gone", project, stopping, action)
         except EngineUnavailable as unavailable:
             self._warn("session.stop_failed", project, stopping, action, error=str(unavailable))
+            return False
+        return True
 
     def _warn(
         self,

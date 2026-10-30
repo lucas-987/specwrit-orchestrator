@@ -205,6 +205,10 @@ class Server:
                 project = request.match_info["project"]
                 await self._actions.resume(project)
                 return web.json_response({"project": project, "paused": False})
+            case "POST", "/v1/sessions/{attempt}/stop":
+                attempt = request.match_info["attempt"]
+                await self._actions.stop(attempt)
+                return web.json_response({"attempt": attempt, "outcome": "cancelled"})
             case "POST", "/v1/tickets/{key}/release":
                 ticket = request.match_info["key"]
                 await self._actions.release(ticket)
@@ -212,6 +216,7 @@ class Server:
             case "GET", "/v1/kill-switch":
                 return web.json_response({"enabled": self._actions.kill_switch()})
             case "POST", "/v1/kill-switch":
-                await self._actions.set_kill_switch(body["enabled"])
-                return web.json_response({"enabled": body["enabled"]})
+                enabled = body["enabled"]
+                await self._actions.set_kill_switch(enabled)
+                return web.json_response({"enabled": enabled})
         return _error(404, "not_found", "Path is not known")
