@@ -45,6 +45,9 @@ class Scheduler:
         times = [when for project, when in self._next.items() if project not in self._running]
         return min(times, default=None)
 
+    def is_running(self, project: str) -> bool:
+        return project in self._running
+
     def started(self, project: str) -> None:
         self._running.add(project)
 
@@ -57,6 +60,14 @@ class Scheduler:
             self._next[project] = now
         else:
             self._next[project] = next_due(now, interval, jitter, self._draw())
+
+    def released(self, project: str, now: datetime) -> None:
+        """Ends a reconcile that leaves the schedule as it was, apart from a request made while
+        it ran."""
+        self._running.discard(project)
+        if project in self._requested:
+            self._requested.discard(project)
+            self._next[project] = now
 
     def bring_forward(self, project: str, now: datetime) -> None:
         if project not in self._next:

@@ -209,3 +209,68 @@ def test_a_request_for_a_project_that_was_dropped_is_not_applied_to_its_return()
     schedule.finished("alpha", at(20), timedelta(hours=1), 0)
 
     assert schedule.due(at(20)) == []
+
+
+# --- a reconcile that does not reschedule (a dry run asked by the operator)
+
+
+def test_a_project_is_running_from_its_start_to_its_end() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    before = schedule.is_running("alpha")
+    schedule.started("alpha")
+    during = schedule.is_running("alpha")
+    schedule.finished("alpha", T0, MINUTE, 0)
+
+    assert (before, during, schedule.is_running("alpha")) == (False, True, False)
+
+
+def test_a_released_project_keeps_the_time_it_had() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    schedule.started("alpha")
+    schedule.finished("alpha", T0, timedelta(minutes=10), 0)
+    schedule.started("alpha")
+
+    schedule.released("alpha", at(30))
+
+    assert (schedule.due(at(599)), schedule.due(at(600))) == ([], ["alpha"])
+
+
+def test_a_released_project_that_was_asked_for_meanwhile_is_due_at_once() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    schedule.started("alpha")
+    schedule.finished("alpha", T0, timedelta(hours=1), 0)
+    schedule.started("alpha")
+    schedule.bring_forward("alpha", at(10))
+
+    schedule.released("alpha", at(20))
+
+    assert schedule.due(at(20)) == ["alpha"]
+
+
+def test_a_released_project_is_not_asked_for_twice() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    schedule.started("alpha")
+    schedule.finished("alpha", T0, timedelta(hours=1), 0)
+    schedule.started("alpha")
+    schedule.bring_forward("alpha", at(10))
+    schedule.released("alpha", at(20))
+    schedule.started("alpha")
+
+    schedule.finished("alpha", at(30), timedelta(hours=1), 0)
+
+    assert schedule.due(at(30)) == []
+
+
+def test_a_project_dropped_while_a_reconcile_ran_stays_dropped_when_it_is_released() -> None:
+    schedule = scheduler()
+    schedule.sync(["alpha"], T0)
+    schedule.started("alpha")
+    schedule.sync([], at(5))
+
+    schedule.released("alpha", at(10))
+
+    assert (schedule.is_running("alpha"), schedule.due(at(3600))) == (False, [])
