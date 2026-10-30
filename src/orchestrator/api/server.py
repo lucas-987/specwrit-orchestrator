@@ -205,6 +205,10 @@ class Server:
                 project = request.match_info["project"]
                 await self._actions.resume(project)
                 return web.json_response({"project": project, "paused": False})
+            case "POST", "/v1/tickets/{key}/release":
+                ticket = request.match_info["key"]
+                await self._actions.release(ticket)
+                return web.json_response({"ticket": ticket, "held": False})
             case "GET", "/v1/kill-switch":
                 return web.json_response({"enabled": self._actions.kill_switch()})
             case "POST", "/v1/kill-switch":

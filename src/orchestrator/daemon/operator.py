@@ -6,9 +6,10 @@ from collections.abc import Awaitable, Callable
 from orchestrator.api.actions import ActionRefused
 from orchestrator.config import Config
 from orchestrator.core.model.snapshot import Pause, PauseCause
-from orchestrator.core.model.values import ProjectId
+from orchestrator.core.model.values import ProjectId, TicketKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import Store
+from orchestrator.execution.releasing import release_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,18 @@ class OperatorActions:
                 return
             self._store.clear_pause(name)
             logger.info("project.resumed", extra={"event": "project.resumed", "project": project})
+
+        await self._apply(work)
+
+    async def release(self, ticket: str) -> None:
+        async def work() -> None:
+            key = TicketKey(ticket)
+            for project in self._config().projects:
+                name = ProjectId(project)
+                if any(hold.ticket == key for hold in self._store.holds(name)):
+                    release_ticket(self._store, name, key)
+                    return
+            raise ActionRefused(404, "not_found", f"{ticket} is not held")
 
         await self._apply(work)
 

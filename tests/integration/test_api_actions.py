@@ -11,15 +11,33 @@ import aiohttp
 import pytest
 from yarl import URL
 
-from orchestrator.core.model.snapshot import Pause, PauseCause
+from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
+from orchestrator.core.model.values import ProjectId, TicketKey
 from support.daemon import INTERVAL, Rig, a_rig, actions_of, until
 from support.fakes import FakeTracker
 from support.maintenance_api import response_errors
 from support.reconcile_once import ALPHA, with_ready_ticket
+from support.records import ALPHA_10, ALPHA_11
 
 SINCE = datetime(2026, 10, 15, 11, 0, tzinfo=UTC)
 RESET = datetime(2026, 10, 15, 17, 10, tzinfo=UTC)
-NOT_FOUND = "not_found"
+BETA = ProjectId("beta")
+BETA_5 = TicketKey("BETA-5")
+BETA_TOML = """
+[projects.beta]
+tracker_key = "BETA"
+repositories = ["beta"]
+enabled = false
+
+[projects.beta.runner.profiles.work]
+image = "agent-runner"
+
+[projects.beta.runner.situations]
+start_ticket = "work"
+resume_ticket = "work"
+address_review = "work"
+publish_milestone = "work"
+"""
 
 
 @asynccontextmanager
@@ -309,3 +327,55 @@ async def test_the_kill_switch_survives_a_restart(tmp_path: Path, minimal_toml: 
 
     assert read == (200, {"enabled": True})
     assert (actions_of(entry.decision), started_while_on) == ([], [])
+
+
+# --- release
+
+
+def held(ticket: TicketKey = ALPHA_10, reason: HoldReason = HoldReason.BUDGET_EXHAUSTED) -> Hold:
+    return Hold(ticket=ticket, reason=reason, held_at=SINCE, held_state_entered_at=SINCE)
+
+
+async def test_releasing_a_held_ticket_removes_its_hold_and_no_other(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    with rig.store() as store:
+        store.put_hold(ALPHA, held(ALPHA_10))
+        store.put_hold(ALPHA, held(ALPHA_11, HoldReason.TIMED_OUT))
+    async with serving(rig):
+        status, body = await post(rig, "/v1/tickets/ALPHA-10/release")
+        with rig.store() as store:
+            left = store.holds(ALPHA)
+
+    assert (status, valid("/v1/tickets/ALPHA-10/release", status, body)) == (
+        200,
+        {"ticket": "ALPHA-10", "held": False},
+    )
+    assert left == (held(ALPHA_11, HoldReason.TIMED_OUT),)
+
+
+async def test_releasing_a_ticket_held_in_another_project_removes_its_hold(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml, extra=BETA_TOML)
+    with rig.store() as store:
+        store.put_hold(BETA, held(BETA_5))
+    async with serving(rig):
+        status, _ = await post(rig, "/v1/tickets/BETA-5/release")
+        with rig.store() as store:
+            left = store.holds(BETA)
+
+    assert (status, left) == (200, ())
+
+
+async def test_releasing_a_ticket_without_a_hold_is_refused_as_not_found(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
+        status, body = await post(rig, "/v1/tickets/ALPHA-10/release")
+
+    assert (status, valid("/v1/tickets/ALPHA-10/release", status, body)) == (
+        404,
+        {"error": "not_found", "message": "ALPHA-10 is not held", "details": {}},
+    )
