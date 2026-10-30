@@ -97,7 +97,7 @@ async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
     await complete_changelog(read, log)
     return IssueState(
         state=mapping.translate(issue.fields.status.name),
-        entered_at=max(log.changes, default=issue.fields.created),
+        entered_at=max((change.at for change in log.changes), default=issue.fields.created),
     )
 
 

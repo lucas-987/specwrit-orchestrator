@@ -1,4 +1,5 @@
-"""The status changes of an issue: the entry time of its current status comes from them."""
+"""The status changes of an issue: the entry time of its current status and its status history
+come from them."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -11,20 +12,33 @@ from orchestrator.adapters.tracker_jira.wire import ChangelogPage, History
 PAGE = 100
 
 
+@dataclass(frozen=True)
+class StatusChange:
+    """A move from the status named `source` to the one named `target`, at `at`; Jira may leave a
+    name out."""
+
+    at: datetime
+    source: str | None
+    target: str | None
+
+
 @dataclass
 class Changelog:
     """The status changes of an issue, read page by page: `recorded` entries are known of
     `total`."""
 
     key: str
-    changes: list[datetime] = field(default_factory=list)
+    changes: list[StatusChange] = field(default_factory=list)
     recorded: int = 0
     total: int = 0
 
 
-def status_changes(histories: Iterable[History]) -> list[datetime]:
+def status_changes(histories: Iterable[History]) -> list[StatusChange]:
     return [
-        history.created for history in histories for item in history.items if item.field == "status"
+        StatusChange(history.created, item.from_string, item.to_string)
+        for history in histories
+        for item in history.items
+        if item.field == "status"
     ]
 
 

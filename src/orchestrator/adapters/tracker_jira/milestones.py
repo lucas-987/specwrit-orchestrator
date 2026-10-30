@@ -55,7 +55,7 @@ class _Read:
 
     @property
     def entered_at(self) -> datetime:
-        return max(self.log.changes, default=self.created)
+        return max((change.at for change in self.log.changes), default=self.created)
 
 
 async def read_milestones(
