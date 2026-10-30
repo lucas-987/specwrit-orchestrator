@@ -71,6 +71,10 @@ async def wait_for_wake(timeout: timedelta, wake: asyncio.Event) -> None:
         await asyncio.wait_for(wake.wait(), timeout.total_seconds())
 
 
+class DaemonStopping(Exception):
+    """The daemon is stopping and applies no more commands."""
+
+
 class Daemon:
     """`path` is the configuration file a reload reads again. `watchdog_interval` is the delay
     between two `WATCHDOG=1`; `draw` gives the jitter of the schedule (from 0 up to 1);
@@ -105,6 +109,7 @@ class Daemon:
         self._stopping = False
         self._commands: deque[Callable[[], Awaitable[None]]] = deque()
         self._command: asyncio.Task[None] | None = None
+        self._waiting: set[asyncio.Future[None]] = set()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._observing: set[str] = set()
         self._steps: list[Following] = []
@@ -155,7 +160,7 @@ class Daemon:
                 clock=self._shell.clock,
                 engine=self._shell.engine,
                 config=lambda: self.config,
-                apply=self._apply,
+                apply=self.apply,
             ),
         )
         try:
@@ -521,22 +526,33 @@ class Daemon:
         command = self._commands.popleft()
         self._command = asyncio.create_task(self._run_command(command))
 
-    async def _apply(self, work: Callable[[], Awaitable[None]]) -> None:
+    async def apply(self, work: Callable[[], Awaitable[None]]) -> None:
         """Runs `work` as a command, between two reconciles, and returns when it is done or
-        raises what it raised."""
+        raises what it raised; `DaemonStopping` when the daemon stops before it ran."""
+        if self._stopping:
+            raise DaemonStopping("the daemon is stopping")
         done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        # A caller that gave up never reads the outcome: reading it here keeps asyncio from
+        # logging an error nobody retrieved.
+        done.add_done_callback(lambda settled: settled.cancelled() or settled.exception())
 
         async def command() -> None:
             try:
                 await work()
             except Exception as error:
+                self._waiting.discard(done)
                 done.set_exception(error)
             else:
+                self._waiting.discard(done)
                 done.set_result(None)
 
+        self._waiting.add(done)
         self._commands.append(command)
         self._wake.set()
-        await done
+        # A caller that gives up must not cancel the future the command and the stop settle:
+        # `wait` leaves it alone, unlike awaiting it, and unlike a shield it logs nothing.
+        await asyncio.wait([done])
+        done.result()
 
     async def _run_command(self, command: Callable[[], Awaitable[None]]) -> None:
         try:
@@ -611,5 +627,8 @@ class Daemon:
             self._tasks[project].cancel()
         pending = [*self._tasks.values(), exits, *([self._command] if self._command else [])]
         await asyncio.gather(*pending, return_exceptions=True)
+        for waiting in self._waiting:
+            waiting.set_exception(DaemonStopping("the daemon is stopping"))
+        self._waiting.clear()
         for steps in self._steps:
             await steps.abandon_followers()

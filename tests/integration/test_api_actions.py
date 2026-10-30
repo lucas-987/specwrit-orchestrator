@@ -1,9 +1,10 @@
 """The operator's actions on a running daemon: pause, resume, stop, release, kill switch."""
 
+import asyncio
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from orchestrator.core.model.values import Attempt, Milestone, ProjectId, Sessio
 from orchestrator.core.model.workflow import WorkflowState
 from orchestrator.core.ports.engine import Container, ContainerRole, EngineUnavailable
 from orchestrator.core.ports.tracker import TrackedMilestone
+from orchestrator.daemon.daemon import DaemonStopping
 from support.daemon import INTERVAL, HeldEngine, Rig, a_rig, actions_of, until
 from support.fakes import FakeTracker, Stopped
 from support.maintenance_api import response_errors
@@ -621,13 +623,16 @@ async def test_pausing_a_project_stops_new_starts_not_the_running_session(
         store.save_attempt(ALPHA, first_attempt())
     async with serving(rig):
         tracker.add_issue(ALPHA_20, "Ready", READY_SINCE)
-        tracker.milestones_of["ALPHA"].append(
-            TrackedMilestone(
-                key=Milestone("M4"),
-                issue=TicketKey("ALPHA-904"),
-                tickets=(a_ticket("ALPHA-20", WorkflowState.READY_TO_PICK, "Ready"),),
-            )
-        )
+        tracker.milestones_of = {
+            "ALPHA": [
+                *tracker.milestones_of["ALPHA"],
+                TrackedMilestone(
+                    key=Milestone("M4"),
+                    issue=TicketKey("ALPHA-904"),
+                    tickets=(a_ticket("ALPHA-20", WorkflowState.READY_TO_PICK, "Ready"),),
+                ),
+            ]
+        }
         pausing = await post(rig, "/v1/projects/alpha/pause", json={"reason": "maintenance"})
         pause = paused(rig)
         rig.clock.advance(INTERVAL)
@@ -645,3 +650,54 @@ async def test_pausing_a_project_stops_new_starts_not_the_running_session(
     assert (pause.cause, pause.reason) == (PauseCause.MANUAL, "maintenance")
     assert while_paused == ([], [], AttemptState.RUNNING)
     assert [spec.container.session for spec in engine.started] == [SessionId("ALPHA-20")]
+
+
+# --- the daemon stops
+
+
+@dataclass
+class GatedTracker(FakeTracker):
+    """A tracker whose milestones are not answered until `open` is set."""
+
+    open: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def milestones(self, project_key: str) -> list[TrackedMilestone]:
+        await self.open.wait()
+        return list(await super().milestones(project_key))
+
+
+INTERNAL_ERROR = {"error": "500", "message": "Internal server error", "details": {}}
+
+
+async def test_an_action_still_waiting_for_the_loop_when_the_daemon_stops_is_answered_with_an_error(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = GatedTracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    await until(lambda: "READY=1" in rig.service.calls)
+    waiting = asyncio.create_task(post(rig, "/v1/projects/alpha/pause"))
+    await until(lambda: len(rig.daemon._commands) == 1)
+
+    await rig.stop()
+    status, body = await asyncio.wait_for(waiting, timeout=3)
+
+    assert (status, valid("/v1/projects/alpha/pause", status, body)) == (500, INTERNAL_ERROR)
+    assert paused(rig) is None
+    assert [(row[1], row[2], row[4], row[5]) for row in audited(rig)] == [
+        ("POST", "/v1/projects/alpha/pause", 500, "500")
+    ]
+
+
+async def test_the_daemon_applies_no_action_once_it_is_stopping(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    async with serving(rig):
+        rig.daemon.stop()
+
+        async def work() -> None:
+            raise AssertionError("applied")
+
+        with pytest.raises(DaemonStopping):
+            await rig.daemon.apply(work)
