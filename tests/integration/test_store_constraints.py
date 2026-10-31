@@ -519,7 +519,7 @@ def test_a_metrics_row_with_nothing_measured_keeps_unknown_figures_null_and_take
 
     assert conn.execute("SELECT * FROM attempt_metrics").fetchall() == [
         ("ABC-1-a1", 0, None, None, None, None, None, None, None, None, None, None, None,
-         "{}", "{}", 0)
+         "{}", "{}", 0, 1)
     ]  # fmt: skip
 
 

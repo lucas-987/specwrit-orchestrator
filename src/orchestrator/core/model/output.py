@@ -52,7 +52,7 @@ class ParsedOutput:
     usage: Usage = Usage()
     api_time_s: float | None = None
     tool_calls: Mapping[str, int] = field(default_factory=dict)
-    builds: tuple[ParsedBuild, ...] = ()
+    builds: tuple[ParsedBuild, ...] | None = ()
     usage_windows: Mapping[str, UsageWindow] = field(default_factory=dict)
     partial: bool = False
     skipped_lines: int = 0

@@ -127,7 +127,9 @@ def _parsed_of(parsed: ParsedOutput) -> dict[str, Any]:
         "usage": dataclasses.asdict(parsed.usage),
         "api_time_s": parsed.api_time_s,
         "tool_calls": dict(parsed.tool_calls),
-        "builds": [
+        "builds": None
+        if parsed.builds is None
+        else [
             {
                 "command": build.command,
                 "started_at": build.started_at.isoformat(),

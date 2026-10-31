@@ -129,7 +129,11 @@ class FakeStore:
 
     def save_metrics(self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics) -> None:
         self._attempt(session, attempt)
-        builds = tuple(sorted(metrics.builds, key=lambda build: build.seq))
+        builds = (
+            None
+            if metrics.builds is None
+            else tuple(sorted(metrics.builds, key=lambda build: build.seq))
+        )
         self._metrics[(session, attempt)] = replace(metrics, builds=builds)
 
     def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]:
@@ -155,9 +159,13 @@ class FakeStore:
         self, wanted: Callable[[ProjectId, AttemptRecord], bool]
     ) -> tuple[AttemptWithMetrics, ...]:
         return tuple(
-            AttemptWithMetrics(attempt=record, metrics=self._metrics[key])
+            AttemptWithMetrics(
+                attempt=record,
+                metrics=self._metrics.get(key, AttemptMetrics(partial=False, builds=None)),
+                reported=key in self._metrics,
+            )
             for key, (owner, record) in self._attempts.items()
-            if key in self._metrics and wanted(owner, record)
+            if wanted(owner, record)
         )
 
     def holds(self, project: ProjectId) -> tuple[Hold, ...]:

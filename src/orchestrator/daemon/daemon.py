@@ -26,6 +26,7 @@ from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.audit import SqliteAuditLog
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.adapters.tracker_jira.errors import JiraError
+from orchestrator.api.metrics import Metrics
 from orchestrator.api.projects import project_states
 from orchestrator.api.reconciles import ReconcileRequest, RequestFailure, RequestStore
 from orchestrator.api.server import ApiStartupError, Server
@@ -168,6 +169,7 @@ class Daemon:
                 requests=self._requests,
                 wake=self._wake.set,
             ),
+            Metrics(store, lambda: self.config, self._shell),
         )
         try:
             await api.start()

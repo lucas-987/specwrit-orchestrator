@@ -1017,12 +1017,19 @@ def test_metrics_of_an_unknown_attempt_are_refused_and_nothing_is_stored(store: 
     assert store.metrics_of_ticket(ALPHA_10) == ()
 
 
-def test_an_attempt_without_metrics_is_not_read(store: Store) -> None:
-    store.save_attempt(ALPHA, record(state=DONE))
-
-    assert store.metrics_of_ticket(ALPHA_10) == ()
-    assert store.metrics_of_milestone(ALPHA, M1) == ()
-    assert store.metrics_between(ALPHA, NOW - timedelta(days=1), NOW + timedelta(days=1)) == ()
+def test_an_attempt_without_metrics_is_read_as_unreported(store: Store) -> None:
+    stored = record(state=DONE)
+    store.save_attempt(ALPHA, stored)
+    expected = (
+        AttemptWithMetrics(
+            attempt=stored, metrics=AttemptMetrics(partial=False, builds=None), reported=False
+        ),
+    )
+    assert store.metrics_of_ticket(ALPHA_10) == expected
+    assert store.metrics_of_milestone(ALPHA, M1) == expected
+    assert (
+        store.metrics_between(ALPHA, NOW - timedelta(days=1), NOW + timedelta(days=1)) == expected
+    )
 
 
 def test_metrics_per_ticket_are_those_of_its_attempts_in_order(store: Store) -> None:

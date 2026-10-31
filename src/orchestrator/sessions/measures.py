@@ -43,7 +43,9 @@ def measure(
         tool_calls=parsed.tool_calls,
         usage_windows=parsed.usage_windows,
         skipped_lines=parsed.skipped_lines,
-        builds=tuple(
+        builds=None
+        if parsed.builds is None
+        else tuple(
             BuildRun(
                 seq=seq,
                 command=build.command,

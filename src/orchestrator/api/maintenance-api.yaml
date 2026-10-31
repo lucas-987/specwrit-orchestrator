@@ -805,7 +805,7 @@ components:
             - $ref: "#/components/schemas/AttemptState"
         partial:
           description: True when the output has no `result` line (killed, timed out, crashed).
-          type: boolean
+          type: [boolean, "null"]
         queue_wait_seconds: { type: [number, "null"], minimum: 0 }
         prepare_seconds: { type: [number, "null"], minimum: 0 }
         sidecar_ready_seconds: { type: [number, "null"], minimum: 0 }
@@ -835,8 +835,8 @@ components:
       properties:
         command: { type: string }
         started_at: { $ref: "#/components/schemas/Timestamp" }
-        duration_seconds: { type: number, minimum: 0 }
-        succeeded: { type: boolean }
+        duration_seconds: { type: [number, "null"], minimum: 0 }
+        succeeded: { type: [boolean, "null"] }
     UsageWindow:
       type: object
       required: [window, utilization, resets_at]
@@ -848,7 +848,7 @@ components:
 
     TicketMetrics:
       type: object
-      required: [ticket, attempts, totals, lead_time_seconds, review_rounds]
+      required: [ticket, attempts, totals, lead_time_seconds, review_rounds, awaiting_human_seconds]
       additionalProperties: false
       properties:
         ticket: { $ref: "#/components/schemas/TicketKey" }
@@ -860,7 +860,8 @@ components:
           description: From `ready_to_pick` to `awaiting_review`; null while not reached.
           type: [number, "null"]
           minimum: 0
-        review_rounds: { type: integer, minimum: 0 }
+        review_rounds: { type: [integer, "null"], minimum: 0 }
+        awaiting_human_seconds: { type: [number, "null"], minimum: 0 }
     MilestoneMetrics:
       type: object
       required:
@@ -874,7 +875,7 @@ components:
       properties:
         project: { $ref: "#/components/schemas/ProjectId" }
         milestone: { $ref: "#/components/schemas/MilestoneId" }
-        tickets: { type: integer, minimum: 0 }
+        tickets: { type: [integer, "null"], minimum: 0 }
         totals: { $ref: "#/components/schemas/MetricsTotals" }
         lead_time_seconds:
           description: From the first ticket started to `done`; null while not done.

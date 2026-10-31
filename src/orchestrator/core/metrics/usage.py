@@ -27,7 +27,7 @@ class Usage:
 
 def usage_of(attempts: Iterable[AttemptWithMetrics]) -> Usage:
     measures = [attempt.metrics for attempt in attempts]
-    builds = [build for metrics in measures for build in metrics.builds]
+    builds = [build for metrics in measures for build in (metrics.builds or ())]
     return Usage(
         attempts=len(measures),
         input_tokens=sum_known(metrics.input_tokens for metrics in measures),

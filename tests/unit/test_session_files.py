@@ -1,4 +1,5 @@
 import dataclasses
+import io
 import json
 import re
 from datetime import UTC, datetime
@@ -447,3 +448,128 @@ def test_a_line_cut_short_by_a_crash_is_not_the_last_line(tmp_path: Path) -> Non
     assert files_in(tmp_path).last_timestamp(SESSION, Attempt(1)) == datetime(
         2026, 10, 22, 10, 0, 0, 500000, tzinfo=UTC
     )
+
+
+def test_output_is_written_as_utf8_when_the_default_encoding_is_ascii(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = Path.open
+
+    def ascii_default(
+        path: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> Any:
+        return original(
+            path, mode, buffering, encoding if "b" in mode else encoding or "ascii", errors, newline
+        )
+
+    monkeypatch.setattr(Path, "open", ascii_default)
+    with files_in(tmp_path).open_output_writer(SESSION, Attempt(1)) as write:
+        write("café")
+
+    assert (tmp_path / DIRECTORY / "output.log").read_bytes() == b"caf\xc3\xa9\n"
+
+
+def test_output_is_read_as_utf8_when_the_default_encoding_is_ascii(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / DIRECTORY / "output.log"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"caf\xc3\xa9\n")
+    original = Path.open
+
+    def ascii_default(
+        path: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> Any:
+        return original(
+            path, mode, buffering, encoding if "b" in mode else encoding or "ascii", errors, newline
+        )
+
+    monkeypatch.setattr(Path, "open", ascii_default)
+    assert files_in(tmp_path).read_output(SESSION, Attempt(1)) == ["café"]
+
+
+def test_exit_code_is_utf8_when_the_default_encoding_is_utf16(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = Path.open
+
+    def utf16_default(
+        path: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> Any:
+        return original(
+            path,
+            mode,
+            buffering,
+            encoding if "b" in mode else encoding or "utf-16",
+            errors,
+            newline,
+        )
+
+    original_text_encoding = io.text_encoding
+    monkeypatch.setattr(
+        io,
+        "text_encoding",
+        lambda encoding, *args: (
+            "utf-16" if encoding is None else original_text_encoding(encoding, *args)
+        ),
+    )
+    monkeypatch.setattr(Path, "open", utf16_default)
+    files_in(tmp_path).write_exit(SESSION, Attempt(1), 3)
+    assert (tmp_path / DIRECTORY / "exit").read_bytes() == b"3\n"
+
+
+@pytest.mark.parametrize("kind", ["meta", "parsed"], ids=["metadata", "parsed output"])
+def test_json_is_utf8_when_the_default_encoding_is_utf16(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    original = Path.open
+
+    def utf16_default(
+        path: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> Any:
+        return original(
+            path,
+            mode,
+            buffering,
+            encoding if "b" in mode else encoding or "utf-16",
+            errors,
+            newline,
+        )
+
+    original_text_encoding = io.text_encoding
+    monkeypatch.setattr(
+        io,
+        "text_encoding",
+        lambda encoding, *args: (
+            "utf-16" if encoding is None else original_text_encoding(encoding, *args)
+        ),
+    )
+    monkeypatch.setattr(Path, "open", utf16_default)
+    files = files_in(tmp_path)
+    if kind == "meta":
+        files.write_meta(record())
+    else:
+        files.write_parsed(SESSION, Attempt(1), ParsedOutput(final_message="café"))
+    raw = (tmp_path / DIRECTORY / f"{kind}.json").read_bytes()
+    assert raw.isascii()
+    assert isinstance(json.loads(raw.decode("utf-8")), dict)

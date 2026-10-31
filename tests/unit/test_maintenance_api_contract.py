@@ -540,6 +540,7 @@ def ticket_metrics(**fields: Any) -> dict[str, Any]:
         "totals": totals(),
         "lead_time_seconds": 5700.0,
         "review_rounds": 1,
+        "awaiting_human_seconds": 900.0,
     }
     return {**base, **fields}
 

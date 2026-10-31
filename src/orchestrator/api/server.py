@@ -16,6 +16,7 @@ from openapi_core.contrib.aiohttp import AIOHTTPOpenAPIWebRequest
 from openapi_core.validation.request.exceptions import RequestBodyValidationError
 
 from orchestrator.api.actions import ActionRefused, Actions
+from orchestrator.api.metrics import Metrics
 from orchestrator.api.reconciles import request_view
 from orchestrator.config.model import Api
 from orchestrator.redaction import Redactor
@@ -45,7 +46,7 @@ def _decode(raw: bytes | None) -> object:
 def _peer_uid(request: web.Request) -> int:
     """The uid of the process on the other end of the connection, read from the kernel."""
     peer = request.get_extra_info("socket")
-    _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    _, uid, _ = struct.unpack("iII", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     return int(uid)
 
 
@@ -62,6 +63,7 @@ class Server:
         redactor: Redactor,
         projects: Callable[[], list[dict[str, Any]]] = list,
         actions: Actions | None = None,
+        metrics: Metrics | None = None,
     ) -> None:
         self._config = config
         self._health = health
@@ -69,6 +71,7 @@ class Server:
         self._redactor = redactor
         self._projects = projects
         self._actions = actions
+        self._metrics = metrics
         self._runner: web.AppRunner | None = None
         contract = resources.files("orchestrator.api").joinpath("maintenance-api.yaml")
         self._openapi = OpenAPI.from_file_path(str(contract))
@@ -194,6 +197,31 @@ class Server:
     async def _act(self, request: web.Request, parsed: object) -> web.Response:
         route = request.match_info.route.resource
         template = route.canonical if route else ""
+        if (
+            request.method == "GET"
+            and template == "/v1/metrics/summary"
+            and self._metrics is not None
+        ):
+            result = self._metrics.summary(
+                request.query.get("project"), request.query.get("from"), request.query.get("to")
+            )
+            return web.json_response(self._redactor.redact_value(result))
+        if (
+            request.method == "GET"
+            and template == "/v1/metrics/tickets/{key}"
+            and self._metrics is not None
+        ):
+            result = await self._metrics.ticket(request.match_info["key"])
+            return web.json_response(self._redactor.redact_value(result))
+        if (
+            request.method == "GET"
+            and template == "/v1/metrics/milestones/{project}/{milestone}"
+            and self._metrics is not None
+        ):
+            result = await self._metrics.milestone(
+                request.match_info["project"], request.match_info["milestone"]
+            )
+            return web.json_response(self._redactor.redact_value(result))
         if self._actions is None:
             return _error(404, "not_found", "Path is not known")
         body = parsed if isinstance(parsed, dict) else {}

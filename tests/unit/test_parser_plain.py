@@ -11,7 +11,8 @@ def test_a_line_matching_an_extra_pattern_is_a_usage_limit_without_reset_time() 
     lines = [stamped("working"), stamped("Claude usage limit of the plan reached, retry later")]
 
     assert parse_plain(lines, [LIMIT]) == ParsedOutput(
-        usage_limit=UsageLimitNotice(message="Claude usage limit of the plan reached, retry later")
+        usage_limit=UsageLimitNotice(message="Claude usage limit of the plan reached, retry later"),
+        builds=None,
     )
 
 
@@ -44,16 +45,16 @@ def test_a_line_without_a_timestamp_is_matched_whole() -> None:
 
 
 def test_no_matching_line_gives_no_usage_limit() -> None:
-    assert parse_plain([stamped("all good")], [LIMIT]) == ParsedOutput()
+    assert parse_plain([stamped("all good")], [LIMIT]) == ParsedOutput(builds=None)
 
 
 def test_no_pattern_configured_gives_no_usage_limit() -> None:
-    assert parse_plain([stamped("usage limit reached")], []) == ParsedOutput()
+    assert parse_plain([stamped("usage limit reached")], []) == ParsedOutput(builds=None)
 
 
 def test_a_plain_output_reports_no_usage_tools_or_builds_and_is_never_partial() -> None:
     lines = [stamped('{"type": "result", "total_cost_usd": 3, "num_turns": 4}'), stamped("x")]
 
     assert parse_plain(lines, [LIMIT]) == ParsedOutput(
-        final_message=None, partial=False, skipped_lines=0
+        final_message=None, partial=False, skipped_lines=0, builds=None
     )

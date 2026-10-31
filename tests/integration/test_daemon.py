@@ -23,7 +23,7 @@ from orchestrator.core.model.values import Attempt, ProjectId
 from orchestrator.core.ports.engine import ContainerRole, RunnerExit, container_name
 from orchestrator.core.ports.store import NotificationPayload
 from orchestrator.core.ports.tracker import TrackedMilestone
-from orchestrator.daemon.daemon import Wait
+from orchestrator.daemon.daemon import Daemon, DaemonStopping, Wait
 from support.daemon import (
     INTERVAL,
     WATCHDOG,
@@ -1247,3 +1247,167 @@ async def test_shutdown_waits_for_a_cancelled_commands_cleanup_acknowledgement(
     release.set()
     assert await rig.task == 0
     assert finished.is_set()
+
+
+async def test_reload_connects_with_the_running_project_and_shell(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    await until(lambda: rig.decided(ALPHA) == 1)
+    rig.connects.clear()
+
+    rig.daemon.reload()
+    await until(lambda: len(audit_rows(rig)) == 1)
+    await rig.stop()
+
+    assert rig.connects == [(rig.daemon.config, "alpha", rig.shell.environ, rig.shell.clock)]
+
+
+async def test_a_stopped_daemon_refuses_new_commands_with_its_reason(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.daemon.stop()
+
+    async def work() -> None:
+        raise AssertionError("work must not run")
+
+    with pytest.raises(DaemonStopping) as caught:
+        await rig.daemon.apply(work)
+    assert str(caught.value) == "the daemon is stopping"
+
+
+async def test_the_daemon_installs_signal_handlers_by_default_and_removes_them(
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    daemon = Daemon(
+        config=rig.daemon.config, path=rig.config_path, shell=rig.shell, service=rig.service
+    )
+    calls: list[str] = []
+
+    def install(found: Daemon) -> Callable[[], None]:
+        assert found is daemon
+        calls.append("installed")
+        return lambda: calls.append("removed")
+
+    monkeypatch.setattr("orchestrator.daemon.daemon.install_signal_handlers", install)
+    task = asyncio.create_task(daemon.run())
+    await until(lambda: calls == ["installed"])
+    daemon.stop()
+    assert await task == 0
+    assert calls == ["installed", "removed"]
+
+
+def test_a_degraded_project_retains_the_failure_reason(tmp_path: Path, minimal_toml: str) -> None:
+    from orchestrator.daemon.health import Reason
+
+    rig = a_rig(tmp_path, minimal_toml)
+    with rig.store() as store:
+        rig.daemon._degrade("alpha", Reason.TRACKER_UNREACHABLE, "tracker offline", store)
+
+    assert rig.daemon._reason_of("alpha") == "tracker_unreachable"
+    assert rig.daemon._api_health() == "degraded"
+
+
+async def test_reconcile_does_not_settle_a_result_when_interrupted_by_a_base_exception(
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    outcomes: list[object] = []
+
+    class Interrupted(BaseException):
+        pass
+
+    async def interrupt(*args: Any, **kwargs: Any) -> Any:
+        raise Interrupted()
+
+    monkeypatch.setattr(rig.daemon, "_reconcile_within", interrupt)
+    monkeypatch.setattr(rig.daemon, "_settle", lambda project, outcome: outcomes.append(outcome))
+    monkeypatch.setattr(rig.daemon, "_finished", lambda project: None)
+    task = asyncio.current_task()
+    assert task is not None
+    rig.daemon._tasks["alpha"] = task
+    with rig.store() as store, pytest.raises(Interrupted):
+        await rig.daemon._reconcile("alpha", store)
+    assert outcomes == [None]
+
+
+async def test_a_cancelled_command_caller_does_not_leave_its_failure_unobserved(
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    observed: list[BaseException | None] = []
+
+    class ObservedFuture(asyncio.Future[None]):
+        def exception(self) -> BaseException | None:
+            result = super().exception()
+            observed.append(result)
+            return result
+
+    async def work() -> None:
+        raise ValueError("work failed")
+
+    loop = asyncio.get_running_loop()
+    original = loop.create_future
+    settled = ObservedFuture()
+    with monkeypatch.context() as patch:
+        first = True
+
+        def future() -> asyncio.Future[Any]:
+            nonlocal first
+            if first:
+                first = False
+                return settled
+            return original()
+
+        patch.setattr(loop, "create_future", future)
+        caller = asyncio.create_task(rig.daemon.apply(work))
+        await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    rig.daemon._take_command()
+    command = rig.daemon._command
+    assert command is not None
+    await command
+    await asyncio.sleep(0)
+    assert len(observed) == 1
+    assert isinstance(observed[0], ValueError)
+    assert str(observed[0]) == "work failed"
+
+
+async def test_failure_to_create_exit_watcher_still_closes_api_and_stops_service(
+    tmp_path: Path, minimal_toml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+
+    def fail_to_create(coro: Any, *args: Any, **kwargs: Any) -> Any:
+        coro.close()
+        raise RuntimeError("cannot create exit watcher")
+
+    monkeypatch.setattr(asyncio, "create_task", fail_to_create)
+    with pytest.raises(RuntimeError, match=r"^cannot create exit watcher$"):
+        await rig.daemon.run()
+    assert not (tmp_path / "api.sock").exists()
+    assert rig.service.calls == ["STOPPING=1"]
+
+
+def test_a_reconcile_requested_during_a_dry_run_is_due_when_the_dry_run_finishes(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    from orchestrator.api.reconciles import ReconcileRequest
+
+    rig = a_rig(tmp_path, minimal_toml)
+    scheduler = rig.daemon._scheduler
+    scheduler.sync(["alpha"], rig.clock.now())
+    scheduler.started("alpha")
+    rig.daemon._serving["alpha"] = ReconcileRequest("request-1", "alpha", True)
+    rig.daemon.request_reconcile("alpha")
+    rig.clock.advance(timedelta(seconds=5))
+
+    rig.daemon._finished("alpha")
+
+    assert scheduler.next_wake() == rig.clock.now()
+    assert scheduler.due(rig.clock.now()) == ["alpha"]

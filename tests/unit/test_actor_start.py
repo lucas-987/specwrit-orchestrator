@@ -468,6 +468,7 @@ async def test_the_durations_the_orchestrator_measures_are_stored_when_the_sessi
         prepare_duration_s=2.0,
         sidecar_ready_duration_s=1.0,
         wall_time_s=300.0,
+        builds=None,
     )
 
 

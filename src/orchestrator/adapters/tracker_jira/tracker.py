@@ -59,7 +59,7 @@ from orchestrator.core.model.tracker_actions import (
     Refused,
     StatusEntry,
 )
-from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, TransitionKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.tracker import TrackedMilestone, Tracker, Transition
@@ -148,6 +148,19 @@ class JiraTracker(Tracker):
             raise UnconfiguredProject(project_key)
         with _recognised("milestones", project_key):
             return await read_milestones(self._read, project_key, scope)
+
+    async def milestone(self, project_key: str, milestone: Milestone) -> TrackedMilestone | None:
+        scope = self._scopes.get(project_key)
+        if scope is None:
+            raise UnconfiguredProject(project_key)
+        with _recognised("milestone", project_key):
+            found = await read_milestones(
+                self._read,
+                project_key,
+                ProjectScope(scope.mapping, frozenset({milestone.text})),
+                with_dependencies=False,
+            )
+            return next(iter(found), None)
 
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
         with _recognised("state_of", ticket.text):

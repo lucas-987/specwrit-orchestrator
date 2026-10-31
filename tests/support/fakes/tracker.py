@@ -11,7 +11,7 @@ from orchestrator.core.model.tracker_actions import (
     Refused,
     StatusEntry,
 )
-from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState, normalise
 from orchestrator.core.ports.tracker import TrackedMilestone, Transition, Workflow
 
@@ -138,6 +138,12 @@ class FakeTracker:
 
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
         return self.milestones_of.get(project_key, [])
+
+    async def milestone(self, project_key: str, milestone: Milestone) -> TrackedMilestone | None:
+        return next(
+            (item for item in self.milestones_of.get(project_key, []) if item.key == milestone),
+            None,
+        )
 
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
         issue = self._issues.get(ticket)

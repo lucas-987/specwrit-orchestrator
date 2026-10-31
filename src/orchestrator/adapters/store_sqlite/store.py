@@ -113,17 +113,17 @@ _METRICS_FIGURES = (
 _INSERT_METRICS = f"""
 INSERT INTO attempt_metrics (
     attempt_id, partial, {", ".join(_METRICS_FIGURES)}, tool_calls_json, usage_windows_json,
-    skipped_lines
+    skipped_lines, builds_known
 ) VALUES (
     :attempt_id, :partial, {", ".join(f":{name}" for name in _METRICS_FIGURES)},
-    :tool_calls_json, :usage_windows_json, :skipped_lines
+    :tool_calls_json, :usage_windows_json, :skipped_lines, :builds_known
 )
 """
 
 _METRICS_COLUMNS = (
     f"attempt_metrics.partial, {', '.join(f'attempt_metrics.{n}' for n in _METRICS_FIGURES)},"
     " attempt_metrics.tool_calls_json, attempt_metrics.usage_windows_json,"
-    " attempt_metrics.skipped_lines"
+    " attempt_metrics.skipped_lines, attempt_metrics.builds_known"
 )
 
 _OUTBOX_COLUMNS = (
@@ -367,6 +367,7 @@ class SqliteStore(Store):
                 }
             ),
             "skipped_lines": metrics.skipped_lines,
+            "builds_known": int(metrics.builds is not None),
         }
         with self._write():
             if not self._conn.execute(
@@ -376,7 +377,7 @@ class SqliteStore(Store):
             self._conn.execute("DELETE FROM build_run WHERE attempt_id = ?", (attempt_id,))
             self._conn.execute("DELETE FROM attempt_metrics WHERE attempt_id = ?", (attempt_id,))
             self._conn.execute(_INSERT_METRICS, values)
-            for build in metrics.builds:
+            for build in metrics.builds or ():
                 self._conn.execute(
                     "INSERT INTO build_run (attempt_id, seq, command, started_at, duration_s,"
                     " succeeded) VALUES (?, ?, ?, ?, ?, ?)",
@@ -416,7 +417,7 @@ class SqliteStore(Store):
     ) -> tuple[AttemptWithMetrics, ...]:
         rows = self._conn.execute(
             f"SELECT {_ATTEMPT_COLUMNS}, {_METRICS_COLUMNS} FROM attempt"
-            " JOIN attempt_metrics ON attempt_metrics.attempt_id = attempt.id"
+            " LEFT JOIN attempt_metrics ON attempt_metrics.attempt_id = attempt.id"
             f" WHERE {condition} ORDER BY attempt.rowid",
             parameters,
         ).fetchall()
@@ -424,6 +425,15 @@ class SqliteStore(Store):
         for row in rows:
             # One query of builds per attempt: v0.1 volumes are small, a batch is not worth it yet.
             record = _attempt_record(row[:_ATTEMPT_WIDTH])
+            if row[_ATTEMPT_WIDTH] is None:
+                found.append(
+                    AttemptWithMetrics(
+                        attempt=record,
+                        metrics=AttemptMetrics(partial=False, builds=None),
+                        reported=False,
+                    )
+                )
+                continue
             builds = self._conn.execute(
                 "SELECT seq, command, started_at, duration_s, succeeded FROM build_run"
                 " WHERE attempt_id = ? ORDER BY seq",
@@ -676,7 +686,7 @@ def _stored_output(
 
 
 def _attempt_metrics(row: tuple[Any, ...], builds: list[tuple[Any, ...]]) -> AttemptMetrics:
-    partial, *figures, tool_calls_json, usage_windows_json, skipped_lines = row
+    partial, *figures, tool_calls_json, usage_windows_json, skipped_lines, builds_known = row
     return AttemptMetrics(
         partial=bool(partial),
         **dict(zip(_METRICS_FIGURES, figures, strict=True)),
@@ -688,7 +698,9 @@ def _attempt_metrics(row: tuple[Any, ...], builds: list[tuple[Any, ...]]) -> Att
             for window, usage in json.loads(usage_windows_json).items()
         },
         skipped_lines=skipped_lines,
-        builds=tuple(
+        builds=None
+        if not builds_known
+        else tuple(
             BuildRun(
                 seq=seq,
                 command=command,

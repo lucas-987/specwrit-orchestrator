@@ -1158,3 +1158,31 @@ async def test_a_blocker_linked_twice_is_one_dependency(connect_project: Connect
     found, _ = await read_one(connect_project, *one_epic_board(blocked, done))
 
     assert found[0].tickets[0].dependencies == (dependency("TEST-3", "M1", WorkflowState.FINISHED),)
+
+
+async def test_requested_milestone_includes_finished_tickets_in_auto_scope(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(*one_epic_board(task("TEST-2", "Done")))
+    assert await c.tracker.milestone("TEST", Milestone("M1")) == tracked(
+        "M1", "TEST-1", ticket("TEST-2", *DONE)
+    )
+
+
+async def test_requested_milestone_refuses_an_unconfigured_project(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project()
+    with pytest.raises(UnconfiguredProject) as raised:
+        await c.tracker.milestone("UNKNOWN", Milestone("M1"))
+    assert str(raised.value) == 'project "UNKNOWN" is not in the configuration, or is disabled'
+
+
+async def test_requested_milestone_does_not_resolve_outside_blockers(
+    connect_project: Connect,
+) -> None:
+    blocked = task("TEST-2", "Done", links=[link("Blocks", inward="TEST-3")])
+    c = await connect_project(*one_epic_board(blocked), blockers_exchange(["TEST-3"], []))
+    assert await c.tracker.milestone("TEST", Milestone("M1")) == tracked(
+        "M1", "TEST-1", ticket("TEST-2", *DONE)
+    )

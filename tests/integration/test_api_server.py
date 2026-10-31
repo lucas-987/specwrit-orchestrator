@@ -4,17 +4,20 @@ import os
 import socket
 import sqlite3
 import stat
+import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import aiohttp
 import pytest
 from aiohttp import web
 
 from orchestrator.adapters.http.errors import PeerUnavailable
-from orchestrator.api.server import Server
+from orchestrator.api.actions import Actions
+from orchestrator.api.server import Server, _peer_uid
 from orchestrator.config.model import Api
 from orchestrator.config.units import Size
 from orchestrator.core.ports.tracker import TrackedMilestone
@@ -749,7 +752,9 @@ async def test_an_action_waiting_when_the_signal_handlers_fail_is_settled_as_sto
     monkeypatch.setattr("orchestrator.daemon.daemon.install_signal_handlers", fail)
     with pytest.raises(RuntimeError, match="no signal handlers"):
         await rig.daemon.run()
-    assert isinstance(waiting.exception(), DaemonStopping)
+    error = waiting.exception()
+    assert isinstance(error, DaemonStopping)
+    assert str(error) == "the daemon is stopping"
 
 
 async def test_health_invalid_body_conforms_to_contract(tmp_path: Path) -> None:
@@ -773,3 +778,35 @@ async def test_health_invalid_body_conforms_to_contract(tmp_path: Path) -> None:
             assert response_errors("get", "/v1/health", response.status, body) == []
     finally:
         await server.close()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["/v1/metrics/summary", "/v1/metrics/tickets/ALPHA-10", "/v1/metrics/milestones/alpha/M1"],
+    ids=["summary", "ticket", "milestone"],
+)
+async def test_metrics_routes_are_not_found_without_metrics_provider(
+    tmp_path: Path, url: str
+) -> None:
+    path = tmp_path / "api.sock"
+    server = Server(
+        Api(socket=path),
+        lambda: "ok",
+        lambda *args: None,
+        Redactor(frozenset(), ()),
+        actions=Mock(spec=Actions),
+    )
+    await server.start()
+    try:
+        assert await call(path, "GET", url) == (404, NOT_FOUND)
+    finally:
+        await server.close()
+
+
+def test_peer_uid_preserves_the_full_unsigned_linux_uid_range() -> None:
+    request = Mock(spec=web.Request)
+    request.get_extra_info.return_value.getsockopt.return_value = struct.pack(
+        "3I", 42, 0x80000000, 13
+    )
+
+    assert _peer_uid(request) == 2147483648

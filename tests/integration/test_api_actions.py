@@ -985,20 +985,6 @@ async def test_a_refused_action_is_audited_with_its_status_and_code(
     ]
 
 
-async def test_an_operation_without_a_handler_is_still_not_found(
-    tmp_path: Path, minimal_toml: str
-) -> None:
-    async with serving(a_rig(tmp_path, minimal_toml)) as rig:
-        # `/v1/metrics/summary` is in the contract but no handler serves it yet, so its 404
-        # is not a contract response and is not validated.
-        status, body = await call(rig, "GET", "/v1/metrics/summary")
-
-    assert (status, body) == (
-        404,
-        {"error": "not_found", "message": "Path is not known", "details": {}},
-    )
-
-
 # --- the resumption after a release
 
 

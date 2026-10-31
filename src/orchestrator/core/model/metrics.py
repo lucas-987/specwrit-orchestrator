@@ -40,7 +40,7 @@ class AttemptMetrics:
     tool_calls: Mapping[str, int] = field(default_factory=dict)
     usage_windows: Mapping[str, UsageWindow] = field(default_factory=dict)
     skipped_lines: int = 0
-    builds: tuple[BuildRun, ...] = ()
+    builds: tuple[BuildRun, ...] | None = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,3 +49,4 @@ class AttemptWithMetrics:
 
     attempt: AttemptRecord
     metrics: AttemptMetrics
+    reported: bool = True

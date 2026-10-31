@@ -16,5 +16,5 @@ def parse_plain(
         split = split_timestamp(line)
         content = line if split is None else split[1]
         if any(pattern.search(content) for pattern in usage_limit_patterns):
-            return ParsedOutput(usage_limit=UsageLimitNotice(message=content))
-    return ParsedOutput()
+            return ParsedOutput(usage_limit=UsageLimitNotice(message=content), builds=None)
+    return ParsedOutput(builds=None)

@@ -21,7 +21,7 @@ from orchestrator.core.model.decision import (
     Severity,
     StartSession,
 )
-from orchestrator.core.model.metrics import AttemptMetrics, BuildRun
+from orchestrator.core.model.metrics import AttemptMetrics, AttemptWithMetrics, BuildRun
 from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import CommentKind, PostComment
@@ -766,7 +766,7 @@ def test_metrics_are_stored_in_the_columns_of_the_table_with_unknown_figures_nul
 
     assert conn.execute("SELECT * FROM attempt_metrics").fetchall() == [
         ("ALPHA-10-a1", 1, None, None, None, 30.5, None, 7, None, None, None, None, None,
-         "{}", "{}", 2)
+         "{}", "{}", 2, 1)
     ]  # fmt: skip
     assert conn.execute("SELECT * FROM build_run ORDER BY seq").fetchall() == [
         ("ALPHA-10-a1", 1, "make", "2026-10-15T12:00:00Z", 4.5, 0),
@@ -846,3 +846,24 @@ def test_a_period_compares_a_time_with_a_fraction_of_a_second_as_an_instant(
 
     assert ([f.attempt for f in found], missed) == ([half_past], ())
     conn.close()
+
+
+def test_unknown_builds_survive_metrics_storage(secret_store: SqliteStore) -> None:
+    stored = record(state=AttemptState.DELIVERED)
+    secret_store.save_attempt(ALPHA, stored)
+    secret_store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=False, builds=None))
+    [found] = secret_store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.builds is None
+
+
+def test_metrics_reads_include_attempts_without_metrics(secret_store: SqliteStore) -> None:
+    stored = record(state=AttemptState.RUNNING)
+    secret_store.save_attempt(ALPHA, stored)
+    expected = (
+        AttemptWithMetrics(
+            attempt=stored, metrics=AttemptMetrics(partial=False, builds=None), reported=False
+        ),
+    )
+    assert secret_store.metrics_of_ticket(ALPHA_10) == expected
+    assert secret_store.metrics_of_milestone(ALPHA, stored.milestone) == expected
+    assert secret_store.metrics_between(ALPHA, NOW, NOW + timedelta(seconds=1)) == expected

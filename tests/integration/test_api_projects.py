@@ -13,9 +13,11 @@ import pytest
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.store_sqlite.store import SqliteStore
 from orchestrator.api.projects import project_states
-from orchestrator.core.model.attempts import AttemptState, Situation
+from orchestrator.core.model.attempts import AttemptState, Situation, TicketSituation
 from orchestrator.core.model.decision import Decision, MilestonePhase
+from orchestrator.core.model.metrics import AttemptMetrics
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
+from orchestrator.core.model.tracker_actions import StatusEntry
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
 from orchestrator.core.ports.engine import Container, ContainerRole
@@ -561,3 +563,747 @@ async def test_the_state_of_every_project_shows_what_holds_it_back(
             ]
         },
     )
+
+
+def expected_totals(attempts: int, input_tokens: int | None, cost: float | None) -> dict[str, Any]:
+    return {
+        "attempts": attempts,
+        "attempts_by_situation": {
+            "start_ticket": attempts,
+            "resume_ticket": 0,
+            "address_review": 0,
+            "publish_milestone": 0,
+        },
+        "outcomes": {"delivered": attempts} if attempts else {},
+        "input_tokens": {
+            "total": input_tokens,
+            "unreported": attempts if input_tokens is None else 0,
+        },
+        "output_tokens": {"total": None, "unreported": attempts},
+        "cache_read_tokens": {"total": None, "unreported": attempts},
+        "cache_creation_tokens": {"total": None, "unreported": attempts},
+        "cost": {"total": cost, "unreported": attempts if cost is None else 0},
+        "turns": {"total": None, "unreported": attempts},
+        "wall_time_seconds": {"total": None, "unreported": attempts},
+        "api_time_seconds": {"total": None, "unreported": attempts},
+        "build_count": {"total": 0 if attempts else None, "unreported": 0},
+        "build_time_seconds": {"total": None, "unreported": 0},
+    }
+
+
+def expected_attempt(
+    number: int,
+    tokens: int | None,
+    cost: float | None,
+    *,
+    output: int | None = None,
+    situation: str = "start_ticket",
+) -> dict[str, Any]:
+    return {
+        "attempt": f"ALPHA-10-a{number}",
+        "ticket": "ALPHA-10",
+        "milestone": "M1",
+        "situation": situation,
+        "outcome": "delivered",
+        "partial": False,
+        "queue_wait_seconds": None,
+        "prepare_seconds": None,
+        "sidecar_ready_seconds": None,
+        "wall_time_seconds": None,
+        "input_tokens": tokens,
+        "output_tokens": output,
+        "cache_read_tokens": None,
+        "cache_creation_tokens": None,
+        "cost": cost,
+        "turns": None,
+        "api_time_seconds": None,
+        "tool_calls": {},
+        "builds": [],
+        "usage_windows": [],
+    }
+
+
+async def test_metrics_summary_is_served_for_an_empty_project(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/summary?project=alpha") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "project": "alpha",
+                "from": None,
+                "to": None,
+                "totals": expected_totals(0, None, None),
+                "usage_limit_pauses": 0,
+                "timeouts": 0,
+                "peak_utilization": {},
+            }
+            assert response_errors("get", "/v1/metrics/summary", response.status, body) == []
+    finally:
+        await rig.stop()
+
+
+async def test_ticket_metrics_are_served_with_tracker_flow(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = FakeTracker()
+    tracker.add_issue(ALPHA_10, "Ready", READY_SINCE)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/tickets/ALPHA-10") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "ticket": "ALPHA-10",
+                "attempts": [],
+                "totals": expected_totals(0, None, None),
+                "lead_time_seconds": None,
+                "review_rounds": 0,
+                "awaiting_human_seconds": 0,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/tickets/ALPHA-10", response.status, body) == []
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.scenario("M3-S46")
+async def test_ticket_metrics_keep_totals_when_history_is_unavailable(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """A ticket retains its totals when the tracker is unavailable."""
+
+    class NoHistory(FakeTracker):
+        async def history_of(self, ticket: TicketKey) -> Any:
+            raise PeerUnavailable("tracker", "timeout")
+
+    rig = a_rig(tmp_path, minimal_toml, tracker=NoHistory())
+    with rig.store() as store:
+        store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED))
+        store.save_metrics(
+            SESSION, Attempt(1), AttemptMetrics(partial=False, input_tokens=17, cost=1.2)
+        )
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/tickets/ALPHA-10") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "ticket": "ALPHA-10",
+                "attempts": [expected_attempt(1, 17, 1.2)],
+                "totals": expected_totals(1, 17, 1.2),
+                "lead_time_seconds": None,
+                "review_rounds": None,
+                "awaiting_human_seconds": None,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/tickets/ALPHA-10", response.status, body) == []
+            )
+    finally:
+        await rig.stop()
+
+
+async def test_empty_milestone_has_no_tickets_or_attempts(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/milestones/alpha/M3") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "project": "alpha",
+                "milestone": "M3",
+                "tickets": 0,
+                "totals": expected_totals(0, None, None),
+                "lead_time_seconds": None,
+                "awaiting_human_seconds": 0,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/milestones/alpha/M3", response.status, body)
+                == []
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "code", "message"),
+    [
+        ("/v1/metrics/tickets/bad", 400, "invalid_parameter", "Request is invalid"),
+        ("/v1/metrics/tickets/ALPHA-999", 404, "not_found", "Ticket is not known"),
+        ("/v1/metrics/tickets/UNKNOWN-1", 404, "not_found", "Ticket is not known"),
+        ("/v1/metrics/milestones/missing/M3", 404, "not_found", "Project is not known"),
+        ("/v1/metrics/summary?project=missing", 404, "not_found", "Project is not known"),
+        (
+            "/v1/metrics/summary?from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z",
+            400,
+            "invalid_parameter",
+            "Start is after end",
+        ),
+    ],
+    ids=[
+        "bad-ticket",
+        "unknown-ticket",
+        "unknown-ticket-project",
+        "unknown-milestone-project",
+        "unknown-summary-project",
+        "inverted-period",
+    ],
+)
+async def test_metrics_requests_refuse_invalid_subjects_and_periods(
+    tmp_path: Path, minimal_toml: str, path: str, status: int, code: str, message: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost" + path) as response,
+        ):
+            assert (response.status, await response.json()) == (
+                status,
+                {"error": code, "message": message, "details": {}},
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.scenario("M3-S25")
+async def test_tokens_and_cost_of_a_ticket_add_up_over_its_attempts(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """Tokens and cost of a ticket add up over its attempts."""
+    tracker = FakeTracker()
+    tracker.add_issue(ALPHA_10, "Ready", READY_SINCE)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, record(1, state=AttemptState.DELIVERED))
+        store.save_metrics(
+            SessionId("ALPHA-10"),
+            Attempt(1),
+            AttemptMetrics(partial=False, input_tokens=120000, output_tokens=8000, cost=1.2),
+        )
+        store.save_attempt(ALPHA, record(2, state=AttemptState.DELIVERED))
+        store.save_metrics(
+            SessionId("ALPHA-10"),
+            Attempt(2),
+            AttemptMetrics(partial=False, input_tokens=50000, output_tokens=3000, cost=0.5),
+        )
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/tickets/ALPHA-10") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "ticket": "ALPHA-10",
+                "attempts": [
+                    expected_attempt(1, 120000, 1.2, output=8000),
+                    expected_attempt(2, 50000, 0.5, output=3000),
+                ],
+                "totals": expected_totals(2, 170000, 1.7)
+                | {"output_tokens": {"total": 11000, "unreported": 0}},
+                "lead_time_seconds": None,
+                "review_rounds": 0,
+                "awaiting_human_seconds": 0,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/tickets/ALPHA-10", response.status, body) == []
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.scenario("M3-S29")
+async def test_a_tickets_metrics_count_every_session_it_needed_and_its_flow(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """A ticket's metrics count every session it needed and its flow."""
+
+    class FlowTracker(FakeTracker):
+        async def history_of(self, ticket: TicketKey) -> Any:
+            return [
+                StatusEntry(state=WorkflowState.READY_TO_PICK, entered_at=READY_SINCE),
+                StatusEntry(
+                    state=WorkflowState.BEING_WORKED, entered_at=READY_SINCE + timedelta(minutes=5)
+                ),
+                StatusEntry(
+                    state=WorkflowState.AWAITING_REVIEW,
+                    entered_at=READY_SINCE + timedelta(minutes=95),
+                ),
+                StatusEntry(
+                    state=WorkflowState.CHANGES_TO_ADDRESS,
+                    entered_at=READY_SINCE + timedelta(minutes=100),
+                ),
+            ]
+
+    tracker = FlowTracker()
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    with rig.store() as store:
+        situations: list[tuple[int, TicketSituation]] = [
+            (1, Situation.START_TICKET),
+            (2, Situation.RESUME_TICKET),
+            (3, Situation.ADDRESS_REVIEW),
+        ]
+        for number, situation in situations:
+            store.save_attempt(
+                ALPHA, record(number, state=AttemptState.DELIVERED, situation=situation)
+            )
+            store.save_metrics(
+                SessionId("ALPHA-10"), Attempt(number), AttemptMetrics(partial=False)
+            )
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/tickets/ALPHA-10") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "ticket": "ALPHA-10",
+                "attempts": [
+                    expected_attempt(1, None, None),
+                    expected_attempt(2, None, None, situation="resume_ticket"),
+                    expected_attempt(3, None, None, situation="address_review"),
+                ],
+                "totals": expected_totals(3, None, None)
+                | {
+                    "attempts_by_situation": {
+                        "start_ticket": 1,
+                        "resume_ticket": 1,
+                        "address_review": 1,
+                        "publish_milestone": 0,
+                    }
+                },
+                "review_rounds": 1,
+                "lead_time_seconds": 5700,
+                "awaiting_human_seconds": 0,
+            }
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.scenario("M3-S47")
+async def test_milestone_metrics_keep_totals_when_tracker_is_unavailable(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    """A milestone retains its totals when the tracker is unavailable."""
+
+    class NoMilestone(FakeTracker):
+        async def milestone(self, project_key: str, milestone: Milestone) -> Any:
+            raise PeerUnavailable("tracker", "timeout")
+
+    rig = a_rig(tmp_path, minimal_toml, tracker=NoMilestone())
+    with rig.store() as store:
+        store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED, milestone=Milestone("M3")))
+        store.save_metrics(
+            SESSION, Attempt(1), AttemptMetrics(partial=False, input_tokens=17, cost=1.2)
+        )
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/milestones/alpha/M3") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "project": "alpha",
+                "milestone": "M3",
+                "tickets": None,
+                "totals": expected_totals(1, 17, 1.2),
+                "lead_time_seconds": None,
+                "awaiting_human_seconds": None,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/milestones/alpha/M3", response.status, body)
+                == []
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["history", "refused-history"])
+async def test_milestone_metrics_read_each_ticket_history(
+    tmp_path: Path, minimal_toml: str, refused: bool
+) -> None:
+    tracker = worked_tracker()
+    if refused:
+        tracker = FakeTracker(milestones_of=tracker.milestones_of)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/milestones/alpha/M1") as response,
+        ):
+            body = await response.json()
+            assert response.status == 200
+            assert body == {
+                "project": "alpha",
+                "milestone": "M1",
+                "tickets": None if refused else 2,
+                "totals": expected_totals(0, None, None),
+                "lead_time_seconds": None,
+                "awaiting_human_seconds": None if refused else 0,
+            }
+            assert (
+                response_errors("get", "/v1/metrics/milestones/alpha/M1", response.status, body)
+                == []
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize(
+    ("project_query", "project", "attempts", "tokens", "cost"),
+    [("&project=alpha", "alpha", 1, 10, 1.0), ("", None, 2, 30, 3.0)],
+    ids=["one-project", "all-projects"],
+)
+async def test_summary_filters_projects_and_uses_half_open_period(
+    tmp_path: Path,
+    minimal_toml: str,
+    project_query: str,
+    project: str | None,
+    attempts: int,
+    tokens: int,
+    cost: float,
+) -> None:
+    beta_config = """
+[projects.beta]
+tracker_key = "BETA"
+repositories = ["beta"]
+enabled = false
+[projects.beta.runner.profiles.work]
+image = "agent-runner"
+[projects.beta.runner.situations]
+start_ticket = "work"
+resume_ticket = "work"
+address_review = "work"
+publish_milestone = "work"
+"""
+    rig = a_rig(tmp_path, minimal_toml, extra=beta_config)
+    with rig.store() as store:
+        for number, when, amount in [
+            (1, NOW - timedelta(seconds=1), 100),
+            (2, NOW, 10),
+            (3, NOW + timedelta(hours=1), 1000),
+        ]:
+            store.save_attempt(
+                ALPHA, replace(record(number, state=AttemptState.DELIVERED), requested_at=when)
+            )
+            store.save_metrics(
+                SESSION,
+                Attempt(number),
+                AttemptMetrics(partial=False, input_tokens=amount, cost=float(amount / 10)),
+            )
+        beta_session = SessionId("BETA-10")
+        store.save_attempt(
+            BETA,
+            replace(
+                record(
+                    1,
+                    state=AttemptState.DELIVERED,
+                    session=beta_session,
+                    ticket=TicketKey("BETA-10"),
+                ),
+                requested_at=NOW + timedelta(minutes=30),
+            ),
+        )
+        store.save_metrics(
+            beta_session, Attempt(1), AttemptMetrics(partial=False, input_tokens=20, cost=2.0)
+        )
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        url = (
+            "http://localhost/v1/metrics/summary?from=2026-10-15T12:00:00Z&to=2026-10-15T13:00:00Z"
+            + project_query
+        )
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get(url) as response,
+        ):
+            body = await response.json()
+            assert (response.status, body) == (
+                200,
+                {
+                    "project": project,
+                    "from": "2026-10-15T12:00:00Z",
+                    "to": "2026-10-15T13:00:00Z",
+                    "totals": expected_totals(attempts, tokens, cost),
+                    "usage_limit_pauses": 0,
+                    "timeouts": 0,
+                    "peak_utilization": {},
+                },
+            )
+            assert response_errors("get", "/v1/metrics/summary", response.status, body) == []
+    finally:
+        await rig.stop()
+
+
+async def test_unmeasured_ticket_attempt_remains_visible_with_unknown_figures(
+    tmp_path: Path, minimal_toml: str
+) -> None:
+    tracker = FakeTracker()
+    tracker.add_issue(ALPHA_10, "Ready", READY_SINCE)
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    with rig.store() as store:
+        store.save_attempt(ALPHA, record(state=AttemptState.DELIVERED))
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/tickets/ALPHA-10") as response,
+        ):
+            body = await response.json()
+            assert (response.status, body) == (
+                200,
+                {
+                    "ticket": "ALPHA-10",
+                    "attempts": [
+                        expected_attempt(1, None, None)
+                        | {"partial": None, "tool_calls": None, "builds": None}
+                    ],
+                    "totals": expected_totals(1, None, None)
+                    | {
+                        "build_count": {"total": None, "unreported": 1},
+                        "build_time_seconds": {"total": None, "unreported": 1},
+                    },
+                    "lead_time_seconds": None,
+                    "review_rounds": 0,
+                    "awaiting_human_seconds": 0,
+                },
+            )
+            assert (
+                response_errors("get", "/v1/metrics/tickets/ALPHA-10", response.status, body) == []
+            )
+    finally:
+        await rig.stop()
+
+
+async def test_summary_accepts_equal_period_bounds(tmp_path: Path, minimal_toml: str) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get(
+                "http://localhost/v1/metrics/summary?from=2026-10-15T12:00:00Z&to=2026-10-15T12:00:00Z"
+            ) as response,
+        ):
+            assert (response.status, await response.json()) == (
+                200,
+                {
+                    "project": None,
+                    "from": "2026-10-15T12:00:00Z",
+                    "to": "2026-10-15T12:00:00Z",
+                    "totals": expected_totals(0, None, None),
+                    "usage_limit_pauses": 0,
+                    "timeouts": 0,
+                    "peak_utilization": {},
+                },
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize("subject", ["ticket", "milestone"], ids=["ticket", "milestone"])
+async def test_metrics_open_wait_uses_clock_and_passes_connection_arguments(
+    tmp_path: Path, minimal_toml: str, subject: str
+) -> None:
+    class WaitingTracker(FakeTracker):
+        async def history_of(self, ticket: TicketKey) -> Any:
+            return [
+                StatusEntry(state=WorkflowState.NEEDS_HUMAN, entered_at=NOW - timedelta(minutes=10))
+            ]
+
+    tracker = WaitingTracker(
+        milestones_of={
+            "ALPHA": [
+                TrackedMilestone(
+                    key=M1,
+                    issue=TicketKey("ALPHA-900"),
+                    tickets=(a_ticket("ALPHA-10", WorkflowState.NEEDS_HUMAN, "Blocked"),),
+                )
+            ]
+        }
+    )
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        rig.connects.clear()
+        url = (
+            "/v1/metrics/tickets/ALPHA-10"
+            if subject == "ticket"
+            else "/v1/metrics/milestones/alpha/M1"
+        )
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost" + url) as response,
+        ):
+            body = await response.json()
+            expected = (
+                {
+                    "ticket": "ALPHA-10",
+                    "attempts": [],
+                    "totals": expected_totals(0, None, None),
+                    "lead_time_seconds": None,
+                    "review_rounds": 0,
+                    "awaiting_human_seconds": 600,
+                }
+                if subject == "ticket"
+                else {
+                    "project": "alpha",
+                    "milestone": "M1",
+                    "tickets": 1,
+                    "totals": expected_totals(0, None, None),
+                    "lead_time_seconds": None,
+                    "awaiting_human_seconds": 600,
+                }
+            )
+            assert (response.status, body) == (200, expected)
+        assert rig.connects == [(rig.daemon.config, "alpha", rig.shell.environ, rig.clock)]
+    finally:
+        await rig.stop()
+
+
+async def test_finished_milestone_reports_lead_time(tmp_path: Path, minimal_toml: str) -> None:
+    class FinishedTracker(FakeTracker):
+        async def history_of(self, ticket: TicketKey) -> Any:
+            return [
+                StatusEntry(state=WorkflowState.BEING_WORKED, entered_at=NOW - timedelta(hours=2)),
+                StatusEntry(state=WorkflowState.FINISHED, entered_at=NOW - timedelta(minutes=30)),
+            ]
+
+    tracker = FinishedTracker(
+        milestones_of={
+            "ALPHA": [
+                TrackedMilestone(
+                    key=M1,
+                    issue=TicketKey("ALPHA-900"),
+                    tickets=(a_ticket("ALPHA-10", WorkflowState.FINISHED, "Done"),),
+                )
+            ]
+        }
+    )
+    rig = a_rig(tmp_path, minimal_toml, tracker=tracker)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get("http://localhost/v1/metrics/milestones/alpha/M1") as response,
+        ):
+            assert (response.status, await response.json()) == (
+                200,
+                {
+                    "project": "alpha",
+                    "milestone": "M1",
+                    "tickets": 1,
+                    "totals": expected_totals(0, None, None),
+                    "lead_time_seconds": 5400,
+                    "awaiting_human_seconds": 0,
+                },
+            )
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-10-15T12:00:00z", "2026-10-15T13:00:00Z"),
+        ("2026-10-15T12:00:00Z", "2026-10-15T13:00:00z"),
+    ],
+    ids=["lowercase-start", "lowercase-end"],
+)
+async def test_summary_accepts_lowercase_utc_suffix(
+    tmp_path: Path, minimal_toml: str, start: str, end: str
+) -> None:
+    rig = a_rig(tmp_path, minimal_toml)
+    rig.run()
+    try:
+        await until(lambda: rig.decided(ALPHA) >= 1)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(tmp_path / "api.sock"))
+            ) as client,
+            client.get(f"http://localhost/v1/metrics/summary?from={start}&to={end}") as response,
+        ):
+            assert (response.status, await response.json()) == (
+                200,
+                {
+                    "project": None,
+                    "from": start,
+                    "to": end,
+                    "totals": expected_totals(0, None, None),
+                    "usage_limit_pauses": 0,
+                    "timeouts": 0,
+                    "peak_utilization": {},
+                },
+            )
+    finally:
+        await rig.stop()

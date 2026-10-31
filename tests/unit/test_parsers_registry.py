@@ -31,7 +31,7 @@ def test_plain_selects_the_plain_parser_with_the_usage_limit_patterns() -> None:
     parse = parser_for("plain", SETTINGS)
 
     assert parse([stamped("the limit is here")]) == ParsedOutput(
-        usage_limit=UsageLimitNotice(message="the limit is here")
+        usage_limit=UsageLimitNotice(message="the limit is here"), builds=None
     )
 
 

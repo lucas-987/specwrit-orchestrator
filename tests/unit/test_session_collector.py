@@ -93,7 +93,7 @@ async def test_the_attempt_moves_to_collecting_with_its_exit_code_and_end_time(
         state=AttemptState.COLLECTING,
         exit_code=3,
         ended_at=LATER,
-        output=ParsedOutput(),
+        output=ParsedOutput(builds=None),
     )
     assert collected == expected
     assert session.store.attempts(ALPHA) == (expected,)
@@ -133,7 +133,7 @@ async def test_a_stop_cause_written_since_the_follow_began_is_kept_when_the_atte
         exit_code=0,
         ended_at=LATER,
         stop_cause=StopCause.TIMEOUT,
-        output=ParsedOutput(),
+        output=ParsedOutput(builds=None),
     )
     assert collected == expected
     assert session.store.attempts(ALPHA) == (expected,)
@@ -283,7 +283,7 @@ async def test_a_runner_that_cannot_be_removed_still_has_the_sidecar_stopped(
             state=AttemptState.COLLECTING,
             exit_code=0,
             ended_at=LATER,
-            output=ParsedOutput(),
+            output=ParsedOutput(builds=None),
         ),
     )
     assert session.read("exit") == "0\n"

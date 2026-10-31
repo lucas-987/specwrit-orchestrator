@@ -37,7 +37,7 @@ EMPTY_PARSED: dict[str, Any] = {
     },
     "api_time_s": None,
     "tool_calls": {},
-    "builds": [],
+    "builds": None,
     "usage_windows": {},
     "partial": False,
     "skipped_lines": 0,
@@ -137,7 +137,7 @@ async def test_an_extra_pattern_recognises_a_usage_limit_in_a_plain_output(
     collected = await session.collect()
 
     assert collected.output == ParsedOutput(
-        usage_limit=UsageLimitNotice(message="quota exhausted, try again later")
+        usage_limit=UsageLimitNotice(message="quota exhausted, try again later"), builds=None
     )
 
 
@@ -153,7 +153,7 @@ async def test_a_profile_no_longer_configured_is_parsed_as_plain(
 
     collected = await session.collect()
 
-    assert collected.output == ParsedOutput()
+    assert collected.output == ParsedOutput(builds=None)
     assert parsed_log(caplog) == parsed_line(logging.INFO, "plain")
 
 
@@ -170,7 +170,7 @@ async def test_the_profile_of_the_attempt_chooses_the_format_among_the_configure
 
     collected = await session.collect()
 
-    assert collected.output == ParsedOutput()
+    assert collected.output == ParsedOutput(builds=None)
     assert parsed_log(caplog) == parsed_line(logging.INFO, "plain")
 
 
@@ -201,7 +201,9 @@ async def test_a_plain_output_format_still_yields_the_orchestrators_own_measures
     assert session.store.metrics_of_ticket(ALPHA_10) == (
         AttemptWithMetrics(
             attempt=collected,
-            metrics=AttemptMetrics(partial=False, prepare_duration_s=12.5, wall_time_s=9000.0),
+            metrics=AttemptMetrics(
+                partial=False, prepare_duration_s=12.5, wall_time_s=9000.0, builds=None
+            ),
         ),
     )
 
@@ -366,7 +368,7 @@ async def test_the_metrics_are_stored_before_the_attempt_moves_to_collecting(
     assert session.store.metrics_of_ticket(ALPHA_10) == (
         AttemptWithMetrics(
             attempt=session.running,
-            metrics=AttemptMetrics(partial=False, wall_time_s=9000.0),
+            metrics=AttemptMetrics(partial=False, wall_time_s=9000.0, builds=None),
         ),
     )
     assert session.store.attempts(ALPHA) == (session.running,)
@@ -388,9 +390,9 @@ async def test_a_secret_in_the_output_is_redacted_in_the_parsed_output_and_parse
     collected = await session.collect()
 
     redacted = UsageLimitNotice(message="quota exhausted for [redacted]")
-    assert collected.output == ParsedOutput(usage_limit=redacted)
+    assert collected.output == ParsedOutput(usage_limit=redacted, builds=None)
     [stored] = session.store.attempts(ALPHA)
-    assert stored.output == ParsedOutput(usage_limit=redacted)
+    assert stored.output == ParsedOutput(usage_limit=redacted, builds=None)
     assert json.loads(session.read("parsed.json")) == EMPTY_PARSED | {
         "usage_limit": {"message": "quota exhausted for [redacted]", "reset_at": None}
     }
@@ -403,5 +405,11 @@ async def test_nothing_is_parsed_nor_measured_when_the_follow_fails(tmp_path: Pa
     with pytest.raises(NoSuchContainer):
         await session.collect()
 
-    assert session.store.metrics_of_ticket(ALPHA_10) == ()
+    assert session.store.metrics_of_ticket(ALPHA_10) == (
+        AttemptWithMetrics(
+            attempt=session.running,
+            metrics=AttemptMetrics(partial=False, builds=None),
+            reported=False,
+        ),
+    )
     assert not (session.state_dir / DIRECTORY / "parsed.json").exists()
