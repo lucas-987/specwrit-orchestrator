@@ -32,6 +32,18 @@ build_patterns = ['\\bpytest\\b', '\\bruff check\\b']
 """
 
 
+class ReadyService(FakeService):
+    """The service notifications, which also tell when the daemon is ready."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+
+    def ready(self) -> None:
+        super().ready()
+        self.started.set()
+
+
 class UnixConnection(HTTPConnection):
     def __init__(self, path: Path) -> None:
         super().__init__("localhost", timeout=5)
@@ -84,6 +96,7 @@ def run_until_answered(
     answers: list[Any] = []
     failures: list[BaseException] = []
     returned = threading.Event()
+    service = ReadyService()
 
     def asker() -> None:
         try:
@@ -91,13 +104,15 @@ def run_until_answered(
         except BaseException as error:
             failures.append(error)
         finally:
-            # The signal stops the daemon, so it is sent only to a daemon that is running: the
-            # default action of SIGTERM would otherwise end the test process itself.
+            # The signal stops the daemon, so it is sent only once the daemon announced it is
+            # ready, which is after its handlers exist: the default action of SIGTERM would
+            # otherwise end the test process itself. A daemon that never gets ready returns
+            # from `main` by itself.
             for _ in range(500):
-                if path.exists() or returned.is_set():
+                if service.started.is_set() or returned.is_set():
                     break
                 threading.Event().wait(0.01)
-            if not returned.is_set() and path.exists():
+            if service.started.is_set() and not returned.is_set():
                 os.kill(os.getpid(), signal.SIGTERM)
 
     thread = threading.Thread(target=asker)
@@ -106,7 +121,7 @@ def run_until_answered(
         code = main(
             ["run", "--config", str(config)],
             a_shell(fake_peers(tracker, engine), engine=engine),
-            FakeService(),
+            service,
         )
     finally:
         returned.set()
