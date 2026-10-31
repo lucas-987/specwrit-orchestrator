@@ -17,6 +17,8 @@ from support.fakes import FakeEngine, FakeTracker
 from support.reconcile_once import a_shell, config_file, fake_peers, with_ready_ticket
 from support.recordings import recording
 
+# The recorded session is the one of another ticket: the metrics do not depend on the key it
+# mentions, so it is replayed for this fake ticket.
 TICKET = "ALPHA-10"
 TICKET_URL = f"/v1/metrics/tickets/{TICKET}"
 # The profile reads the recording as the real runner's output, and the builds are the ones
@@ -61,7 +63,9 @@ def until_collected(fetch: Callable[[], Any]) -> Any:
             body = fetch()
         except OSError:
             body = None
-        if body is not None and body["totals"]["turns"]["total"] is not None:
+        # An error body has no totals: it counts as not collected yet.
+        totals = (body or {}).get("totals") or {}
+        if (totals.get("turns") or {}).get("total") is not None:
             return body
         threading.Event().wait(0.01)
     raise AssertionError(f"the session was not collected, the last answer was {body}")
@@ -79,6 +83,7 @@ def run_until_answered(
     engine = FakeEngine(output=recording("delivered"))
     answers: list[Any] = []
     failures: list[BaseException] = []
+    returned = threading.Event()
 
     def asker() -> None:
         try:
@@ -86,15 +91,25 @@ def run_until_answered(
         except BaseException as error:
             failures.append(error)
         finally:
-            os.kill(os.getpid(), signal.SIGTERM)
+            # The signal stops the daemon, so it is sent only to a daemon that is running: the
+            # default action of SIGTERM would otherwise end the test process itself.
+            for _ in range(500):
+                if path.exists() or returned.is_set():
+                    break
+                threading.Event().wait(0.01)
+            if not returned.is_set() and path.exists():
+                os.kill(os.getpid(), signal.SIGTERM)
 
     thread = threading.Thread(target=asker)
     thread.start()
-    code = main(
-        ["run", "--config", str(config)],
-        a_shell(fake_peers(tracker, engine), engine=engine),
-        FakeService(),
-    )
+    try:
+        code = main(
+            ["run", "--config", str(config)],
+            a_shell(fake_peers(tracker, engine), engine=engine),
+            FakeService(),
+        )
+    finally:
+        returned.set()
     thread.join()
     if failures:
         raise failures[0]

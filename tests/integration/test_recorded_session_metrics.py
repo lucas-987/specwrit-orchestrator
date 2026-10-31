@@ -4,13 +4,15 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from support.daemon import events
 from support.recorded_run import TICKET_URL, get, run_until_answered, until_collected
 
-# The `result` line of the recorded `delivered` session; no other line carries these figures.
+# The figures of the `result` line of the recorded `delivered` session, the only line that
+# carries them.
 RECORDED_TOTALS = {
     "attempts": 1,
     "attempts_by_situation": {
@@ -33,8 +35,9 @@ RECORDED_TOTALS = {
 
 
 def wanted(totals: dict[str, object]) -> dict[str, object]:
-    """The totals the test pins; the outcomes are left out, being settled by the reconcile that
-    follows the collection, which the test does not wait for."""
+    """The totals the test pins. The outcomes are left out: they are settled by the reconcile that
+    follows the collection, which the test does not wait for, and they come from the attempt's
+    result, not from the recorded figures this test is about."""
     return {name: totals[name] for name in RECORDED_TOTALS}
 
 
@@ -82,7 +85,7 @@ def test_the_totals_of_a_recorded_ticket_are_served_over_the_socket(
 def test_curl_over_the_socket_answers_the_totals_of_a_recorded_ticket(
     tmp_path: Path, minimal_toml: str
 ) -> None:
-    def curl(socket: Path) -> dict[str, object]:
+    def curl(socket: Path) -> Any:
         def fetch() -> object:
             run = subprocess.run(
                 ["curl", "-s", "--unix-socket", str(socket), f"localhost{TICKET_URL}"],
@@ -92,9 +95,10 @@ def test_curl_over_the_socket_answers_the_totals_of_a_recorded_ticket(
             )
             return json.loads(run.stdout) if run.stdout else None
 
-        return until_collected(fetch)  # type: ignore[no-any-return]
+        return until_collected(fetch)
 
     body, code = run_until_answered(tmp_path, minimal_toml, curl)
 
     assert code == 0
+    assert body["ticket"] == "ALPHA-10"
     assert wanted(body["totals"]) == RECORDED_TOTALS
