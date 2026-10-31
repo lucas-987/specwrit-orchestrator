@@ -12,11 +12,26 @@ of a session.
 
 ## Sanitising
 
-Every line is a line the CLI printed. Only values are changed: e-mails, tokens, home and
-private paths, the tracker site, private project and user names are replaced consistently; a Markdown file name is written with the extension `.markdown`, since the repository holds no such document; any
-text longer than a hundred characters is cut and ends with `[truncated]` (a `Bash` command and
-the `result` text are kept up to a larger size, as the parser reads them). A scan test checks
-that no secret or private value is left.
+Every line is a line the CLI printed. Only values are changed:
+
+- e-mails, tokens, home and private paths, the tracker site, private project and user names are
+  replaced consistently;
+- a Markdown file name is written with the extension `.markdown`, since the repository holds no
+  such document;
+- a text that quotes the private configuration of the workspace the sessions ran in (the file
+  that holds it, its boundary rules, the attribution rules) is replaced whole by
+  `[redacted: private workspace content]`, and the names of the private skills of the session
+  by `extra:skill-<n>`;
+- any other text longer than a hundred characters is cut and ends with `[truncated]` (a `Bash`
+  command and the `result` text are kept up to a larger size, as the parser reads them).
+
+A scan test checks that no secret, private path or private configuration shape is left.
+
+## Golden files
+
+A golden file is the parser's reading of its recording, reviewed against the raw lines: the
+figures of the `result` line, the tool counts, the reset time. A regenerated golden file must
+be reviewed again the same way, never accepted as it comes.
 
 ## Timestamps
 

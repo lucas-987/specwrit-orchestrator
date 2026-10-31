@@ -9,9 +9,16 @@ from orchestrator.parsers.claude_stream_json import parse_claude_stream_json
 from support.fixture_scan import CLEAN, findings
 from support.recordings import BUILD_PATTERNS, NAMES, as_golden, golden, recording
 
-PINNED_VERSION = "2.1.292"
+RECORDED_VERSION = "2.1.292"
 SITE_PLACEHOLDER = {"example.atlassian.net"}
-PRIVATE_PATH = re.compile(r"/media/|/Users/|/home/(?!user\b)")
+PRIVATE_PATH = re.compile(r"/media/|/Users/|/Volumes/|/root/|/home/(?!user\b)")
+# The shape of the private configuration of the workspace the sessions ran in, and of the
+# attribution rules: a recording holds none, whatever the text around it.
+PRIVATE_SHAPE = re.compile(
+    r"workspace\.yml|private_terms|private term|\bpattern:|boundary\.|personal[:@]|"
+    r"Co-Authored|Generated with",
+    re.IGNORECASE,
+)
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -25,16 +32,24 @@ def test_the_parser_reads_every_field_of_a_recorded_session_as_the_golden_file_h
 
 def test_the_last_result_line_of_a_session_with_background_agents_is_the_one_read() -> None:
     lines = recording("background-agents")
-    results = [line for line in lines if '"type":"result"' in line]
+    first = next(index for index, line in enumerate(lines) if '"type":"result"' in line)
 
+    first_read = parse_claude_stream_json(lines[: first + 1], BUILD_PATTERNS)
     parsed = parse_claude_stream_json(lines, BUILD_PATTERNS)
 
-    assert len(results) == 2
-    # The first result line carries one turn and a usage limit; the last one, 49 turns.
+    assert sum('"type":"result"' in line for line in lines) == 2
+    assert first_read.final_message == "You've hit your session limit \u00b7 resets 5:40pm (UTC)"
+    assert first_read.usage.turns == 1
+    assert parsed.final_message == (
+        "DONE: EXAMPLE-60 In Review\n\n`GET /v1/projects` est livr\u00e9, pouss\u00e9 sur "
+        "`milestone-m3` et comment\u00e9 sur EXAMPLE-60 (commentaire 10113). Le ticket n'a pas "
+        "\u00e9t\u00e9 d\u00e9plac\u00e9: c'est \u00e0 l'appelant de le passer `In Review`.\n\n"
+        "**Commits** (trailers `Milestone: M3` et `Ticket: EXAMPLE-60` sur chacun)\n"
+        "- `specwrit-orchestrator`: `228c27a..53c718c`, 2 commits (`01d711f` l'endpoint et ses "
+        "tests, `53c718c` le refactor de la revue et [truncated]"
+    )
     assert parsed.usage.turns == 49
     assert parsed.usage_limit is None
-    assert parsed.final_message is not None
-    assert parsed.final_message.startswith("DONE: EXAMPLE-60 In Review\n")
 
 
 def test_a_killed_session_is_partial_with_its_builds_and_tool_calls() -> None:
@@ -73,6 +88,8 @@ def test_a_killed_session_is_partial_with_its_builds_and_tool_calls() -> None:
 def test_a_usage_limit_session_gives_the_reset_time_it_holds() -> None:
     parsed = parse_claude_stream_json(recording("usage-limit"), BUILD_PATTERNS)
 
+    # The event and the `result` line come from two sessions on purpose (see the fixtures'
+    # README): the reset time is the event's, not the one in the `result` text.
     # 1792099200 is the `resetsAt` of the rejected rate-limit event.
     assert parsed.usage_limit == UsageLimitNotice(
         message="rate limit rejected: five_hour",
@@ -87,6 +104,7 @@ def test_a_recording_holds_no_secret_and_no_private_value(name: str) -> None:
 
     assert findings(text, None, SITE_PLACEHOLDER) == CLEAN
     assert PRIVATE_PATH.findall(text) == []
+    assert PRIVATE_SHAPE.findall(text) == []
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -99,7 +117,7 @@ def test_a_recording_is_a_stamped_json_line_per_line(name: str) -> None:
     assert all(isinstance(json.loads(line.partition(" ")[2]), dict) for line in lines)
 
 
-def test_the_recordings_that_hold_the_start_of_a_session_come_from_the_pinned_version() -> None:
+def test_the_recordings_with_a_session_start_come_from_the_recorded_agent_version() -> None:
     versions = {
         name: {
             json.loads(line.partition(" ")[2]).get("claude_code_version")
@@ -110,9 +128,9 @@ def test_the_recordings_that_hold_the_start_of_a_session_come_from_the_pinned_ve
     }
 
     assert versions == {
-        "delivered": {PINNED_VERSION},
+        "delivered": {RECORDED_VERSION},
         "resumed": set(),
-        "killed": {PINNED_VERSION},
-        "usage-limit": {PINNED_VERSION},
-        "background-agents": {PINNED_VERSION},
+        "killed": {RECORDED_VERSION},
+        "usage-limit": {RECORDED_VERSION},
+        "background-agents": {RECORDED_VERSION},
     }

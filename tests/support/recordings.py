@@ -53,11 +53,11 @@ def as_golden(parsed: ParsedOutput) -> dict[str, Any]:
             for build in parsed.builds
         ],
         "usage_windows": {
-            name: {
+            window_name: {
                 "utilization": window.utilization,
                 "resets_at": window.resets_at.isoformat(),
             }
-            for name, window in parsed.usage_windows.items()
+            for window_name, window in parsed.usage_windows.items()
         },
         "partial": parsed.partial,
         "skipped_lines": parsed.skipped_lines,
