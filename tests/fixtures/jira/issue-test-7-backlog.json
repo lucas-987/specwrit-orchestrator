@@ -1,0 +1,46 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "An issue that never changed status, with its changelog.",
+  "request": {
+    "method": "GET",
+    "path": "/rest/api/3/issue/TEST-7",
+    "query": {
+      "fields": "status,created",
+      "expand": "changelog"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+      "id": "10126",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10126",
+      "key": "TEST-7",
+      "changelog": {
+        "startAt": 0,
+        "maxResults": 0,
+        "total": 0,
+        "histories": []
+      },
+      "fields": {
+        "created": "2026-10-30T21:57:27.106+0100",
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/10004",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+          "name": "Backlog",
+          "id": "10004",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        }
+      }
+    }
+  }
+}

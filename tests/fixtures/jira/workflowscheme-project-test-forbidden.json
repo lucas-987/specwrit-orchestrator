@@ -1,0 +1,22 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The workflow scheme of the project, refused to an account that does not administer Jira.",
+  "request": {
+    "method": "GET",
+    "path": "/rest/api/3/workflowscheme/project",
+    "query": {
+      "projectId": "10036"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "errorMessages": [
+        "Only Jira administrators can access workflow scheme associations."
+      ],
+      "errors": {}
+    }
+  }
+}

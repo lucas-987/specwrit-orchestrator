@@ -41,6 +41,7 @@ class Exchange:
             request_body=request["body"],
             status=document["response"]["status"],
             body=document["response"]["body"],
+            link=document["response"].get("headers", {}).get("link"),
         )
 
     def matches(self, method: str, path: str, query: dict[str, str], body: Any) -> bool:

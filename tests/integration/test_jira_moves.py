@@ -28,8 +28,11 @@ from support.jira_moves import (
 from support.jira_replay import Exchange
 
 TICKET = TicketKey("TEST-10")
+RECORDED = TicketKey("TEST-6")
 ENTERED_READY = datetime(2026, 10, 2, 9, 30, tzinfo=UTC)
 ENTERED_IN_PROGRESS = datetime(2026, 10, 21, 10, 15, tzinfo=UTC)
+# The entry times of the recorded issue TEST-6, whose changelog Jira lists newest first.
+RECORDED_IN_PROGRESS = datetime(2026, 10, 30, 21, 3, 53, 552000, tzinfo=UTC)
 CREATED = datetime(2026, 10, 1, 8, tzinfo=UTC)
 
 
@@ -72,31 +75,31 @@ async def test_a_move_is_made_on_the_board_by_its_configured_name_with_its_fixed
 ) -> None:
     """A move is made on the board by its configured name, with its fixed comment."""
     c = await connect_project(
-        replace(Exchange.recorded("issue-test-10-ready"), times=1),
+        replace(Exchange.recorded("issue-test-6-ready"), times=1),
         *recorded(
-            "transitions-test-10-ready",
-            "transition-test-10-start",
-            "issue-test-10-in-progress",
-            "comment-test-10-posted",
+            "transitions-test-6-ready",
+            "transition-test-6-start",
+            "issue-test-6-in-progress",
+            "comment-test-6-posted",
         ),
     )
 
-    moved = await c.tracker.move(TICKET, TransitionKey.START)
-    posted = await c.tracker.comment(TICKET, "Picked up")
-    state = await c.tracker.state_of(TICKET)
+    moved = await c.tracker.move(RECORDED, TransitionKey.START)
+    posted = await c.tracker.comment(RECORDED, "Picked up")
+    state = await c.tracker.state_of(RECORDED)
 
     assert (moved, posted, state) == (
-        Moved(entered_at=ENTERED_IN_PROGRESS),
+        Moved(entered_at=RECORDED_IN_PROGRESS),
         Posted(),
-        IssueState(state=WorkflowState.BEING_WORKED, entered_at=ENTERED_IN_PROGRESS),
+        IssueState(state=WorkflowState.BEING_WORKED, entered_at=RECORDED_IN_PROGRESS),
     )
     assert c.replay.requests == [
-        read_issue(),
-        read_transitions(),
-        send_transition("11"),
-        read_issue(),
-        send_comment([text("Picked up")]),
-        read_issue(),
+        read_issue("TEST-6"),
+        read_transitions("TEST-6"),
+        send_transition("3", "TEST-6"),
+        read_issue("TEST-6"),
+        send_comment([text("Picked up")], "TEST-6"),
+        read_issue("TEST-6"),
     ]
 
 
@@ -194,13 +197,13 @@ async def test_a_name_only_part_of_the_configured_one_is_not_the_transition(
 async def test_a_transition_the_issue_does_not_offer_in_its_status_is_refused_and_not_sent(
     connect_project: Connect,
 ) -> None:
-    c = await connect_project(*recorded("issue-test-11-in-review", "transitions-test-11-in-review"))
+    c = await connect_project(*recorded("issue-test-2-in-review", "transitions-test-2-in-review"))
 
-    refused = await c.tracker.move(TicketKey("TEST-11"), TransitionKey.START)
+    refused = await c.tracker.move(TicketKey("TEST-2"), TransitionKey.START)
 
     assert (refused, c.replay.requests) == (
         Refused(),
-        [read_issue("TEST-11"), read_transitions("TEST-11")],
+        [read_issue("TEST-2"), read_transitions("TEST-2")],
     )
 
 
@@ -541,11 +544,11 @@ async def test_a_move_on_an_issue_of_a_project_not_in_the_configuration_is_repor
 
 
 async def test_a_comment_is_posted_as_plain_text_in_one_paragraph(connect_project: Connect) -> None:
-    c = await connect_project(*recorded("comment-test-10-posted"))
+    c = await connect_project(*recorded("comment-test-6-posted"))
 
-    posted = await c.tracker.comment(TICKET, "Picked up")
+    posted = await c.tracker.comment(RECORDED, "Picked up")
 
-    assert (posted, c.replay.requests) == (Posted(), [send_comment([text("Picked up")])])
+    assert (posted, c.replay.requests) == (Posted(), [send_comment([text("Picked up")], "TEST-6")])
 
 
 HARD_BREAK = {"type": "hardBreak"}
@@ -693,13 +696,13 @@ async def test_a_comment_whose_connection_drops_raises_the_answer_lost_error(
 
 
 async def test_a_comment_answered_403_is_refused(connect_project: Connect) -> None:
-    c = await connect_project(*recorded("comment-test-10-forbidden"))
+    c = await connect_project(*recorded("comment-test-6-forbidden"))
 
-    refused = await c.tracker.comment(TICKET, "Picked up")
+    refused = await c.tracker.comment(RECORDED, "Picked up")
 
     assert (refused, c.replay.requests) == (
         Refused(status=403),
-        [send_comment([text("Picked up")])],
+        [send_comment([text("Picked up")], "TEST-6")],
     )
 
 

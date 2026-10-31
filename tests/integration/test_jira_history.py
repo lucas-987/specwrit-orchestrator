@@ -279,3 +279,73 @@ async def test_the_history_of_an_issue_of_a_project_not_in_the_configuration_is_
 
     with pytest.raises(UnconfiguredProject):
         await c.tracker.history_of(TicketKey("OTHER-1"))
+
+
+def instant(day: int, hour: int, minute: int, second: int, millisecond: int) -> datetime:
+    return datetime(2026, 10, day, hour, minute, second, millisecond * 1000, tzinfo=UTC)
+
+
+async def test_the_recorded_history_of_a_ticket_ignores_the_changes_of_other_fields(
+    connect_project: Connect,
+) -> None:
+    """Jira lists the changelog newest first and mixes link changes with status changes."""
+    c = await connect_project(Exchange.recorded("issue-test-2-in-review"))
+
+    history = await c.tracker.history_of(TicketKey("TEST-2"))
+
+    assert (history, c.replay.requests) == (
+        [
+            StatusEntry(state=WorkflowState.NOT_READY, entered_at=instant(25, 23, 57, 22, 55)),
+            StatusEntry(state=WorkflowState.READY_TO_PICK, entered_at=instant(25, 23, 58, 32, 549)),
+            StatusEntry(state=WorkflowState.BEING_WORKED, entered_at=instant(25, 23, 58, 41, 471)),
+            StatusEntry(
+                state=WorkflowState.AWAITING_REVIEW, entered_at=instant(25, 23, 58, 43, 358)
+            ),
+        ],
+        [get(issue_path("TEST-2"), ISSUE_QUERY)],
+    )
+
+
+async def test_the_recorded_history_of_a_ticket_that_entered_a_status_several_times(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(Exchange.recorded("issue-test-6-in-progress"))
+
+    history = await c.tracker.history_of(TicketKey("TEST-6"))
+
+    ready = WorkflowState.READY_TO_PICK
+    working = WorkflowState.BEING_WORKED
+    blocked = WorkflowState.NEEDS_HUMAN
+    assert not isinstance(history, Refused)
+    assert [(entry.state, entry.entered_at) for entry in history] == [
+        (WorkflowState.NOT_READY, instant(30, 20, 37, 55, 551)),
+        (ready, instant(30, 20, 38, 12, 48)),
+        (working, instant(30, 20, 38, 33, 122)),
+        (blocked, instant(30, 20, 38, 39, 159)),
+        (ready, instant(30, 20, 38, 50, 149)),
+        (working, instant(30, 20, 52, 1, 93)),
+        (blocked, instant(30, 20, 52, 2, 563)),
+        (ready, instant(30, 20, 52, 3, 392)),
+        (working, instant(30, 20, 53, 1, 448)),
+        (blocked, instant(30, 20, 53, 3, 132)),
+        (ready, instant(30, 20, 53, 3, 938)),
+        (working, instant(30, 20, 57, 51, 735)),
+        (blocked, instant(30, 20, 57, 53, 256)),
+        (ready, instant(30, 21, 1, 2, 556)),
+        (working, instant(30, 21, 1, 41, 956)),
+        (blocked, instant(30, 21, 1, 44, 99)),
+        (ready, instant(30, 21, 1, 45, 226)),
+        (working, instant(30, 21, 3, 53, 552)),
+    ]
+
+
+async def test_the_recorded_history_of_a_ticket_that_never_changed_status_is_its_creation(
+    connect_project: Connect,
+) -> None:
+    c = await connect_project(Exchange.recorded("issue-test-7-backlog"))
+
+    history = await c.tracker.history_of(TicketKey("TEST-7"))
+
+    assert history == [
+        StatusEntry(state=WorkflowState.NOT_READY, entered_at=instant(30, 20, 57, 27, 106))
+    ]

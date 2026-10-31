@@ -1,6 +1,6 @@
 {
   "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it must not touch the tracker. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "note": "Written by hand, not recorded: the service account may comment every issue of the throwaway project, so a refused comment cannot be provoked there. The error body follows the Atlassian REST v3 documentation.",
   "request": {
     "method": "POST",
     "query": {},
@@ -21,7 +21,7 @@
         ]
       }
     },
-    "path": "/rest/api/3/issue/TEST-10/comment"
+    "path": "/rest/api/3/issue/TEST-6/comment"
   },
   "response": {
     "status": 403,

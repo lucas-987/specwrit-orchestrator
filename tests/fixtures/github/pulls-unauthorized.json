@@ -1,6 +1,7 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: no read-only token was available. Names, ids and shapes follow the GitHub REST documentation (list pull requests); to be replaced by a sanitised recording.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "A request whose token is refused.",
   "request": {
     "method": "GET",
     "path": "/repos/example-org/alpha/pulls",

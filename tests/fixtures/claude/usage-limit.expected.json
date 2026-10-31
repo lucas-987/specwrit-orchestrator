@@ -1,0 +1,35 @@
+{
+  "final_message": "You've hit your session limit · resets 5:10pm (UTC)",
+  "usage_limit": {
+    "message": "rate limit rejected: five_hour",
+    "reset_at": "2026-10-15T21:20:00+00:00"
+  },
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 8762,
+    "cache_read_tokens": 384934,
+    "cache_creation_tokens": 21633,
+    "turns": 10,
+    "cost": 5.388783699999999
+  },
+  "api_time_s": 1192.208,
+  "tool_calls": {
+    "Skill": 4,
+    "ToolSearch": 1,
+    "Bash": 3,
+    "mcp__atlassian__getJiraIssue": 1
+  },
+  "builds": [],
+  "usage_windows": {
+    "five_hour": {
+      "utilization": 1.0,
+      "resets_at": "2026-10-15T21:20:00+00:00"
+    },
+    "seven_day": {
+      "utilization": 0.58,
+      "resets_at": "2026-10-17T05:00:00+00:00"
+    }
+  },
+  "partial": false,
+  "skipped_lines": 0
+}
