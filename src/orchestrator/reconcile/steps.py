@@ -26,6 +26,7 @@ from orchestrator.core.ports.engine import ContainerEngine
 from orchestrator.core.ports.store import DecisionEntry, Store
 from orchestrator.core.rules.decide import decide
 from orchestrator.execution.actor import Actor
+from orchestrator.execution.confirmation import confirm_transitions
 from orchestrator.execution.sessions import SessionSettings, SessionSteps, UnknownTicket
 from orchestrator.observation.observer import ObservationFailed, ObservedProject, Observer
 from orchestrator.reconcile.digest import snapshot_digest
@@ -78,6 +79,8 @@ async def decide_and_journal(
 ) -> Journaled:
     """Observes `project`, decides, and journals the decision (`dry_run` marks the entry).
     `degraded` is the reason the project is held degraded, if it is."""
+    if not dry_run:
+        await confirm_transitions(ProjectId(project), peers.tracker, store, shell.clock)
     observer = Observer(
         tracker=peers.tracker,
         code_host=peers.code_host,

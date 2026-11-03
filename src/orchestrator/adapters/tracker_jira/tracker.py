@@ -77,10 +77,12 @@ class JiraTracker(Tracker):
     """
 
     def __init__(
-        self, client: PeerClient, scopes: Mapping[str, ProjectScope] | None = None
+        self, client: PeerClient, scopes: Mapping[str, ProjectScope] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._client = client
         self._scopes = scopes or {}
+        self._sleep = sleep
 
     async def statuses(self, project_key: str) -> Sequence[str]:
         with _recognised("statuses", project_key):
@@ -174,7 +176,8 @@ class JiraTracker(Tracker):
         """Sent once: a lost answer raises `AnswerLost` and the caller reads the issue again."""
         with _recognised("move", ticket.text):
             return await move_issue(
-                self._read, self._write, ticket.text, transition, self._mapping_of(ticket)
+                self._read, self._write, ticket.text, transition,
+                self._mapping_of(ticket), self._sleep,
             )
 
     async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
@@ -262,7 +265,7 @@ async def open_tracker(
             sleep=sleep,
             jitter=jitter,
         )
-        yield JiraTracker(client, scopes)
+        yield JiraTracker(client, scopes, sleep)
 
 
 def _basic(credentials: Credentials) -> str:

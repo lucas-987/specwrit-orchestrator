@@ -7,6 +7,11 @@ class JiraError(Exception):
     """The common base of what the adapter reports, for a caller that handles them all."""
 
 
+class TransitionUnconfirmed(JiraError):
+    def __init__(self, key: str, transition: str) -> None:
+        super().__init__(f'the transition "{transition}" of "{key}" is not yet visible in Jira')
+
+
 class UnknownProject(JiraError):
     def __init__(self, key: str, messages: Sequence[str]) -> None:
         detail = f" ({'; '.join(messages)})" if messages else ""

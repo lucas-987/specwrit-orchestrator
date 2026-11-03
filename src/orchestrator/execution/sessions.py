@@ -8,9 +8,11 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 
 from orchestrator.adapters.http.errors import PeerUnavailable
-from orchestrator.adapters.tracker_jira.errors import AnswerLost, JiraError
+from orchestrator.adapters.tracker_jira.errors import AnswerLost, JiraError, TransitionUnconfirmed
 from orchestrator.config.model import Runner
 from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
     AttemptRecord,
     AttemptState,
     PublishingAttempt,
@@ -22,10 +24,10 @@ from orchestrator.core.model.decision import StartSession, StopSession
 from orchestrator.core.model.snapshot import Preconditions
 from orchestrator.core.model.tracker_actions import (
     ActionResult,
+    Moved,
     MoveTicket,
     PostComment,
     Refused,
-    ResultLost,
 )
 from orchestrator.core.model.values import ProjectId, TicketKey
 from orchestrator.core.ports.engine import (
@@ -60,6 +62,10 @@ class UnknownTicket(LookupError):
         self.ticket = ticket
 
 
+class TransitionPending(Exception):
+    pass
+
+
 @dataclass(frozen=True, kw_only=True)
 class SessionSettings:
     """What starting a session takes from one project's configuration: the runner settings as
@@ -78,9 +84,8 @@ class SessionSteps:
 
     The first failure ends the attempt `failed` with its reason and nothing after it runs: a
     refused move leaves the ticket where it was and starts no container, a refused comment goes
-    unnoticed. A tracker or an engine that does not answer fails the attempt the same way and is
-    logged as a warning. A move whose answer is lost is read again. Container ids are the
-    derived container names: the engine does not hand over its own.
+    unnoticed. An uncertain tracker move stays in preparation for confirmation. Container ids
+    are the derived container names: the engine does not hand over its own.
 
     A stop is delegated to `RunnerStop`; `stop` here drops the bool it returns (whether the
     engine answered), which the reconcile does not need and the operator's stop does.
@@ -123,9 +128,12 @@ class SessionSteps:
         requested = await self._new_attempt_record(action, profile.image)
         attempt = self._save_and_log_transition(project, requested, action.reason, None)
         attempt = self._transition_to(project, attempt, AttemptState.PREPARING, "preparing")
-        attempt, prepared = await self._run_preparation(
-            project, request, attempt, settings.required_containers
-        )
+        try:
+            attempt, prepared = await self._run_preparation(
+                project, request, attempt, settings.required_containers
+            )
+        except TransitionPending:
+            return
         if prepared.state is AttemptState.FAILED:
             self._fail_attempt(project, attempt, prepared.reason)
             return
@@ -208,10 +216,6 @@ class SessionSteps:
         codes: list[int] = []
         while True:
             preparation = prepare(request.start, preconditions, results, codes)
-            entered = preparation.moved_state_entered_at
-            if entered != attempt.moved_state_entered_at:
-                attempt = dataclasses.replace(attempt, moved_state_entered_at=entered)
-                self._store.save_attempt(project, attempt)
             step = preparation.next
             if step is None:
                 return attempt, preparation
@@ -232,7 +236,24 @@ class SessionSteps:
             elif isinstance(step, PostComment):
                 results.append(await self._post_comment(project, attempt, step))
             else:
-                results.append(await self._move_ticket(project, attempt, step))
+                attempt = dataclasses.replace(
+                    attempt, outcome_reason=TRANSITION_CONFIRMATION_PENDING,
+                    pending_tracker_actions=(step,),
+                )
+                self._store.save_attempt(project, attempt)
+                result = await self._move_ticket(project, attempt, step)
+                if (
+                    isinstance(result, Moved)
+                    and result.entered_at == attempt.request_state_entered_at
+                ):
+                    raise TransitionPending
+                entered = result.entered_at if isinstance(result, Moved) else None
+                attempt = dataclasses.replace(
+                    attempt, outcome_reason=None, pending_tracker_actions=(),
+                    moved_state_entered_at=entered,
+                )
+                self._store.save_attempt(project, attempt)
+                results.append(result)
 
     async def _check_required_containers(self, required: tuple[str, ...]) -> Preconditions:
         try:
@@ -258,29 +279,24 @@ class SessionSteps:
 
     async def _move_ticket(
         self, project: ProjectId, attempt: AttemptRecord, action: MoveTicket
-    ) -> ActionResult:
+    ) -> Moved | Refused:
         try:
             moved = await self._tracker.move(action.ticket, action.transition)
-        except AnswerLost:
-            return await self._reread_ticket_after_lost_answer(project, attempt, action.ticket)
+        except TransitionUnconfirmed as error:
+            self._warn_tracker_action_failed(project, attempt, action.ticket, error)
+            self._store.save_attempt(
+                project, dataclasses.replace(attempt, outcome_reason=TRANSITION_ACCEPTED_PENDING)
+            )
+            raise TransitionPending from error
+        except AnswerLost as error:
+            self._warn_tracker_action_failed(project, attempt, action.ticket, error)
+            raise TransitionPending from error
         except (PeerUnavailable, JiraError) as error:
             self._warn_tracker_action_failed(project, attempt, action.ticket, error)
-            return Refused()
+            raise TransitionPending from error
         if not isinstance(moved, Refused):
             log_move_made(project, action)
         return moved
-
-    async def _reread_ticket_after_lost_answer(
-        self, project: ProjectId, attempt: AttemptRecord, ticket: TicketKey
-    ) -> ActionResult:
-        try:
-            seen = await self._tracker.state_of(ticket)
-        except (PeerUnavailable, JiraError) as error:
-            self._warn_tracker_action_failed(project, attempt, ticket, error)
-            return Refused()
-        if isinstance(seen, Refused):
-            return seen
-        return ResultLost(state=seen.state, entered_at=seen.entered_at)
 
     def _queue_wait(self, action: StartSession, requested: AttemptRecord) -> timedelta | None:
         """How long a ticket waited between the first reconcile that found it eligible and the

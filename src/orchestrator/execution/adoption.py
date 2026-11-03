@@ -9,6 +9,8 @@ from datetime import timedelta
 from typing import Any, cast
 
 from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
     AttemptRecord,
     AttemptState,
     PublishingAttempt,
@@ -101,7 +103,10 @@ class Adopter:
         listing = await self._engine.inventory()
         plan = plan_adoption(self._project, listing, self._store.attempts(self._project))
         for record in plan.interrupt:
-            self._interrupt(record)
+            if record.outcome_reason not in (
+                TRANSITION_CONFIRMATION_PENDING, TRANSITION_ACCEPTED_PENDING
+            ):
+                self._interrupt(record)
         for record in plan.gone:
             self._collect_without_runner(record)
         sidecars = {

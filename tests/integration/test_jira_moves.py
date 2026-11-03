@@ -8,6 +8,7 @@ from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.adapters.tracker_jira.errors import (
     AnswerLost,
     ConflictingUpdate,
+    TransitionUnconfirmed,
     UnconfiguredProject,
     UnexpectedAnswer,
     UnrecognisedAnswer,
@@ -113,6 +114,73 @@ BOARD = [
     (TransitionKey.FINISH, "Complete", "In Review", "Done"),
 ]
 BOARD_IDS = ["start", "resume", "submit", "block", "finish"]
+
+
+async def test_a_move_waits_for_its_status_change_in_the_changelog(
+    connect_project: Connect,
+) -> None:
+    previous = entry("2026-10-02T09:30:00.000+0000", "Ready")
+    moved_entry = entry("2026-10-21T10:15:00.000+0000", "In Progress")
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", histories=[previous], times=1),
+        issue_exchange("TEST-10", "In Progress", histories=[previous], times=1),
+        issue_exchange("TEST-10", "In Progress", histories=[previous, moved_entry]),
+        offered_exchange("TEST-10", ("7", "Start")),
+        transition_exchange("TEST-10", "7"),
+    )
+
+    moved = await c.tracker.move(TICKET, TransitionKey.START)
+
+    assert moved == Moved(entered_at=ENTERED_IN_PROGRESS)
+    assert c.replay.requests == [
+        read_issue(),
+        read_transitions(),
+        send_transition("7"),
+        read_issue(),
+        read_issue(),
+    ]
+
+
+async def test_a_move_without_a_visible_changelog_entry_stays_unconfirmed(
+    connect_project: Connect,
+) -> None:
+    previous = entry("2026-10-02T09:30:00.000+0000", "Ready")
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", histories=[previous], times=1),
+        issue_exchange("TEST-10", "In Progress", histories=[previous]),
+        offered_exchange("TEST-10", ("7", "Start")),
+        transition_exchange("TEST-10", "7"),
+    )
+    with pytest.raises(TransitionUnconfirmed) as error:
+        await c.tracker.move(TICKET, TransitionKey.START)
+    assert str(error.value) == 'the transition "start" of "TEST-10" is not yet visible in Jira'
+    assert c.replay.requests == [
+        read_issue(), read_transitions(), send_transition("7"),
+        read_issue(), read_issue(), read_issue(), read_issue(), read_issue(),
+    ]
+    assert c.sleeps == [1, 1, 1, 1]
+
+
+async def test_a_target_entry_at_the_previous_entry_time_is_not_the_new_transition(
+    connect_project: Connect,
+) -> None:
+    previous = entry("2026-10-02T09:30:00.000+0000", "Ready")
+    same_time = entry("2026-10-02T09:30:00.000+0000", "In Progress")
+    moved = entry("2026-10-21T10:15:00.000+0000", "In Progress")
+    c = await connect_project(
+        issue_exchange("TEST-10", "Ready", histories=[previous], times=1),
+        issue_exchange("TEST-10", "In Progress", histories=[same_time], times=1),
+        issue_exchange("TEST-10", "In Progress", histories=[previous, moved]),
+        offered_exchange("TEST-10", ("7", "Start")),
+        transition_exchange("TEST-10", "7"),
+    )
+
+    assert await c.tracker.move(TICKET, TransitionKey.START) == Moved(
+        entered_at=ENTERED_IN_PROGRESS
+    )
+    assert c.replay.requests == [
+        read_issue(), read_transitions(), send_transition("7"), read_issue(), read_issue()
+    ]
 
 
 @pytest.mark.parametrize(("transition", "name", "before", "after"), BOARD, ids=BOARD_IDS)

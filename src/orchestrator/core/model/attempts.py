@@ -19,6 +19,9 @@ class Situation(StrEnum):
 
 TicketSituation = Literal[Situation.START_TICKET, Situation.RESUME_TICKET, Situation.ADDRESS_REVIEW]
 
+TRANSITION_CONFIRMATION_PENDING = "transition_confirmation_pending"
+TRANSITION_ACCEPTED_PENDING = "transition_accepted_pending"
+
 
 class AttemptState(StrEnum):
     REQUESTED = "requested"

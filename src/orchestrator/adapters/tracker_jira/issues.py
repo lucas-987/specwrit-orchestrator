@@ -1,6 +1,7 @@
 """The reads and writes of one Jira issue: its state, a transition made by its configured name,
 a comment."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
 
@@ -12,7 +13,12 @@ from orchestrator.adapters.tracker_jira.changelog import (
     complete_changelog,
     status_changes,
 )
-from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer, Unusable
+from orchestrator.adapters.tracker_jira.errors import (
+    ConflictingUpdate,
+    TransitionUnconfirmed,
+    UnexpectedAnswer,
+    Unusable,
+)
 from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.adapters.tracker_jira.wire import (
     CommentRequest,
@@ -94,6 +100,7 @@ async def move_issue(
     key: str,
     transition: TransitionKey,
     mapping: TrackerMapping,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Moved | Refused:
     """Makes `transition` among those the issue offers in its current status, found by the name
     the mapping configures. Sends nothing when the issue is already in the target state."""
@@ -116,7 +123,20 @@ async def move_issue(
         )
         if not _accepted(status, call):
             return Refused()
-        return Moved(entered_at=(await _state(read, key, mapping)).entered_at)
+        for retry in range(5):
+            issue, log = await _read_issue(read, key)
+            changes = sorted(log.changes, key=lambda change: change.at)
+            if (
+                mapping.translate(issue.fields.status.name) is TARGETS[transition]
+                and changes
+                and changes[-1].target is not None
+                and mapping.translate(changes[-1].target) is TARGETS[transition]
+                and changes[-1].at > current.entered_at
+            ):
+                return Moved(entered_at=changes[-1].at)
+            if retry < 4:
+                await sleep(1)
+        raise TransitionUnconfirmed(key, transition.value)
     except _IssueNotFound:
         return Refused()
 

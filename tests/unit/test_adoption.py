@@ -12,6 +12,8 @@ import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
 from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
     AttemptState,
     PublishingAttempt,
     Situation,
@@ -20,8 +22,9 @@ from orchestrator.core.model.attempts import (
 from orchestrator.core.model.decision import RecordOutcome, StartSession
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import Snapshot
+from orchestrator.core.model.tracker_actions import MoveTicket
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
-from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.ports.engine import (
     Container,
     ContainerRole,
@@ -31,6 +34,7 @@ from orchestrator.core.ports.store import AttemptTransition
 from orchestrator.core.ports.tracker import TrackedMilestone, Tracker
 from orchestrator.core.rules.decide import decide
 from orchestrator.execution.adoption import Adopter
+from orchestrator.execution.confirmation import confirm_transitions
 from orchestrator.execution.followers import SessionFollowers
 from orchestrator.parsers import ParserSettings
 from orchestrator.sessions.collector import SessionCollector
@@ -857,6 +861,53 @@ async def test_an_interrupted_attempt_keeps_the_actions_it_still_owes(tmp_path: 
 
     [stored] = rig.store.attempts(ALPHA)
     assert stored.pending_tracker_actions == (SUBMIT,)
+
+
+async def test_restart_keeps_a_transition_awaiting_confirmation(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+    pending = replace(
+        record(1, state=AttemptState.PREPARING, pending=(SUBMIT,)),
+        outcome_reason=TRANSITION_CONFIRMATION_PENDING,
+    )
+    rig.store.save_attempt(ALPHA, pending)
+
+    await rig.adopter.adopt()
+
+    assert rig.store.attempts(ALPHA) == (pending,)
+    assert rig.store.transitions(SESSION, Attempt(1)) == ()
+
+
+async def test_restart_confirms_an_accepted_move_then_resumes_the_ticket(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+    before = READY_SINCE - timedelta(days=1)
+    rig.tracker.add_issue(ALPHA_10, "Ready", before)
+    rig.tracker.now = READY_SINCE
+    await rig.tracker.move(ALPHA_10, TransitionKey.START)
+    action = MoveTicket(ticket=ALPHA_10, transition=TransitionKey.START)
+    pending = replace(
+        record(1, state=AttemptState.PREPARING, milestone=Milestone("M3"), pending=(action,)),
+        request_state_entered_at=before,
+        outcome_reason=TRANSITION_ACCEPTED_PENDING,
+    )
+    rig.store.save_attempt(ALPHA, pending)
+
+    await rig.adopter.adopt()
+    await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.clock)
+
+    [finished] = rig.store.attempts(ALPHA)
+    snapshot = given().milestone("M3").ticket("ALPHA-10").being_worked().build()
+    [milestone] = snapshot.milestones
+    [ticket] = milestone.tickets
+    snapshot = replace(
+        snapshot,
+        now=LATER + timedelta(minutes=11),
+        milestones=(replace(milestone, tickets=(replace(ticket, state_entered_at=READY_SINCE),)),),
+        attempts=(finished,),
+    )
+    [start] = [a for a in decide(snapshot, CONFIG).actions if isinstance(a, StartSession)]
+    assert (start.ticket, start.situation, start.attempt) == (
+        ALPHA_10, Situation.RESUME_TICKET, Attempt(2)
+    )
 
 
 async def test_the_ticket_of_a_start_whose_move_did_not_happen_is_started_again(
