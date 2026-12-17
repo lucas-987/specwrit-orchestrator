@@ -83,6 +83,22 @@ class DownCodeHost(FakeCodeHost):
         raise PeerUnavailable("github", "network error")
 
 
+@dataclass
+class FailingOnceCodeHost(FakeCodeHost):
+    """Answers `known` for the calls before the `fail_on`-th, then fails; counts the calls."""
+
+    fail_on: int = 0
+    known: dict[tuple[str, str], PullRequest] = field(default_factory=dict)
+    asked: list[tuple[str, str]] = field(default_factory=list)
+
+    async def pull_request(self, repository: str, branch: str) -> PullRequest:
+        if len(self.asked) == self.fail_on:
+            self.asked.append((repository, branch))
+            raise PeerUnavailable("github", "network error")
+        self.asked.append((repository, branch))
+        return self.known[(repository, branch)]
+
+
 class RunningDownEngine(FakeEngine):
     async def running(self, names: Sequence[str]) -> frozenset[str]:
         raise EngineUnavailable("the running check does not answer")
@@ -349,6 +365,16 @@ async def test_the_facts_of_another_project_are_left_out() -> None:
     )
 
 
+async def test_the_releases_of_the_project_are_copied_into_the_snapshot() -> None:
+    store = FakeStore()
+    store.put_release(ALPHA, TEN, ENTERED)
+    store.put_release(BETA, TicketKey("BETA-5"), ENTERED)
+
+    snapshot = await observer(store=store).observe(project())
+
+    assert dict(snapshot.releases) == {TEN: ENTERED}
+
+
 async def test_the_time_of_the_snapshot_is_the_clock_s() -> None:
     clock = FakeClock(current=datetime(2026, 11, 2, 8, 30, tzinfo=UTC))
 
@@ -365,14 +391,61 @@ async def test_a_tracker_that_does_not_answer_fails_the_observation_naming_it() 
     assert (failure.value.project, failure.value.peer) == (ALPHA, "jira")
 
 
-async def test_a_code_host_that_does_not_answer_fails_the_observation_naming_it() -> None:
+async def test_a_code_host_that_does_not_answer_leaves_the_snapshot_with_an_unknown_code_host() -> (
+    None
+):
+    tracker = FakeTracker(milestones_of={"ALPHA": [tracked(M1, "ALPHA-1", ticket(TEN))]})
+
+    snapshot = await observer(tracker=tracker, code_host=DownCodeHost()).observe(project())
+
+    assert snapshot.code_host_known is False
+    assert snapshot.milestones == (
+        MilestoneSnapshot(
+            key=M1,
+            issue=TicketKey("ALPHA-1"),
+            tickets=(ticket(TEN),),
+            pull_requests=(pull("alpha", PullRequestState.NONE),),
+        ),
+    )
+
+
+async def test_a_code_host_that_answers_leaves_the_code_host_known() -> None:
     tracker = FakeTracker(milestones_of={"ALPHA": [tracked(M1, "ALPHA-1")]})
 
-    with pytest.raises(ObservationFailed) as failure:
-        await observer(tracker=tracker, code_host=DownCodeHost()).observe(project())
+    snapshot = await observer(tracker=tracker).observe(project())
 
-    assert str(failure.value) == "observation of alpha failed: github did not answer: network error"
-    assert (failure.value.project, failure.value.peer) == (ALPHA, "github")
+    assert snapshot.code_host_known is True
+
+
+async def test_a_code_host_that_fails_is_asked_no_more_in_the_observation() -> None:
+    tracker = FakeTracker(milestones_of={"ALPHA": [tracked(M1, "ALPHA-1"), tracked(M2, "ALPHA-2")]})
+    code_host = FailingOnceCodeHost()
+
+    snapshot = await observer(tracker=tracker, code_host=code_host).observe(
+        project(repositories=("alpha", "alpha-spec"))
+    )
+
+    assert code_host.asked == [("alpha", "milestone-m1")]
+    assert [m.pull_requests for m in snapshot.milestones] == [
+        (pull("alpha", PullRequestState.NONE), pull("alpha-spec", PullRequestState.NONE)),
+        (pull("alpha", PullRequestState.NONE), pull("alpha-spec", PullRequestState.NONE)),
+    ]
+
+
+async def test_the_pull_requests_answered_before_the_failure_are_kept() -> None:
+    tracker = FakeTracker(milestones_of={"ALPHA": [tracked(M1, "ALPHA-1")]})
+    code_host = FailingOnceCodeHost(
+        fail_on=1, known={("alpha", "milestone-m1"): pull("alpha", PullRequestState.OPEN, "u")}
+    )
+
+    snapshot = await observer(tracker=tracker, code_host=code_host).observe(
+        project(repositories=("alpha", "alpha-spec"))
+    )
+
+    assert snapshot.milestones[0].pull_requests == (
+        pull("alpha", PullRequestState.OPEN, "u"),
+        pull("alpha-spec", PullRequestState.NONE),
+    )
 
 
 async def test_a_tracker_failure_is_raised_even_when_the_engine_does_not_answer() -> None:

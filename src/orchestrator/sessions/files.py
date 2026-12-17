@@ -1,5 +1,6 @@
 """The files kept for each attempt under `<state_dir>/sessions/<session>-a<n>/`."""
 
+import dataclasses
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -8,12 +9,15 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from orchestrator.core.model.attempts import AttemptRecord, TicketAttempt
+from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.values import Attempt, SessionId
+from orchestrator.parsers.timestamps import split_timestamp
 from orchestrator.redaction import Redactor
 
 OUTPUT = "output.log"
 EXIT = "exit"
 META = "meta.json"
+PARSED = "parsed.json"
 
 
 class SessionFiles:
@@ -40,6 +44,28 @@ class SessionFiles:
 
             yield write
 
+    def read_output(self, session: SessionId, attempt: Attempt) -> list[str]:
+        """The lines of `output.log`, as written: redacted, each with its container timestamp."""
+        path = self.directory(session, attempt) / OUTPUT
+        # The writer ends every line with "\n", so the last piece of the split is empty. A file cut
+        # in the middle of a line by a crash would lose that partial line here.
+        with path.open(encoding="utf-8", newline="") as file:
+            return file.read().split("\n")[:-1]
+
+    def last_timestamp(self, session: SessionId, attempt: Attempt) -> datetime | None:
+        """The instant stamped on the last line kept, where a follow resumes; None when no line
+        was kept or the last one carries no timestamp (the follow then restarts from the beginning).
+
+        A line cut short by a crash stays in the file and the follow appends the whole line after
+        it; a line stamped within the same microsecond as the last kept one, but not yet written
+        when the daemon stopped, is missed. A resumed follow is therefore exact for whole lines
+        stamped at distinct instants, which is what the container engine produces in practice."""
+        if not (self.directory(session, attempt) / OUTPUT).exists():
+            return None
+        lines = self.read_output(session, attempt)
+        stamped = split_timestamp(lines[-1]) if lines else None
+        return None if stamped is None else stamped[0]
+
     def write_exit(self, session: SessionId, attempt: Attempt, code: int) -> None:
         (self._created(session, attempt) / EXIT).write_text(f"{code}\n", encoding="utf-8")
 
@@ -54,6 +80,10 @@ class SessionFiles:
         (self._created(record.session, record.attempt) / META).write_text(
             text + "\n", encoding="utf-8"
         )
+
+    def write_parsed(self, session: SessionId, attempt: Attempt, parsed: ParsedOutput) -> None:
+        text = json.dumps(self._redactor.redact_value(_parsed_of(parsed)), indent=2)
+        (self._created(session, attempt) / PARSED).write_text(text + "\n", encoding="utf-8")
 
     def _created(self, session: SessionId, attempt: Attempt) -> Path:
         directory = self.directory(session, attempt)
@@ -84,6 +114,36 @@ def _meta_of(record: AttemptRecord) -> dict[str, Any]:
         "outcome_reason": record.outcome_reason,
         "container_id": record.container_id,
         "sidecar_id": record.sidecar_id,
+    }
+
+
+def _parsed_of(parsed: ParsedOutput) -> dict[str, Any]:
+    notice = parsed.usage_limit
+    return {
+        "final_message": parsed.final_message,
+        "usage_limit": None
+        if notice is None
+        else {"message": notice.message, "reset_at": _time(notice.reset_at)},
+        "usage": dataclasses.asdict(parsed.usage),
+        "api_time_s": parsed.api_time_s,
+        "tool_calls": dict(parsed.tool_calls),
+        "builds": None
+        if parsed.builds is None
+        else [
+            {
+                "command": build.command,
+                "started_at": build.started_at.isoformat(),
+                "duration_s": build.duration_s,
+                "succeeded": build.succeeded,
+            }
+            for build in parsed.builds
+        ],
+        "usage_windows": {
+            name: {"utilization": window.utilization, "resets_at": window.resets_at.isoformat()}
+            for name, window in parsed.usage_windows.items()
+        },
+        "partial": parsed.partial,
+        "skipped_lines": parsed.skipped_lines,
     }
 
 

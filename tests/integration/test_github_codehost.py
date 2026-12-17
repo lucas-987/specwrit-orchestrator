@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -33,58 +35,100 @@ def url(number: int) -> str:
     return f"https://github.com/example-org/alpha/pull/{number}"
 
 
+def head_of(branch: str) -> str:
+    return f"example-org:{branch}"
+
+
+def asked_for(exchange: Exchange, branch: str, page: int = 1) -> Exchange:
+    """The recorded exchange, answering the request the adapter makes for `branch` and `page`
+    (a recording of a page of a different size is made for the same branch)."""
+    return replace(exchange, query=pulls_of("alpha", page, head_of(branch)).query)
+
+
 @pytest.mark.parametrize(
-    ("fixture", "expected"),
+    ("fixture", "branch", "expected"),
     [
         pytest.param(
             "pulls-open",
-            PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(7)),
+            "milestone-m2",
+            PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(2)),
             id="open",
         ),
         pytest.param(
             "pulls-merged",
-            PullRequest(repository="alpha", state=PullRequestState.MERGED, url=url(5)),
+            "milestone-m1",
+            PullRequest(repository="alpha", state=PullRequestState.MERGED, url=url(1)),
             id="merged",
         ),
         pytest.param(
-            "pulls-none", PullRequest(repository="alpha", state=PullRequestState.NONE), id="none"
+            "pulls-none",
+            "milestone-m9",
+            PullRequest(repository="alpha", state=PullRequestState.NONE),
+            id="none",
         ),
         pytest.param(
             "pulls-closed-without-merge",
+            "milestone-m3",
             PullRequest(repository="alpha", state=PullRequestState.NONE),
             id="closed-without-merge",
         ),
         pytest.param(
             "pulls-closed-and-open",
-            PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(8)),
+            "milestone-m5",
+            PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(7)),
             id="one-closed-and-one-open",
         ),
         pytest.param(
             "pulls-merged-and-open",
+            "milestone-m4",
             PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(5)),
             id="one-merged-and-one-open",
-        ),
-        pytest.param(
-            "pulls-other-branch",
-            PullRequest(repository="alpha", state=PullRequestState.NONE),
-            id="other-branch",
-        ),
-        pytest.param(
-            "pulls-fork-same-branch",
-            PullRequest(repository="alpha", state=PullRequestState.NONE),
-            id="fork-branch-of-the-same-name",
         ),
     ],
 )
 async def test_the_pull_request_of_the_branch_is_read_from_the_code_host(
-    connect_host: Connect, fixture: str, expected: PullRequest
+    connect_host: Connect, fixture: str, branch: str, expected: PullRequest
 ) -> None:
     connected = await connect_host(recorded(fixture))
 
-    answer = await connected.host.pull_request("alpha", "milestone-m2")
+    answer = await connected.host.pull_request("alpha", branch)
 
     assert answer == expected
-    assert connected.replay.requests == [pulls_of("alpha")]
+    assert connected.replay.requests == [pulls_of("alpha", head=head_of(branch))]
+
+
+def listed_with(fixture: str, change: Callable[[dict[str, Any]], None]) -> Exchange:
+    """The recorded list of an open pull request of `milestone-m2`, its entry changed by
+    `change`: the head filter of a real answer never lets such an entry through."""
+    exchange = recorded(fixture)
+    change(exchange.body[0])
+    return exchange
+
+
+def other_branch(entry: dict[str, Any]) -> None:
+    entry["head"]["ref"] = "milestone-m1"
+
+
+def fork_of_the_repository(entry: dict[str, Any]) -> None:
+    entry["head"]["repo"]["full_name"] = "forker/alpha"
+    entry["head"]["repo"]["fork"] = True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(other_branch, id="other-branch"),
+        pytest.param(fork_of_the_repository, id="fork-branch-of-the-same-name"),
+    ],
+)
+async def test_an_entry_the_head_filter_let_through_is_not_the_milestones(
+    connect_host: Connect, change: Callable[[dict[str, Any]], None]
+) -> None:
+    connected = await connect_host(listed_with("pulls-open", change))
+
+    answer = await connected.host.pull_request("alpha", "milestone-m2")
+
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.NONE)
 
 
 async def test_the_matching_pull_request_on_the_second_page_is_found(connect_host: Connect) -> None:
@@ -93,38 +137,38 @@ async def test_the_matching_pull_request_on_the_second_page_is_found(connect_hos
         Exchange(
             "/repos/example-org/alpha/pulls",
             body=first_page,
-            query=pulls_of("alpha").query,
+            query=pulls_of("alpha", head=head_of("milestone-m4")).query,
             link=NEXT_PAGE,
         ),
-        recorded("pulls-page-2-open"),
+        asked_for(recorded("pulls-merged-and-open-paged-2"), "milestone-m4", 2),
     )
 
-    answer = await connected.host.pull_request("alpha", "milestone-m2")
+    answer = await connected.host.pull_request("alpha", "milestone-m4")
 
-    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(21))
-    assert connected.replay.requests == [pulls_of("alpha", 1), pulls_of("alpha", 2)]
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(5))
+    assert connected.replay.requests == [
+        pulls_of("alpha", 1, head_of("milestone-m4")),
+        pulls_of("alpha", 2, head_of("milestone-m4")),
+    ]
 
 
 async def test_an_open_pull_request_on_a_later_page_wins_over_a_merged_one_on_the_first(
     connect_host: Connect,
 ) -> None:
-    first_page = [
-        pull(1, state="closed", merged_at="2026-10-03T10:00:00Z"),
-        *(pull(number, ref="milestone-m1") for number in range(100, 199)),
-    ]
+    """The recorded pages list one pull request each, oldest first: the merged one, then the
+    open one; the first page carries the `Link` header that announces the second."""
     connected = await connect_host(
-        Exchange(
-            "/repos/example-org/alpha/pulls",
-            body=first_page,
-            query=pulls_of("alpha").query,
-            link=NEXT_PAGE,
-        ),
-        recorded("pulls-page-2-open"),
+        asked_for(recorded("pulls-merged-and-open-paged-1"), "milestone-m4", 1),
+        asked_for(recorded("pulls-merged-and-open-paged-2"), "milestone-m4", 2),
     )
 
-    answer = await connected.host.pull_request("alpha", "milestone-m2")
+    answer = await connected.host.pull_request("alpha", "milestone-m4")
 
-    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(21))
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(5))
+    assert connected.replay.requests == [
+        pulls_of("alpha", 1, head_of("milestone-m4")),
+        pulls_of("alpha", 2, head_of("milestone-m4")),
+    ]
 
 
 async def test_a_full_page_without_a_next_link_ends_the_list(connect_host: Connect) -> None:
@@ -177,7 +221,7 @@ async def test_a_503_followed_by_a_200_succeeds_after_one_retry(connect_host: Co
 
     answer = await connected.host.pull_request("alpha", "milestone-m2")
 
-    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(7))
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(2))
     assert connected.replay.requests == [pulls_of("alpha"), pulls_of("alpha")]
     assert connected.sleeps == [0.5]
 
@@ -219,7 +263,7 @@ async def test_the_trailing_slash_of_the_api_url_is_dropped(connect_host: Connec
 
     answer = await connected.host.pull_request("alpha", "milestone-m2")
 
-    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(7))
+    assert answer == PullRequest(repository="alpha", state=PullRequestState.OPEN, url=url(2))
     assert connected.replay.requests == [pulls_of("alpha")]
 
 

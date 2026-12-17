@@ -1,12 +1,13 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: no read-only token was available. Names, ids and shapes follow the GitHub REST documentation (list pull requests); to be replaced by a sanitised recording.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The pull requests of a branch that has no pull request.",
   "request": {
     "method": "GET",
     "path": "/repos/example-org/alpha/pulls",
     "query": {
       "state": "all",
-      "head": "example-org:milestone-m2",
+      "head": "example-org:milestone-m9",
       "per_page": "100",
       "page": "1"
     },

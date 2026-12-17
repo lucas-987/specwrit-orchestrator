@@ -79,7 +79,7 @@ def hold_if_spent(
     ticket = ticket_of(snapshot, attempt)
     if ticket is None:
         return []
-    spent = resumptions(snapshot, attempt.session, ticket.state_entered_at)
+    spent = resumptions(snapshot, ticket.key, ticket.state_entered_at)
     if spent < config.auto_resume:
         return []
     return hold_of_attempt(

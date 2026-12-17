@@ -1,8 +1,10 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: no recording of project TEST exists. Names, ids and shapes follow the Atlassian REST v3 documentation (the search/jql endpoint, the lexorank field); to be replaced by a sanitised recording of project TEST.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The Epics of the project, with their labels.",
   "request": {
     "method": "POST",
+    "path": "/rest/api/3/search/jql",
     "query": {},
     "body": {
       "jql": "project = \"TEST\" AND issuetype = \"Epic\"",
@@ -10,48 +12,36 @@
         "labels"
       ],
       "maxResults": 100
-    },
-    "path": "/rest/api/3/search/jql"
+    }
   },
   "response": {
     "status": 200,
     "body": {
       "issues": [
         {
-          "expand": "operations,changelog",
-          "id": "10001",
-          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-1",
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10122",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10122",
+          "key": "TEST-3",
+          "fields": {
+            "labels": [
+              "M2"
+            ]
+          }
+        },
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10096",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10096",
           "key": "TEST-1",
           "fields": {
             "labels": [
               "M1"
             ]
           }
-        },
-        {
-          "expand": "operations,changelog",
-          "id": "10010",
-          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-10",
-          "key": "TEST-10",
-          "fields": {
-            "labels": [
-              "backend",
-              "M2"
-            ]
-          }
-        },
-        {
-          "expand": "operations,changelog",
-          "id": "10020",
-          "self": "https://example.atlassian.net/rest/api/3/issue/TEST-20",
-          "key": "TEST-20",
-          "fields": {
-            "labels": [
-              "M3"
-            ]
-          }
         }
-      ]
+      ],
+      "isLast": true
     }
   }
 }

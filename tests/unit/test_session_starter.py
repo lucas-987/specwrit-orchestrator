@@ -98,6 +98,19 @@ class HangingProbeAndFailingStop(HangingProbe, FailingStop):
 
 
 @dataclass
+class SlowRunnerStart(FakeEngine):
+    """Starting the runner takes `duration`."""
+
+    time: ManualTime = field(default_factory=ManualTime)
+    duration: timedelta = SECOND
+
+    async def start(self, spec: ContainerSpec) -> None:
+        await super().start(spec)
+        if spec.container.role is ContainerRole.RUNNER:
+            self.time.advance(self.duration)
+
+
+@dataclass
 class SlowProbes(FakeEngine):
     """Each readiness probe takes `duration` and fails."""
 
@@ -143,7 +156,7 @@ async def test_the_sidecar_is_ready_before_the_runner_starts() -> None:
 
     result = await starter(engine, time).start(sidecar_request())
 
-    assert result == STARTED
+    assert result == replace(STARTED, sidecar_ready_duration=2 * SECOND)
     assert engine.calls == [
         "start sidecar",
         "run maintenance",
@@ -156,6 +169,23 @@ async def test_the_sidecar_is_ready_before_the_runner_starts() -> None:
         (labels(1, ContainerRole.RUNNER), "agent-runner"),
     ]
     assert engine.stopped == []
+
+
+async def test_a_sidecar_ready_at_its_first_probe_has_a_readiness_duration_of_zero() -> None:
+    result = await starter(FakeEngine(), ManualTime()).start(sidecar_request())
+
+    assert result == replace(STARTED, sidecar_ready_duration=timedelta(0))
+
+
+async def test_the_readiness_duration_ends_at_the_probe_not_at_the_runner_start() -> None:
+    time = ManualTime()
+    engine = SlowRunnerStart(
+        time=time, duration=timedelta(seconds=10), maintenance_exit_codes=[1, 0]
+    )
+
+    result = await starter(engine, time).start(sidecar_request())
+
+    assert result == replace(STARTED, sidecar_ready_duration=SECOND)
 
 
 async def test_the_probe_is_retried_every_interval_until_it_succeeds() -> None:
@@ -174,7 +204,7 @@ async def test_a_probe_that_succeeds_just_before_the_timeout_starts_the_runner()
 
     result = await starter(engine, time).start(sidecar_request(timedelta(seconds=5)))
 
-    assert result == STARTED
+    assert result == replace(STARTED, sidecar_ready_duration=4 * SECOND)
     assert len(engine.maintenance) == 5
     assert time.slept == [SECOND] * 4
 
@@ -261,7 +291,7 @@ def assert_the_removal_failure_is_logged(caplog: pytest.LogCaptureFixture) -> No
     [record] = [r for r in caplog.records if r.name == "orchestrator.sessions.starter"]
     assert (record.levelno, record.getMessage()) == (logging.WARNING, REMOVAL_FAILED)
     assert (record.__dict__["event"], record.__dict__["session"]) == (REMOVAL_FAILED, "ALPHA-10")
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert (record.exc_info[0], str(record.exc_info[1])) == (
         EngineUnavailable,
         "the removal failed",
@@ -304,7 +334,7 @@ async def test_a_removal_that_fails_after_a_refused_runner_still_returns_the_fai
 
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
-    assert result == RUNNER_REFUSED
+    assert result == replace(RUNNER_REFUSED, sidecar_ready_duration=timedelta(0))
     assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
     assert_the_removal_failure_is_logged(caplog)
 
@@ -410,7 +440,7 @@ async def test_a_runner_refused_at_start_fails_the_attempt_and_removes_the_sidec
 
     result = await starter(engine, ManualTime()).start(sidecar_request())
 
-    assert result == RUNNER_REFUSED
+    assert result == replace(RUNNER_REFUSED, sidecar_ready_duration=timedelta(0))
     assert engine.calls == ["start sidecar", "run maintenance", "start runner", "stop sidecar"]
     assert [c.role for c in await engine.containers()] == [ContainerRole.RUNNER]
 

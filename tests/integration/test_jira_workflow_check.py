@@ -1,4 +1,6 @@
-"""The M0 check of the tracker mapping, fed by the Jira adapter reading recorded responses."""
+"""The M0 check of the tracker mapping, fed by the Jira adapter replaying exchanges: the project,
+its statuses and the link types are recorded, the workflow is handwritten since only a Jira
+administrator may read it."""
 
 import copy
 import dataclasses

@@ -1,0 +1,35 @@
+{
+  "origin": "handwritten",
+  "note": "Written by hand, not recorded: the service account may comment every issue of the throwaway project, so a refused comment cannot be provoked there. The error body follows the Atlassian REST v3 documentation.",
+  "request": {
+    "method": "POST",
+    "query": {},
+    "body": {
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Picked up"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "path": "/rest/api/3/issue/TEST-6/comment"
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "errorMessages": [
+        "You do not have permission to comment on this issue."
+      ],
+      "errors": {}
+    }
+  }
+}

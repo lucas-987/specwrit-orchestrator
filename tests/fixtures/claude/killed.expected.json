@@ -1,0 +1,108 @@
+{
+  "final_message": null,
+  "usage_limit": null,
+  "usage": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "cache_read_tokens": null,
+    "cache_creation_tokens": null,
+    "turns": null,
+    "cost": null
+  },
+  "api_time_s": null,
+  "tool_calls": {
+    "Skill": 4,
+    "ToolSearch": 1,
+    "Bash": 35,
+    "mcp__atlassian__getJiraIssue": 1,
+    "mcp__atlassian__listJiraIssueComments": 1,
+    "Agent": 3,
+    "Read": 3
+  },
+  "builds": [
+    {
+      "command": "cd /workspace/redacted && (ruff check . && mypy --strict . && pytest --cov && coverage json && python scripts/check_coverage_floors.py) > /tmp/swo59-verify.log 2>&1; echo \"exit=$?\" >> /tmp/swo59-verify.log",
+      "started_at": "2026-10-29T02:23:29.060000+00:00",
+      "duration_s": 0.015,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; ls -a | head -30; which python3 pytest uv; grep -n -i -B2 -A6 \"venv\\|install\" README.markdown | head -30",
+      "started_at": "2026-10-29T02:23:43.847000+00:00",
+      "duration_s": 0.025,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && (ruff check . && mypy --strict . && pytest -q --cov 2>&1 | tail -15 && coverage json -q && python scripts/check_coverage_floors.py) 2>&1 | tail -30",
+      "started_at": "2026-10-29T02:23:48.941000+00:00",
+      "duration_s": 0.021,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export COVERAGE_FILE=/tmp/cov59 && python -m pytest tests/integration/test_api_server.py --cov=orchestrator.api --cov=orchestrator.daemon.daemon --cov-branch -q -p no:cacheprovider 2>&1 | tail -15; coverage report --include=\"src/orchestrator/api/server.py,src/orchestrator/adapters/store_sqlite/audit.py,src/orchestrator/daemon/daemon.py,src/orchestrator/cli.py\" --show-missing 2>&1 | tail",
+      "started_at": "2026-10-29T02:23:49.519000+00:00",
+      "duration_s": 86.735,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && ls -a | head -30; V=$(ls -d .venv venv 2>/dev/null|head -1); echo $V; (. $V/bin/activate && ruff check . && mypy --strict . && pytest -q --cov 2>&1 | tail -15 && coverage json -q && python scripts/check_coverage_floors.py) 2>&1 | tail -30",
+      "started_at": "2026-10-29T02:23:51.010000+00:00",
+      "duration_s": 0.034,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && python3 -m pytest -q tests/integration/test_api_server.py 2>&1 | tail -8; python3 -m ruff --version; python3 -m mypy --version",
+      "started_at": "2026-10-29T02:23:52.738000+00:00",
+      "duration_s": 0.049,
+      "succeeded": false
+    },
+    {
+      "command": "cd /workspace/redacted && grep -n \"mutmut\" -A8 pyproject.toml | head -30; (python3 -m pytest -q -x tests/unit/test_maintenance_api_contract.py tests/integration/test_api_server.py 2>&1 | tail -8); python3 /workspace/redacted --spec ../../spec --milestone M3 --only M3-S15 . 2>&1 | tail -5; git log -1 --format=%B 0e3da1f | head -3; grep -n \"api\\|Api\" src/orchestrator/config/model.py | head",
+      "started_at": "2026-10-29T02:24:02.943000+00:00",
+      "duration_s": 0.145,
+      "succeeded": true
+    },
+    {
+      "command": "export PATH=/tmp/swo59-venv/bin:$PATH && (ruff check . && mypy --strict . && pytest --cov && coverage json && python scripts/check_coverage_floors.py) > /tmp/swo59-verify.log 2>&1; echo \"exit=$?\" >> /tmp/swo59-verify.log",
+      "started_at": "2026-10-29T02:24:04.348000+00:00",
+      "duration_s": 0.016,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && ls -a | head -30; (ls .venv/bin/pytest && .venv/bin/pytest -q tests/unit/test_maintenance_api_contract.py tests/integration/test_api_server.py 2>&1 | tail -5); python3 /workspace/redacted --spec ../../spec --milestone M3 --only M3-S15 . 2>&1 | grep -i \"S15\\|fail\\|error\"; grep -rn \"hostname\\|user\\|@\" src/orchestrator/api/server.py | head -3",
+      "started_at": "2026-10-29T02:24:05.586000+00:00",
+      "duration_s": 0.132,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && which python3 pytest uv; python3 -m pytest --version; sed -n 160,200p tests/support/reconcile_once.py",
+      "started_at": "2026-10-29T02:25:21.106000+00:00",
+      "duration_s": 0.038,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && grep -n \"def json_log\" -A25 tests/support/daemon.py; ls /workspace/redacted ; find / -name \"mutmut*\" -path \"*bin*\" 2>/dev/null | head; find / -name pytest -type f -path \"*bin*\" 2>/dev/null | head",
+      "started_at": "2026-10-29T02:25:23.054000+00:00",
+      "duration_s": 0.297,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export COVERAGE_FILE=/tmp/cov59rev && B=/tmp/swo59-venv/bin && $B/pytest tests/integration/test_api_server.py tests/integration/test_run_command.py --cov=orchestrator --cov-branch -q -p no:cacheprovider 2>&1 | tail -8; $B/coverage report --include=\"*/api/server.py,*/store_sqlite/audit.py,*/daemon/daemon.py,*/cli.py\" --show-missing 2>&1 | tail; git status --short | head",
+      "started_at": "2026-10-29T02:25:25.634000+00:00",
+      "duration_s": null,
+      "succeeded": null
+    }
+  ],
+  "usage_windows": {
+    "five_hour": {
+      "utilization": 0.06,
+      "resets_at": "2026-10-29T07:20:00+00:00"
+    },
+    "seven_day": {
+      "utilization": 0.55,
+      "resets_at": "2026-10-31T05:00:00+00:00"
+    }
+  },
+  "partial": true,
+  "skipped_lines": 0
+}

@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from orchestrator.adapters.http.errors import PeerUnavailable
@@ -29,7 +30,9 @@ from orchestrator.core.ports.tracker import Tracker
 from orchestrator.core.rules.refusals import COMMENT_REFUSED_RULE
 from orchestrator.execution.lookup import stored_attempt
 from orchestrator.execution.moves import log_move_made
+from orchestrator.execution.releasing import release_ticket
 from orchestrator.execution.sessions import SessionSteps
+from orchestrator.execution.transitions import save_and_log_transition
 
 logger = logging.getLogger(__name__)
 
@@ -54,19 +57,41 @@ class Actor:
 
     The creation times of the notifications queued by one call are strictly increasing. Two
     calls at the same clock instant are not guarded: the outbox, unique on event, subject and
-    creation time, would refuse the second."""
+    creation time, would refuse the second.
+
+    In shadow mode (`dry_run`) nothing is executed but the notifications, whose message is
+    marked `[dry-run]`: no tracker call, no container, no change to the store but the outbox."""
 
     def __init__(
-        self, *, tracker: Tracker, store: Store, clock: Clock, sessions: SessionSteps
+        self,
+        *,
+        tracker: Tracker,
+        store: Store,
+        clock: Clock,
+        sessions: SessionSteps,
+        dry_run: bool = False,
     ) -> None:
         self._tracker = tracker
         self._store = store
         self._clock = clock
         self._sessions = sessions
+        self._dry_run = dry_run
 
-    async def act(self, project: ProjectId, decision: Decision) -> None:
-        run = _Run(self._tracker, self._store, self._clock, self._sessions, project)
+    async def act(
+        self,
+        project: ProjectId,
+        decision: Decision,
+        keep_going: Callable[[], bool] = lambda: True,
+    ) -> bool:
+        """Executes the actions in order; `keep_going` is asked before each one and the rest of
+        the decision is left unexecuted once it says no. False when some action was left out
+        that way."""
+        run = _Run(self._tracker, self._store, self._clock, self._sessions, project, self._dry_run)
         for action in decision.actions:
+            if not keep_going():
+                return False
+            if self._dry_run and not isinstance(action, Notify):
+                continue
             logger.info(
                 "decision.made",
                 extra={
@@ -77,6 +102,7 @@ class Actor:
                 },
             )
             await run.execute(action)
+        return True
 
 
 class _Run:
@@ -87,7 +113,9 @@ class _Run:
         clock: Clock,
         sessions: SessionSteps,
         project: ProjectId,
+        dry_run: bool,
     ) -> None:
+        self._dry_run = dry_run
         self._tracker = tracker
         self._store = store
         self._clock = clock
@@ -121,11 +149,18 @@ class _Run:
 
     async def _record_outcome(self, action: RecordOutcome) -> None:
         stored = stored_attempt(self._store, self._project, action.session, action.attempt)
-        self._store.save_attempt(
+        save_and_log_transition(
+            self._store,
+            self._clock,
             self._project,
             dataclasses.replace(
-                stored, state=action.outcome, pending_tracker_actions=action.tracker_actions
+                stored,
+                state=action.outcome,
+                pending_tracker_actions=action.tracker_actions,
+                outcome_reason=action.reason,
             ),
+            action.reason,
+            stored.state,
         )
         for tracker_action in action.tracker_actions:
             await self._send_tracker_action_or_keep_pending(
@@ -192,15 +227,7 @@ class _Run:
         )
 
     def _release_ticket(self, action: ReleaseHold) -> None:
-        self._store.release_hold(action.ticket)
-        logger.info(
-            "ticket.released",
-            extra={
-                "event": "ticket.released",
-                "project": str(self._project),
-                "ticket": str(action.ticket),
-            },
-        )
+        release_ticket(self._store, self._project, action.ticket)
 
     def _pause_project(self, action: PauseProject) -> None:
         current = self._store.pause(self._project)
@@ -240,7 +267,7 @@ class _Run:
             action.event,
             action.subject,
             action.severity,
-            NotificationPayload(action.message or action.reason),
+            NotificationPayload(_marked(action.message or action.reason, self._dry_run)),
             now,
         )
 
@@ -287,6 +314,10 @@ class _Run:
                 "error": error,
             },
         )
+
+
+def _marked(text: str, dry_run: bool) -> str:
+    return f"[dry-run] {text}" if dry_run else text
 
 
 def _ticket_of(action: TrackerAction) -> TicketKey:

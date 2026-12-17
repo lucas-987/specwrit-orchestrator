@@ -23,6 +23,7 @@ from orchestrator.core.rules.history import (
     created_entry,
     is_held,
     latest_attempt,
+    released_after,
     resumptions,
     ticket_session,
 )
@@ -33,6 +34,7 @@ TICKET_SESSION_INTERRUPTIONS = frozenset(
     (AttemptState.AGENT_STOPPED, AttemptState.FAILED, AttemptState.USAGE_LIMITED)
 )
 REVIEW_SESSION_INTERRUPTIONS = frozenset((AttemptState.AGENT_STOPPED, AttemptState.FAILED))
+_HELD_AT_ONCE = frozenset((AttemptState.TIMED_OUT, AttemptState.CANCELLED))
 _TICKET_SESSIONS = frozenset((Situation.START_TICKET, Situation.RESUME_TICKET))
 _REVIEW_SESSIONS = frozenset((Situation.ADDRESS_REVIEW,))
 
@@ -180,12 +182,17 @@ def _interrupted(
             ticket.state is WorkflowState.BEING_WORKED
             and not (skip_held and is_held(snapshot, ticket.key, ticket.state_entered_at))
             and last is not None
-            and last.state in states
+            and (last.state in states or _released_hold(snapshot, last))
             and last.situation in situations
             and created_entry(last, ticket.state_entered_at)
         ):
             interrupted.append((ticket, last))
     return interrupted
+
+
+def _released_hold(snapshot: Snapshot, last: TicketAttempt) -> bool:
+    """An attempt that ended `timed_out` or `cancelled` holds its ticket; the release lifts it."""
+    return last.state in _HELD_AT_ONCE and released_after(snapshot, last)
 
 
 def _may_run_again(
@@ -196,7 +203,7 @@ def _may_run_again(
         and last.ended_at + config.retry_backoff <= snapshot.now
         and (
             last.state is AttemptState.USAGE_LIMITED
-            or resumptions(snapshot, last.session, ticket.state_entered_at) < config.auto_resume
+            or resumptions(snapshot, ticket.key, ticket.state_entered_at) < config.auto_resume
         )
     )
 

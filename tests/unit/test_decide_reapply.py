@@ -5,7 +5,13 @@ import pytest
 from hypothesis import given as generated
 from hypothesis import strategies as st
 
-from orchestrator.core.model.attempts import AttemptState, Situation, TicketAttempt
+from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
+    AttemptState,
+    Situation,
+    TicketAttempt,
+)
 from orchestrator.core.model.decision import (
     Action,
     Decision,
@@ -19,6 +25,7 @@ from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.rules.decide import decide
 from support.configs import a_project_config
 from support.histories import BEFORE_START
+from support.records import record
 from support.snapshots import ENTERED, SnapshotBuilder, given
 
 TEN = TicketKey("ALPHA-10")
@@ -41,6 +48,23 @@ STATE_OF = {
     "changes_to_address": WorkflowState.CHANGES_TO_ADDRESS,
     "finished": WorkflowState.FINISHED,
 }
+
+
+@pytest.mark.parametrize("reason", [TRANSITION_ACCEPTED_PENDING, TRANSITION_CONFIRMATION_PENDING])
+def test_a_move_awaiting_confirmation_is_never_reapplied(reason: str) -> None:
+    move = MoveTicket(ticket=TEN, transition=TransitionKey.START)
+    attempt = record(
+        state=AttemptState.PREPARING,
+        milestone=Milestone("M3"),
+        pending=(move,),
+        outcome_reason=reason,
+    )
+    snapshot = given().milestone("M3").ticket("ALPHA-10").ready().build()
+
+    decision = decide(replace(snapshot, attempts=(attempt,)), a_project_config())
+
+    assert not any(isinstance(action, (ReapplyStep, DropPending, StartSession))
+                   for action in decision.actions)
 
 
 def reconcile(builder: SnapshotBuilder) -> Decision:

@@ -31,7 +31,12 @@ from orchestrator.adapters.tracker_jira.errors import (
     UnrecognisedAnswer,
     Unusable,
 )
-from orchestrator.adapters.tracker_jira.issues import issue_state, move_issue, post_comment
+from orchestrator.adapters.tracker_jira.issues import (
+    issue_history,
+    issue_state,
+    move_issue,
+    post_comment,
+)
 from orchestrator.adapters.tracker_jira.milestones import read_milestones
 from orchestrator.adapters.tracker_jira.scopes import ProjectScope
 from orchestrator.adapters.tracker_jira.wire import (
@@ -47,8 +52,14 @@ from orchestrator.adapters.tracker_jira.wire import (
 )
 from orchestrator.adapters.validation import describe, parse
 from orchestrator.config.model import Tracker as TrackerConfig
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
-from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
+from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TrackerMapping, TransitionKey
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.tracker import TrackedMilestone, Tracker, Transition
@@ -66,10 +77,12 @@ class JiraTracker(Tracker):
     """
 
     def __init__(
-        self, client: PeerClient, scopes: Mapping[str, ProjectScope] | None = None
+        self, client: PeerClient, scopes: Mapping[str, ProjectScope] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._client = client
         self._scopes = scopes or {}
+        self._sleep = sleep
 
     async def statuses(self, project_key: str) -> Sequence[str]:
         with _recognised("statuses", project_key):
@@ -138,15 +151,33 @@ class JiraTracker(Tracker):
         with _recognised("milestones", project_key):
             return await read_milestones(self._read, project_key, scope)
 
+    async def milestone(self, project_key: str, milestone: Milestone) -> TrackedMilestone | None:
+        scope = self._scopes.get(project_key)
+        if scope is None:
+            raise UnconfiguredProject(project_key)
+        with _recognised("milestone", project_key):
+            found = await read_milestones(
+                self._read,
+                project_key,
+                ProjectScope(scope.mapping, frozenset({milestone.text})),
+                with_dependencies=False,
+            )
+            return next(iter(found), None)
+
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
         with _recognised("state_of", ticket.text):
             return await issue_state(self._read, ticket.text, self._mapping_of(ticket))
+
+    async def history_of(self, ticket: TicketKey) -> Sequence[StatusEntry] | Refused:
+        with _recognised("history_of", ticket.text):
+            return await issue_history(self._read, ticket.text, self._mapping_of(ticket))
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         """Sent once: a lost answer raises `AnswerLost` and the caller reads the issue again."""
         with _recognised("move", ticket.text):
             return await move_issue(
-                self._read, self._write, ticket.text, transition, self._mapping_of(ticket)
+                self._read, self._write, ticket.text, transition,
+                self._mapping_of(ticket), self._sleep,
             )
 
     async def comment(self, issue: TicketKey, text: str) -> Posted | Refused:
@@ -234,7 +265,7 @@ async def open_tracker(
             sleep=sleep,
             jitter=jitter,
         )
-        yield JiraTracker(client, scopes)
+        yield JiraTracker(client, scopes, sleep)
 
 
 def _basic(credentials: Credentials) -> str:
@@ -249,8 +280,9 @@ class _UnlistedStatus(Unusable):
 
 @contextmanager
 def _recognised(read: str, key: str) -> Iterator[None]:
-    """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`; the shapes of
-    some answers are not confirmed against a real site."""
+    """Turns an answer that lacks what the read needs into `UnrecognisedAnswer`. Every shape read
+    is confirmed by a recording of a real site; the workflow scheme and the workflow definition
+    were recorded by a Jira administrator, since an ordinary account is refused them."""
     try:
         yield
     except Unusable as bad:

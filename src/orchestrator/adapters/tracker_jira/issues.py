@@ -1,6 +1,7 @@
 """The reads and writes of one Jira issue: its state, a transition made by its configured name,
 a comment."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
 
@@ -8,10 +9,16 @@ from pydantic import BaseModel
 
 from orchestrator.adapters.tracker_jira.changelog import (
     Changelog,
+    StatusChange,
     complete_changelog,
     status_changes,
 )
-from orchestrator.adapters.tracker_jira.errors import ConflictingUpdate, UnexpectedAnswer
+from orchestrator.adapters.tracker_jira.errors import (
+    ConflictingUpdate,
+    TransitionUnconfirmed,
+    UnexpectedAnswer,
+    Unusable,
+)
 from orchestrator.adapters.tracker_jira.reads import API, Reader
 from orchestrator.adapters.tracker_jira.wire import (
     CommentRequest,
@@ -24,7 +31,13 @@ from orchestrator.adapters.tracker_jira.wire import (
     TransitionId,
     TransitionRequest,
 )
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
 from orchestrator.core.model.workflow import MOVES, TrackerMapping, TransitionKey, normalise
 
 NOT_FOUND = 404
@@ -49,12 +62,45 @@ async def issue_state(read: Reader, key: str, mapping: TrackerMapping) -> IssueS
         return Refused()
 
 
+async def issue_history(
+    read: Reader, key: str, mapping: TrackerMapping
+) -> list[StatusEntry] | Refused:
+    """The first status is the source of the first change, entered at the creation of the issue,
+    or the current status when there is no change."""
+    try:
+        issue, log = await _read_issue(read, key)
+    except _IssueNotFound:
+        return Refused()
+    changes = sorted(log.changes, key=lambda change: change.at)
+    if not changes:
+        return [
+            StatusEntry(
+                state=mapping.translate(issue.fields.status.name), entered_at=issue.fields.created
+            )
+        ]
+    # Only the first change needs a source: later ones are read through their target.
+    first = changes[0].source
+    if first is None:
+        raise Unusable(f'a status change of "{key}" has no source')
+    return [
+        StatusEntry(state=mapping.translate(first), entered_at=issue.fields.created),
+        *(_entered(change, key, mapping) for change in changes),
+    ]
+
+
+def _entered(change: StatusChange, key: str, mapping: TrackerMapping) -> StatusEntry:
+    if change.target is None:
+        raise Unusable(f'a status change of "{key}" has no target')
+    return StatusEntry(state=mapping.translate(change.target), entered_at=change.at)
+
+
 async def move_issue(
     read: Reader,
     write: Writer,
     key: str,
     transition: TransitionKey,
     mapping: TrackerMapping,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Moved | Refused:
     """Makes `transition` among those the issue offers in its current status, found by the name
     the mapping configures. Sends nothing when the issue is already in the target state."""
@@ -77,7 +123,20 @@ async def move_issue(
         )
         if not _accepted(status, call):
             return Refused()
-        return Moved(entered_at=(await _state(read, key, mapping)).entered_at)
+        for retry in range(5):
+            issue, log = await _read_issue(read, key)
+            changes = sorted(log.changes, key=lambda change: change.at)
+            if (
+                mapping.translate(issue.fields.status.name) is TARGETS[transition]
+                and changes
+                and changes[-1].target is not None
+                and mapping.translate(changes[-1].target) is TARGETS[transition]
+                and changes[-1].at > current.entered_at
+            ):
+                return Moved(entered_at=changes[-1].at)
+            if retry < 4:
+                await sleep(1)
+        raise TransitionUnconfirmed(key, transition.value)
     except _IssueNotFound:
         return Refused()
 
@@ -88,16 +147,22 @@ async def post_comment(write: Writer, key: str, text: str) -> Posted | Refused:
     return Posted() if _accepted(status, call) else Refused(status=status)
 
 
-async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
+async def _read_issue(read: Reader, key: str) -> tuple[StateIssue, Changelog]:
+    """The issue with its whole changelog."""
     issue = await _get(read, _path(key), StateIssue, ISSUE_FIELDS)
     histories = issue.changelog.histories
     log = Changelog(
         key, status_changes(histories), recorded=len(histories), total=issue.changelog.total
     )
     await complete_changelog(read, log)
+    return issue, log
+
+
+async def _state(read: Reader, key: str, mapping: TrackerMapping) -> IssueState:
+    issue, log = await _read_issue(read, key)
     return IssueState(
         state=mapping.translate(issue.fields.status.name),
-        entered_at=max(log.changes, default=issue.fields.created),
+        entered_at=max((change.at for change in log.changes), default=issue.fields.created),
     )
 
 

@@ -2,15 +2,21 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from orchestrator.adapters.http.errors import PeerUnavailable
-from orchestrator.adapters.tracker_jira.errors import AnswerLost, UnexpectedAnswer
+from orchestrator.adapters.tracker_jira.errors import (
+    AnswerLost,
+    TransitionUnconfirmed,
+    UnexpectedAnswer,
+)
 from orchestrator.config.model import Maintenance
 from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
     AttemptState,
     PublishingAttempt,
     Situation,
@@ -18,6 +24,7 @@ from orchestrator.core.model.attempts import (
     TicketAttempt,
 )
 from orchestrator.core.model.decision import Decision, StartSession, StopSession
+from orchestrator.core.model.metrics import AttemptMetrics
 from orchestrator.core.model.tracker_actions import (
     CommentKind,
     IssueState,
@@ -38,6 +45,7 @@ from orchestrator.core.ports.engine import (
 )
 from orchestrator.core.ports.store import AttemptRefused, AttemptTransition
 from orchestrator.execution.actor import Actor
+from orchestrator.execution.confirmation import confirm_transitions
 from orchestrator.execution.sessions import SessionSteps, UnknownTicket
 from orchestrator.sessions.specs import runner_spec
 from support.fakes import (
@@ -67,10 +75,14 @@ class HeldFollow(FakeEngine):
     on_maintenance: Callable[[], None] = lambda: None
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         await self.release.wait()
-        await super().follow(session, role, on_line)
+        await super().follow(session, role, on_line, since)
 
     async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun:
         self.on_maintenance()
@@ -98,11 +110,15 @@ class FailingEngine(HeldFollow):
         return await super().run_maintenance(spec)
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         if self.failing == "follow":
             raise EngineUnavailable("the engine went away")
-        await super().follow(session, role, on_line)
+        await super().follow(session, role, on_line, since)
 
 
 @dataclass
@@ -184,6 +200,7 @@ def a_rig(
     required_containers: tuple[str, ...] = (),
     maintenance: dict[str, Maintenance] | None = None,
     sidecar: bool = False,
+    eligible_since: dict[TicketKey, datetime] | None = None,
 ) -> Rig:
     engine = engine or HeldFollow()
     store = FakeStore()
@@ -203,6 +220,7 @@ def a_rig(
         runner=runner,
         required_containers=required_containers,
         state_dir=tmp_path,
+        eligible_since=eligible_since,
     )
     return Rig(
         engine=engine,
@@ -433,6 +451,96 @@ async def test_a_started_session_is_followed_and_collected(tmp_path: Path) -> No
     assert [t.to_state for t in rig.transitions()][-1] is AttemptState.COLLECTING
 
 
+async def test_the_durations_the_orchestrator_measures_are_stored_when_the_session_is_collected(
+    tmp_path: Path,
+) -> None:
+    engine = HeldFollow(maintenance_exit_codes=[0, 1, 0])
+    rig = a_rig(tmp_path, engine=engine, maintenance=steps_of("save"), sidecar=True)
+    runs: list[None] = []
+
+    def the_step_takes_two_seconds() -> None:
+        runs.append(None)
+        if len(runs) == 1:
+            rig.time.advance(timedelta(seconds=2))
+
+    engine.on_maintenance = the_step_takes_two_seconds
+
+    await rig.start(ticket_start(prepare=("save",)))
+    rig.time.advance(timedelta(minutes=5))
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics == AttemptMetrics(
+        partial=False,
+        prepare_duration_s=2.0,
+        sidecar_ready_duration_s=1.0,
+        wall_time_s=300.0,
+        builds=None,
+    )
+
+
+async def test_the_queue_wait_runs_from_the_first_eligible_reconcile_to_the_request(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_10: NOW - timedelta(minutes=7)})
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s == 420.0
+
+
+@pytest.mark.parametrize(
+    "situation",
+    [Situation.RESUME_TICKET, Situation.ADDRESS_REVIEW],
+)
+async def test_a_resumption_and_a_review_round_have_no_queue_wait(
+    tmp_path: Path, situation: Situation
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_10: NOW - timedelta(minutes=7)})
+
+    await rig.start(ticket_start(situation=situation))
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s is None
+
+
+async def test_a_ticket_the_daemon_did_not_see_eligible_has_no_queue_wait(
+    tmp_path: Path,
+) -> None:
+    rig = a_rig(tmp_path, eligible_since={ALPHA_11: NOW - timedelta(minutes=7)})
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.queue_wait_s is None
+
+
+async def test_a_session_without_sidecar_has_no_readiness_duration(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+
+    await rig.start()
+    await rig.finish()
+
+    [found] = rig.store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.sidecar_ready_duration_s is None
+
+
+async def test_abandoning_the_followers_leaves_the_session_running(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path)
+    await rig.start()
+
+    assert rig.steps.is_following()
+    await rig.steps.abandon_followers()
+
+    assert not rig.steps.is_following()
+    assert rig.attempt().state is AttemptState.RUNNING
+    assert (rig.engine.stopped, rig.engine.removed) == ([], [])
+
+
 async def test_a_session_that_cannot_be_followed_is_logged_and_the_attempt_stays_running(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -447,7 +555,7 @@ async def test_a_session_that_cannot_be_followed_is_logged_and_the_attempt_stays
         logging.WARNING,
         ("alpha", "ALPHA-10", "1"),
     )
-    assert failed.exc_info is not None
+    assert isinstance(failed.exc_info, tuple)
     assert failed.exc_info[0] is EngineUnavailable
 
 
@@ -516,7 +624,7 @@ async def test_a_comment_that_cannot_be_posted_does_not_stop_the_session_and_is_
     await rig.finish()
 
 
-async def test_a_move_whose_answer_is_lost_and_whose_ticket_is_read_back_being_worked_goes_on(
+async def test_a_move_whose_answer_is_lost_remains_uncertain_on_reconcile(
     tmp_path: Path,
 ) -> None:
     rig = a_rig(tmp_path, tracker=ScriptedTracker(lose_move=True))
@@ -524,12 +632,28 @@ async def test_a_move_whose_answer_is_lost_and_whose_ticket_is_read_back_being_w
     await rig.start()
 
     attempt = rig.attempt()
-    assert (attempt.state, attempt.moved_state_entered_at) == (AttemptState.RUNNING, NOW)
-    assert rig.tracker.reads == [ALPHA_10, ALPHA_10]
-    await rig.finish()
+    assert (attempt.state, attempt.outcome_reason) == (
+        AttemptState.PREPARING, TRANSITION_CONFIRMATION_PENDING
+    )
+    assert rig.tracker.reads == [ALPHA_10]
+    await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.time)
+    assert rig.attempt().outcome_reason == TRANSITION_CONFIRMATION_PENDING
 
 
-async def test_a_move_whose_answer_is_lost_and_whose_ticket_is_read_back_ready_fails_the_attempt(
+async def test_a_move_with_the_previous_entry_time_stays_unconfirmed(tmp_path: Path) -> None:
+    class Stale(ScriptedTracker):
+        async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
+            return Moved(entered_at=ENTERED)
+
+    rig = a_rig(tmp_path, tracker=Stale())
+    await rig.start()
+
+    assert (rig.attempt().state, rig.attempt().outcome_reason, rig.engine.calls) == (
+        AttemptState.PREPARING, TRANSITION_CONFIRMATION_PENDING, []
+    )
+
+
+async def test_a_move_whose_answer_is_lost_and_whose_ticket_is_read_back_ready_waits(
     tmp_path: Path,
 ) -> None:
     rig = a_rig(tmp_path, tracker=ScriptedTracker(lose_move=True, move_applies=False))
@@ -538,15 +662,15 @@ async def test_a_move_whose_answer_is_lost_and_whose_ticket_is_read_back_ready_f
 
     attempt = rig.attempt()
     assert (attempt.state, attempt.outcome_reason, attempt.moved_state_entered_at) == (
-        AttemptState.FAILED,
-        "preparation failed: the transition start of ALPHA-10 was refused",
+        AttemptState.PREPARING,
+        TRANSITION_CONFIRMATION_PENDING,
         None,
     )
     assert rig.engine.calls == []
     assert rig.tracker.status_of(ALPHA_10) == "Ready"
 
 
-async def test_a_lost_move_whose_ticket_the_tracker_no_longer_knows_fails_the_attempt(
+async def test_a_lost_move_whose_ticket_the_tracker_no_longer_knows_waits(
     tmp_path: Path,
 ) -> None:
     rig = a_rig(tmp_path, tracker=ScriptedTracker(lose_move=True, forget_ticket=True))
@@ -555,8 +679,8 @@ async def test_a_lost_move_whose_ticket_the_tracker_no_longer_knows_fails_the_at
 
     attempt = rig.attempt()
     assert (attempt.state, attempt.outcome_reason) == (
-        AttemptState.FAILED,
-        "preparation failed: the transition start of ALPHA-10 was refused",
+        AttemptState.PREPARING,
+        TRANSITION_CONFIRMATION_PENDING,
     )
     assert rig.engine.calls == []
 
@@ -566,15 +690,19 @@ async def test_a_lost_move_whose_ticket_the_tracker_no_longer_knows_fails_the_at
     [PeerUnavailable("jira", "HTTP 5xx"), UnexpectedAnswer(500, [])],
     ids=["tracker down", "unexpected answer"],
 )
-async def test_a_lost_move_that_cannot_be_read_back_fails_the_attempt_and_logs_why(
+async def test_a_lost_move_that_cannot_be_read_back_waits_and_logs_why(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: Exception
 ) -> None:
     tracker = ScriptedTracker(lose_move=True, read_fails=failure, reads_allowed=1)
     rig = a_rig(tmp_path, tracker=tracker)
 
     await rig.start()
+    with pytest.raises(type(failure)):
+        await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.time)
 
-    assert rig.attempt().state is AttemptState.FAILED
+    assert (rig.attempt().state, rig.attempt().outcome_reason) == (
+        AttemptState.PREPARING, TRANSITION_CONFIRMATION_PENDING
+    )
     assert rig.engine.calls == []
     [failed] = logged(caplog, "session.tracker_action_failed")
     assert fields(failed, "project", "session", "attempt", "ticket", "error") == (
@@ -582,7 +710,7 @@ async def test_a_lost_move_that_cannot_be_read_back_fails_the_attempt_and_logs_w
         "ALPHA-10",
         "1",
         "ALPHA-10",
-        str(failure),
+        str(AnswerLost("move", "timeout")),
     )
 
 
@@ -594,7 +722,7 @@ async def test_a_lost_move_that_cannot_be_read_back_fails_the_attempt_and_logs_w
     ],
     ids=["tracker down", "unexpected answer"],
 )
-async def test_a_move_the_tracker_cannot_answer_fails_the_attempt_and_logs_why(
+async def test_a_move_the_tracker_cannot_answer_waits_and_logs_why(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: Exception, error: str
 ) -> None:
     class Down(ScriptedTracker):
@@ -605,7 +733,9 @@ async def test_a_move_the_tracker_cannot_answer_fails_the_attempt_and_logs_why(
 
     await rig.start()
 
-    assert rig.attempt().state is AttemptState.FAILED
+    assert (rig.attempt().state, rig.attempt().outcome_reason) == (
+        AttemptState.PREPARING, TRANSITION_CONFIRMATION_PENDING
+    )
     assert rig.engine.calls == []
     [failed] = logged(caplog, "session.tracker_action_failed")
     assert fields(failed, "project", "session", "attempt", "ticket", "error") == (
@@ -614,6 +744,55 @@ async def test_a_move_the_tracker_cannot_answer_fails_the_attempt_and_logs_why(
         "1",
         "ALPHA-10",
         error,
+    )
+
+
+async def test_pending_transition_is_confirmed_from_history_without_sending_it_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Unconfirmed(ScriptedTracker):
+        async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
+            raise TransitionUnconfirmed(str(ticket), transition.value)
+
+    rig = a_rig(tmp_path, tracker=Unconfirmed())
+    await rig.start()
+    [warning] = logged(caplog, "session.tracker_action_failed")
+    assert fields(warning, "project", "session", "attempt", "ticket", "error") == (
+        "alpha", "ALPHA-10", "1", "ALPHA-10",
+        'the transition "start" of "ALPHA-10" is not yet visible in Jira',
+    )
+    await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.time)
+    assert rig.attempt().outcome_reason == TRANSITION_ACCEPTED_PENDING
+    assert rig.engine.calls == []
+
+    await FakeTracker.move(rig.tracker, ALPHA_10, TransitionKey.START)
+    writes = list(rig.tracker.written)
+    await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.time)
+
+    attempt = rig.attempt()
+    assert (attempt.state, attempt.outcome_reason, attempt.moved_state_entered_at) == (
+        AttemptState.FAILED, "interrupted", NOW
+    )
+    assert attempt.pending_tracker_actions == ()
+    assert rig.tracker.written == writes
+    transitions = logged(caplog, "session.transition")
+    assert fields(transitions[-1], "from", "to", "reason") == (
+        "preparing", "failed", "interrupted"
+    )
+    assert rig.transitions()[-1].reason == "interrupted"
+
+
+async def test_a_human_move_supersedes_an_uncertain_transition(tmp_path: Path) -> None:
+    rig = a_rig(tmp_path, tracker=ScriptedTracker(lose_move=True))
+    await rig.start()
+    rig.tracker.now = NOW + timedelta(seconds=1)
+    await FakeTracker.move(rig.tracker, ALPHA_10, TransitionKey.BLOCK)
+
+    await confirm_transitions(ALPHA, rig.tracker, rig.store, rig.time)
+
+    attempt = rig.attempt()
+    assert (attempt.state, attempt.moved_state_entered_at, attempt.pending_tracker_actions) == (
+        AttemptState.FAILED, None, ()
     )
 
 

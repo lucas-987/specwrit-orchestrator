@@ -11,15 +11,19 @@ from orchestrator.adapters.engine_docker.errors import UnrecognisedOutput
 from orchestrator.adapters.validation import Wire, parse
 from orchestrator.core.model.attempts import Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
-from orchestrator.core.ports.engine import Container, ContainerRole
+from orchestrator.core.ports.engine import Container, ContainerRole, ListedContainer
 
 logger = logging.getLogger(__name__)
 
 
 def read_containers(output: str) -> list[Container]:
+    return [listed.container for listed in read_listing(output)]
+
+
+def read_listing(output: str) -> list[ListedContainer]:
     """A container without the session label is not ours and is skipped silently; one of ours
     whose labels cannot be read is skipped and logged, so one bad container hides no other."""
-    containers: list[Container] = []
+    containers: list[ListedContainer] = []
     for line in output.splitlines():
         if not line.strip():
             continue
@@ -28,19 +32,31 @@ def read_containers(output: str) -> list[Container]:
         if labels.SESSION not in container_labels:
             continue
         try:
-            containers.append(_container(container_labels))
-        except _Unreadable as error:
+            containers.append(
+                ListedContainer(container=_container(container_labels), image=row.image)
+            )
+        except UnreadableLabel as error:
             logger.warning("container %s left out: %s", row.names, error)
     return containers
 
 
-class _Unreadable(Exception):
+class UnreadableLabel(Exception):
     pass
+
+
+def read_label[T](found: Mapping[str, str], key: str, parse: Callable[[str], T]) -> T:
+    if key not in found:
+        raise UnreadableLabel(f"label {key} is missing")
+    try:
+        return parse(found[key])
+    except ValueError:
+        raise UnreadableLabel(f"label {key} is {found[key]!r}") from None
 
 
 class _Row(Wire):
     # A row without them is not one of ours.
     names: str = Field("", alias="Names")
+    image: str = Field("", alias="Image")
     labels: str = Field("", alias="Labels")
 
 
@@ -59,18 +75,10 @@ def _labels(text: str) -> dict[str, str]:
 
 
 def _container(found: Mapping[str, str]) -> Container:
-    def read[T](key: str, parse: Callable[[str], T]) -> T:
-        if key not in found:
-            raise _Unreadable(f"label {key} is missing")
-        try:
-            return parse(found[key])
-        except ValueError:
-            raise _Unreadable(f"label {key} is {found[key]!r}") from None
-
     return Container(
-        session=read(labels.SESSION, SessionId),
-        attempt=read(labels.ATTEMPT, lambda text: Attempt(int(text))),
-        project=read(labels.PROJECT, ProjectId),
-        situation=read(labels.SITUATION, Situation),
-        role=read(labels.ROLE, ContainerRole),
+        session=read_label(found, labels.SESSION, SessionId),
+        attempt=read_label(found, labels.ATTEMPT, lambda text: Attempt(int(text))),
+        project=read_label(found, labels.PROJECT, ProjectId),
+        situation=read_label(found, labels.SITUATION, Situation),
+        role=read_label(found, labels.ROLE, ContainerRole),
     )

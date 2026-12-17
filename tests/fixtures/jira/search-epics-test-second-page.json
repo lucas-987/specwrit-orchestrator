@@ -1,0 +1,38 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The Epics of the project, one per page: the second page, which still announces a next one.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/search/jql",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Epic\"",
+      "fields": [
+        "labels"
+      ],
+      "maxResults": 1,
+      "nextPageToken": "page-token-1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10096",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10096",
+          "key": "TEST-1",
+          "fields": {
+            "labels": [
+              "M1"
+            ]
+          }
+        }
+      ],
+      "nextPageToken": "page-token-2",
+      "isLast": false
+    }
+  }
+}

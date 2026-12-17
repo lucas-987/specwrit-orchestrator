@@ -1,0 +1,214 @@
+{
+  "final_message": "DONE: EXAMPLE-60 In Review\n\n`GET /v1/projects` est livré, poussé sur `milestone-m3` et commenté sur EXAMPLE-60 (commentaire 10113). Le ticket n'a pas été déplacé: c'est à l'appelant de le passer `In Review`.\n\n**Commits** (trailers `Milestone: M3` et `Ticket: EXAMPLE-60` sur chacun)\n- `specwrit-orchestrator`: `228c27a..53c718c`, 2 commits (`01d711f` l'endpoint et ses tests, `53c718c` le refactor de la revue et [truncated]",
+  "usage_limit": null,
+  "usage": {
+    "input_tokens": 66,
+    "output_tokens": 19375,
+    "cache_read_tokens": 1964908,
+    "cache_creation_tokens": 78497,
+    "turns": 49,
+    "cost": 3.5632703999999986
+  },
+  "api_time_s": 768.663,
+  "tool_calls": {
+    "Skill": 5,
+    "ToolSearch": 1,
+    "Bash": 127,
+    "mcp__atlassian__getJiraIssue": 1,
+    "Agent": 10,
+    "Read": 30,
+    "Write": 3,
+    "bash": 1,
+    "Grep": 8,
+    "bash_placeholder": 1,
+    "mcp__atlassian__addOrEditJiraIssueComment": 1
+  },
+  "builds": [
+    {
+      "command": "cd /workspace/redacted; python - <<'E'\np='tests/integration/test_api_projects.py'\ns=open(p).read()\ns=s.replace(\"    store.save_attempt(ALPHA, record(2, state=state, situation=Situation.RESUME_TICKET)) if False else None\\n\",\"\")\ns=s.replace(\"NO_PAUSE: None = None\\n\",\"\")\ns=s.replace(\"from datetime import UTC, datetime\\n\",\"from datetime import UTC, datetime, timedelta\\n\")\ns=s.replace(\"from support.daemon import\",\"from orchestrator.adapters.http.errors import PeerUnavailable\\nfrom support.daemon import\",1)\ns=s.replace(\"\"\"                    degraded={\"reason\": \"tracker_unreachable\"},\n                    milestones=[{\"milestone\": \"M1\", \"phase\": \"implementing\"}],\n                )\"\"\",\"\"\"                    degraded={\"reason\": \"tracker_unreachable\"},\n                )\"\"\")\ns=s.replace('quiet_project(\"alpha\", milestones=[]),','quiet_project(\"alpha\"),')\ns=s.replace('''BETA_TOML = \"\"\"''','''@dataclass\nclass DownTracker(FakeTracker):\n    \"\"\"A tracker that does not answer once `down`.\"\"\"\n\n    down: bool = False\n\n    async def milestones(self, project_key: str) -> list[TrackedMilestone]:\n        if self.down:\n            raise PeerUnavailable(\"jira\", \"timeout\")\n        return list(await super().milestones(project_key))\n\n\nBETA_TOML = \"\"\"''')\nopen(p,'w').write(s)\nE\nruff check --fix tests/integration/test_api_projects.py; ruff format tests/integration/test_api_projects.py",
+      "started_at": "2026-10-29T04:57:01.060000+00:00",
+      "duration_s": 0.021,
+      "succeeded": false
+    },
+    {
+      "command": "cd /workspace/redacted; ls -a | head -30; which python3 uv pytest; ls .venv 2>/dev/null; ls ../../ -a",
+      "started_at": "2026-10-29T04:57:02.583000+00:00",
+      "duration_s": 0.025,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; python3 --version; python3 -m pytest --version; python3 -m ruff --version; ls /workspace/redacted -a 2>/dev/null; find / -name pytest -path '*bin*' 2>/dev/null | head; git status --short",
+      "started_at": "2026-10-29T04:57:04.416000+00:00",
+      "duration_s": 0.102,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; sed -i 's/\"ticket\": attempt.ticket if isinstance(attempt, TicketAttempt) else None,/\"ticket\": str(attempt.ticket) if isinstance(attempt, TicketAttempt) else None,/' src/orchestrator/api/projects.py; $V/ruff check --fix . ; $V/ruff format .; $V/pytest tests/integration/test_api_projects.py -q 2>&1 | tail -40",
+      "started_at": "2026-10-29T04:57:45.923000+00:00",
+      "duration_s": 2.024,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; cat > /tmp/swo60venv/e3.py <<'E'\np='src/orchestrator/api/projects.py'\ns=open(p).read()\ns=s.replace('str(attempt.ticket) if isinstance(attempt, TicketAttempt) else None','_ticket_of(attempt)')\ns=s.replace('def project_states','''def _ticket_of(attempt: AttemptRecord) -> str | None:\n    return str(attempt.ticket) if isinstance(attempt, TicketAttempt) else None\n\n\ndef project_states''')\ns=s.replace(\"import TicketAttempt\",\"import AttemptRecord, TicketAttempt\")\nopen(p,'w').write(s)\np='tests/integration/test_api_projects.py'\ns=open(p).read()\ns=s.replace('address_review = \"work\"\\n\"\"\"','address_review = \"work\"\\npublish_milestone = \"work\"\\n\"\"\"')\nopen(p,'w').write(s)\nE\n$V/python /tmp/swo60venv/e3.py; $V/ruff check --fix . ; $V/ruff format .; $V/pytest tests/integration/test_api_projects.py -q 2>&1 | tail -40",
+      "started_at": "2026-10-29T04:57:52.081000+00:00",
+      "duration_s": 2.152,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; sed -i 's|(\"GET\", \"/v1/metrics\")|(\"GET\", \"/v1/metrics/summary\")|; s|test_only_get_health_is_served|test_only_health_and_projects_are_served|' tests/integration/test_api_server.py; $V/ruff format .; ($V/ruff check . && $V/mypy --strict . && $V/pytest --cov -q && $V/coverage json && $V/python scripts/check_coverage_floors.py) 2>&1 | tail -25; $V/coverage report --include=\"src/orchestrator/api/projects.py,src/orchestrator/api/server.py,src/orchestrator/daemon/daemon.py\" --show-missing | tail; python3 /workspace/redacted --spec /workspace/redacted --milestone M3 --only M3-S35 .",
+      "started_at": "2026-10-29T04:58:00.273000+00:00",
+      "duration_s": 116.195,
+      "succeeded": false
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; $V/pytest tests/integration/test_api_projects.py --cov -q 2>&1 | grep -n \"projects.py\"; python3 /workspace/redacted --spec /workspace/redacted --milestone M3 --only M3-S35 /workspace/redacted | grep S35; sed -n 15,40p tests/integration/test_api_projects.py | head -5",
+      "started_at": "2026-10-29T05:00:03.792000+00:00",
+      "duration_s": 4.147,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; cat > /tmp/swo60venv/e4.py <<'E'\np='src/orchestrator/api/projects.py'\ns=open(p).read()\ns=s.replace('''    return str(attempt.ticket) if isinstance(attempt, TicketAttempt) else None\n''','''    if isinstance(attempt, TicketAttempt):\n        return str(attempt.ticket)\n    return None\n''')\nopen(p,'w').write(s)\nE\n$V/python /tmp/swo60venv/e4.py; $V/pytest tests/integration/test_api_projects.py --cov -q 2>&1 | grep \"projects.py\"",
+      "started_at": "2026-10-29T05:00:16.236000+00:00",
+      "duration_s": 3.277,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; $V/pytest tests/integration/test_api_projects.py --cov -q -k \"active or publication\" 2>&1 | grep -E \"projects.py|passed|failed\"; sed -n 20,30p src/orchestrator/api/projects.py",
+      "started_at": "2026-10-29T05:00:22.419000+00:00",
+      "duration_s": 2.024,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; $V/pip list 2>/dev/null | grep -i \"coverage\\|pytest\"; COVERAGE_CORE=ctrace $V/pytest tests/integration/test_api_projects.py --cov -q 2>&1 | grep -E \"projects.py\"; grep -n \"coverage\" -A12 pyproject.toml | head -40",
+      "started_at": "2026-10-29T05:00:27.742000+00:00",
+      "duration_s": 5.228,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; cat > /tmp/swo60venv/e5.py <<'E'\np='src/orchestrator/api/projects.py'\ns=open(p).read()\ns=s.replace('''\"ticket\": str(attempt.ticket)\n                        if isinstance(attempt, TicketAttempt)\n                        else None,''','\"ticket\": _ticket_of(attempt),')\nopen(p,'w').write(s)\nE\n$V/python /tmp/swo60venv/e5.py; $V/ruff format .; $V/ruff check .; $V/mypy --strict . | tail -2; $V/pytest tests/integration/test_api_projects.py tests/integration/test_api_server.py --cov -q 2>&1 | grep -E \"projects.py|passed|failed\"",
+      "started_at": "2026-10-29T05:00:54.560000+00:00",
+      "duration_s": 10.764,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; V=/tmp/swo60venv/v/bin; git add -A && git commit -q -F - <<'E'\nfeat(api): list each project with what holds it back\n\nWhen nothing runs the operator could not tell why. GET /v1/projects now\nanswers every configured project, disabled ones included, with its pause\nand its end, the degraded reason the daemon holds, the kill switch, the\nphases of its last journaled decision, its held tickets and its active\nattempts.\n\nMilestone: M3\nTicket: EXAMPLE-60\nE\ngit status --short; git log --oneline | head -2; python3 /workspace/redacted --spec /workspace/redacted --milestone M3 --only M3-S35 . | grep S35; ($V/ruff check . && $V/mypy --strict . && $V/pytest --cov -q && $V/coverage json && $V/python scripts/check_coverage_floors.py) 2>&1 | tail -6; git status --short",
+      "started_at": "2026-10-29T05:05:58.144000+00:00",
+      "duration_s": 115.702,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted; source /tmp/swo60venv/v/bin/activate; cd /tmp; (cd /workspace/redacted && COVERAGE_FILE=/tmp/cov60 python -m pytest tests/integration/test_api_projects.py tests/integration/test_api_server.py --cov=orchestrator --cov-report= -q -p no:cacheprovider 2>&1 | tail -5; COVERAGE_FILE=/tmp/cov60 coverage report --include=\"*/api/projects.py,*/api/server.py,*/daemon/daemon.py\" --show-missing)",
+      "started_at": "2026-10-29T05:32:54.176000+00:00",
+      "duration_s": 10.28,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && ls -d .venv ../.venv /tmp/*venv* 2>/dev/null; (ruff check src tests/integration/test_api_projects.py; mypy --strict src 2>&1 | tail -3; python -m pytest tests/integration/test_api_projects.py tests/integration/test_api_server.py -q 2>&1 | tail -5)",
+      "started_at": "2026-10-29T05:32:55.740000+00:00",
+      "duration_s": 0.024,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && V=/tmp/swo60venv/bin; $V/ruff check . | tail -3; $V/mypy --strict . 2>&1 | tail -2; $V/python -m pytest tests/integration/test_api_projects.py tests/integration/test_api_server.py -q -p no:cacheprovider 2>&1 | tail -4; git status --short | head",
+      "started_at": "2026-10-29T05:32:57.382000+00:00",
+      "duration_s": 0.024,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export PATH=/tmp/swo60venv2/bin:$PATH && ruff format . >/dev/null; (ruff check . && mypy --strict . && pytest --cov -q -x -p no:cacheprovider 2>&1 | tail -15 && coverage json && python scripts/check_coverage_floors.py) 2>&1 | tail -30; git status --short",
+      "started_at": "2026-10-29T05:48:53.667000+00:00",
+      "duration_s": 0.4,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && python3 - <<'EOF'\np='tests/integration/test_api_projects.py'\ns=open(p).read()\ns=s.replace('''        times = {\"since\": SINCE, \"until\": RESET} | {field: elsewhere}\n        store.set_pause(ALPHA, Pause(cause=PauseCause.USAGE_LIMIT, **times))\n''','''        store.set_pause(\n            ALPHA,\n            Pause(\n                cause=PauseCause.USAGE_LIMIT,\n                since=elsewhere if field == \"since\" else SINCE,\n                until=elsewhere if field == \"until\" else RESET,\n            ),\n        )\n''')\nopen(p,'w').write(s)\nEOF\nexport PATH=/tmp/swo60venv2/bin:$PATH; ruff format . >/dev/null; (ruff check . && mypy --strict . && pytest --cov -q -p no:cacheprovider 2>&1 | tail -15 && coverage json && python scripts/check_coverage_floors.py) 2>&1 | tail -30; git status --short",
+      "started_at": "2026-10-29T05:48:57.701000+00:00",
+      "duration_s": 112.245,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export PATH=/tmp/swo60venv2/bin:$PATH; pytest -q -p no:cacheprovider --no-cov tests/integration/test_api_projects.py -k holds_and_active 2>&1 | grep -E \"^E|Error\" | head -20; grep -n \"def attempts\" -A10 src/orchestrator/adapters/store_sqlite/store.py",
+      "started_at": "2026-10-29T05:50:51.783000+00:00",
+      "duration_s": 0.961,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export PATH=/tmp/swo60venv2/bin:$PATH; python3 - <<'EOF'\np='tests/integration/test_api_projects.py'\ns=open(p).read()\ns=s.replace(\"record(1, state=AttemptState.STARTING, ticket=ALPHA_11)\",\"record(\\n            1, session=SessionId(\\\"ALPHA-11\\\"), state=AttemptState.STARTING, ticket=ALPHA_11\\n        )\")\nopen(p,'w').write(s)\nEOF\nruff format . >/dev/null; (ruff check . && mypy --strict . && pytest --cov -q -p no:cacheprovider 2>&1 | tail -4 && coverage json && python scripts/check_coverage_floors.py) 2>&1 | tail -8; git status --short",
+      "started_at": "2026-10-29T05:50:57.039000+00:00",
+      "duration_s": 122.154,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export PATH=/tmp/swo60venv2/bin:$PATH; pytest -q -p no:cacheprovider --no-cov tests/integration/test_api_projects.py -k holds_and_active -vv 2>&1 | grep -E \"^E\" | head -20; grep -n \"def _check_number\" -A15 src/orchestrator/adapters/store_sqlite/store.py",
+      "started_at": "2026-10-29T05:53:00.925000+00:00",
+      "duration_s": 1.139,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && export PATH=/tmp/swo60venv2/bin:$PATH; (ruff check . && mypy --strict . && pytest --cov -q -p no:cacheprovider 2>&1 | tail -4 && coverage json && python scripts/check_coverage_floors.py; echo floors=$?) 2>&1 | tail -8; git status --short",
+      "started_at": "2026-10-29T05:53:08.103000+00:00",
+      "duration_s": 121.717,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && grep -n \"_reason_of\\|self.config\\b\\|self._config =\\|def reload\\|store = \\|self._store\" src/orchestrator/daemon/daemon.py | head -40; grep -n \"ProjectState\" -A40 src/orchestrator/api/maintenance-api.yaml | head -120; grep -n \"verify\\|ruff\\|mypy\\|pytest\" /workspace/redacted | head -20",
+      "started_at": "2026-10-29T06:08:24.913000+00:00",
+      "duration_s": 0.037,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && source /tmp/swo60venv2/bin/activate && ruff check . 2>&1 | tail -5; mypy --strict . 2>&1 | tail -3; pytest -q -x 2>&1 | tail -5; sed -n 120,140p src/orchestrator/daemon/daemon.py",
+      "started_at": "2026-10-29T06:08:26.553000+00:00",
+      "duration_s": 121.386,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && ls -a | head -30; (uv run pytest tests/integration/test_api_projects.py tests/integration/test_api_server.py -q 2>&1 | tail -6) ; awk 'length>100' src/orchestrator/daemon/daemon.py | head",
+      "started_at": "2026-10-29T06:08:36.154000+00:00",
+      "duration_s": 0.032,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && grep -n \"^def \\|^async def \\|^@pytest\\|^    \\\"\\\"\\\"\" tests/integration/test_api_projects.py | head -120; grep -n \"test_holds_and_active_attempts_keep\" -A60 tests/integration/test_api_projects.py | head -100",
+      "started_at": "2026-10-29T06:08:59.790000+00:00",
+      "duration_s": 0.026,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && source /tmp/swo60venv2/bin/activate && for m in x__pause__mutmut_2 x__pause__mutmut_3 x__pause__mutmut_9 x__pause__mutmut_13 x__attempt__mutmut_3 x__attempt__mutmut_8 x__attempt__mutmut_12; do echo \"== $m\"; MUTANT_UNDER_TEST=orchestrator.api.projects.$m python -m pytest tests/integration/test_api_projects.py -q -x -p no:cacheprovider --no-cov 2>&1 | tail -3; done",
+      "started_at": "2026-10-29T06:09:08.363000+00:00",
+      "duration_s": 16.253,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && source /tmp/swo60venv2/bin/activate && MUTANT_UNDER_TEST=orchestrator.api.projects.x_project_states__mutmut_4 python -m pytest tests/integration/test_api_projects.py -q -x -p no:cacheprovider --no-cov 2>&1 | tail -3; python -c \"import orchestrator;print(orchestrator.__file__)\"; sed -n 1,60p src/orchestrator/api/projects.py | grep -n \"trampoline\\|MUTANT\" ; grep -n \"_pause\" src/orchestrator/api/projects.py | head",
+      "started_at": "2026-10-29T06:09:27.149000+00:00",
+      "duration_s": 2.559,
+      "succeeded": true
+    },
+    {
+      "command": "cd /workspace/redacted && source /tmp/swo60venv2/bin/activate && export PYTHONPATH=$PWD/src:$PWD/tests; for m in x_project_states__mutmut_4 x__pause__mutmut_2 x__pause__mutmut_3 x__pause__mutmut_9 x__pause__mutmut_13 x__pause__mutmut_14 x__attempt__mutmut_3 x__attempt__mutmut_8 x__attempt__mutmut_12; do echo \"== $m\"; MUTANT_UNDER_TEST=orchestrator.api.projects.$m python -m pytest tests/integration/test_api_projects.py -q -x -p no:cacheprovider --no-cov 2>&1 | tail -2; done; python -c \"import orchestrator;print(orchestrator.__file__)\"",
+      "started_at": "2026-10-29T06:09:32.454000+00:00",
+      "duration_s": 10.062,
+      "succeeded": true
+    },
+    {
+      "command": ". /tmp/swo60venv2/bin/activate && (ruff check . && mypy --strict . && pytest --cov -q && coverage json && python scripts/check_coverage_floors.py) > /tmp/swo60-verify.log 2>&1; echo exit=$?; tail -8 /tmp/swo60-verify.log; git status --short",
+      "started_at": "2026-10-29T06:28:36.168000+00:00",
+      "duration_s": 0.018,
+      "succeeded": true
+    }
+  ],
+  "usage_windows": {
+    "five_hour": {
+      "utilization": 0.74,
+      "resets_at": "2026-10-29T07:20:00+00:00"
+    },
+    "seven_day": {
+      "utilization": 0.61,
+      "resets_at": "2026-10-31T05:00:00+00:00"
+    }
+  },
+  "partial": false,
+  "skipped_lines": 0
+}

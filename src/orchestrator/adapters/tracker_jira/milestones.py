@@ -8,7 +8,7 @@ of the active milestones; the blockers that are not among the tasks read.
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from orchestrator.adapters.tracker_jira.changelog import (
@@ -55,11 +55,11 @@ class _Read:
 
     @property
     def entered_at(self) -> datetime:
-        return max(self.log.changes, default=self.created)
+        return max((change.at for change in self.log.changes), default=self.created)
 
 
 async def read_milestones(
-    read: Reader, project_key: str, scope: ProjectScope
+    read: Reader, project_key: str, scope: ProjectScope, *, with_dependencies: bool = True
 ) -> list[TrackedMilestone]:
     mapping = scope.mapping
     epics = await _epics(read, project_key, mapping)
@@ -89,13 +89,17 @@ async def read_milestones(
         for task in found:
             await complete_changelog(read, task.log)
     known = {task.key: (chosen[task.epic], task.state) for task in tasks}
-    outside = await _blockers(read, active, known, epics, mapping)
-    known.update(outside)
+    if with_dependencies:
+        outside = await _blockers(read, active, known, epics, mapping)
+        known.update(outside)
     return [
         TrackedMilestone(
             key=chosen[epic],
             issue=TicketKey(epic),
-            tickets=tuple(_ticket(task, known) for task in found),
+            tickets=tuple(
+                _ticket(task if with_dependencies else replace(task, blockers=[]), known)
+                for task in found
+            ),
         )
         for epic, found in sorted(active.items(), key=lambda item: chosen[item[0]].number)
     ]

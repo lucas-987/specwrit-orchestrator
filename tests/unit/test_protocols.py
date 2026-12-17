@@ -1,5 +1,6 @@
 import inspect
-from typing import Any
+from collections.abc import AsyncGenerator
+from typing import Any, get_origin
 
 import pytest
 
@@ -18,6 +19,13 @@ def methods(protocol: type) -> dict[str, Any]:
     }
 
 
+def is_async(method: Any) -> bool:
+    """A coroutine function, or a plain function that answers an async generator, which is how
+    a protocol declares a stream."""
+    streams = get_origin(inspect.signature(method).return_annotation) is AsyncGenerator
+    return inspect.iscoroutinefunction(method) or streams
+
+
 @pytest.mark.parametrize("protocol", [Tracker, ContainerEngine, CodeHost, Notifier, Heartbeat])
 def test_every_method_of_a_protocol_that_waits_on_the_network_or_a_process_is_async(
     protocol: type,
@@ -25,7 +33,7 @@ def test_every_method_of_a_protocol_that_waits_on_the_network_or_a_process_is_as
     found = methods(protocol)
 
     assert found != {}
-    assert [name for name, method in found.items() if not inspect.iscoroutinefunction(method)] == []
+    assert [name for name, method in found.items() if not is_async(method)] == []
 
 
 @pytest.mark.parametrize("protocol", [Clock, Store])

@@ -1,7 +1,8 @@
 """One reconcile's decision, from a snapshot and the configuration.
 
 The overlays come first: a paused, degraded or killed project starts nothing. Then each
-milestone, in the order of its number, gets the action of its phase.
+milestone, in the order of its number, gets the action of its phase; while the code host is
+unknown, a milestone is neither published nor finished.
 """
 
 from dataclasses import dataclass, replace
@@ -120,6 +121,7 @@ def _starts_nothing(snapshot: Snapshot, actions: list[Action]) -> bool:
         snapshot.pause is not None
         or snapshot.kill_switch
         or not snapshot.preconditions.satisfied
+        or snapshot.degraded is not None
         or any(isinstance(action, PauseProject) for action in actions)
     )
 
@@ -131,9 +133,9 @@ def _act_on_phase(context: _MilestoneContext, phase: MilestonePhase) -> list[Act
         case MilestonePhase.ADDRESSING_REVIEW:
             return _address_review(context)
         case MilestonePhase.MERGED:
-            return _finish(context.facts)
+            return _finish(context.facts) if context.snapshot.code_host_known else []
         case MilestonePhase.READY_TO_PUBLISH:
-            return _publish(context)
+            return _publish(context) if context.snapshot.code_host_known else []
         case MilestonePhase.DONE:
             return [_report_done(context.snapshot, context.facts.milestone)]
         case MilestonePhase.AWAITING_HUMAN:

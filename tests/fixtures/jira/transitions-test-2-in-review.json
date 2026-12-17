@@ -1,0 +1,67 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The transitions offered to an issue in review.",
+  "request": {
+    "method": "GET",
+    "path": "/rest/api/3/issue/TEST-2/transitions",
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "expand": "transitions",
+      "transitions": [
+        {
+          "id": "7",
+          "name": "Request changes",
+          "to": {
+            "self": "https://example.atlassian.net/rest/api/3/status/10008",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Changes Requested",
+            "id": "10008",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          "hasScreen": false,
+          "isGlobal": false,
+          "isInitial": false,
+          "isAvailable": true,
+          "isConditional": false,
+          "isLooped": false
+        },
+        {
+          "id": "8",
+          "name": "Complete",
+          "to": {
+            "self": "https://example.atlassian.net/rest/api/3/status/10009",
+            "description": "",
+            "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+            "name": "Done",
+            "id": "10009",
+            "statusCategory": {
+              "self": "https://example.atlassian.net/rest/api/3/statuscategory/3",
+              "id": 3,
+              "key": "done",
+              "colorName": "green",
+              "name": "Done"
+            }
+          },
+          "hasScreen": false,
+          "isGlobal": false,
+          "isInitial": false,
+          "isAvailable": true,
+          "isConditional": false,
+          "isLooped": false
+        }
+      ]
+    }
+  }
+}

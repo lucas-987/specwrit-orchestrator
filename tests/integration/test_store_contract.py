@@ -33,9 +33,14 @@ from orchestrator.core.model.decision import (
     StopSession,
     TrackerStep,
 )
-from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.metrics import (
+    AttemptMetrics,
+    AttemptWithMetrics,
+    BuildRun,
+)
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
-from orchestrator.core.model.values import Attempt, Milestone, SessionId
+from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.ports.store import (
     AttemptRefused,
     AttemptTransition,
@@ -55,6 +60,7 @@ from support.records import (
     BETA,
     BLOCK,
     COMMENT,
+    M1,
     NOW,
     SESSION,
     SUBMIT,
@@ -113,6 +119,30 @@ def test_every_field_of_a_ticket_attempt_is_stored(store: Store) -> None:
     store.save_attempt(ALPHA, full)
 
     assert store.attempts(ALPHA) == (full,)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        ParsedOutput(
+            usage_limit=UsageLimitNotice(
+                message="5-hour limit reached", reset_at=NOW + timedelta(hours=5)
+            )
+        ),
+        ParsedOutput(usage_limit=UsageLimitNotice(message="quota exhausted")),
+        ParsedOutput(
+            final_message="STOPPED: limit",
+            usage_limit=UsageLimitNotice(message="limit", reset_at=NOW + timedelta(minutes=30)),
+        ),
+    ],
+    ids=["limit-with-reset", "limit-without-reset", "limit-and-final-message"],
+)
+def test_the_usage_limit_of_an_attempt_is_read_back(store: Store, output: ParsedOutput) -> None:
+    limited = replace(record(state=AttemptState.COLLECTING), output=output)
+
+    store.save_attempt(ALPHA, limited)
+
+    assert store.attempts(ALPHA) == (limited,)
 
 
 def test_a_publishing_attempt_is_stored_without_a_ticket(store: Store) -> None:
@@ -198,6 +228,63 @@ def test_the_first_attempt_of_a_session_cannot_be_numbered_above_one(store: Stor
         "attempt 2 of the session ALPHA-10 cannot be saved: the next attempt is 1"
     )
     assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(2))
+
+
+def test_a_rebuilt_attempt_keeps_its_number_though_the_earlier_ones_are_lost(
+    store: Store,
+) -> None:
+    store.save_rebuilt_attempt(ALPHA, record(3))
+
+    assert store.attempts(ALPHA) == (record(3),)
+
+
+def test_the_numbers_after_a_rebuilt_attempt_grow_by_one(store: Store) -> None:
+    store.save_rebuilt_attempt(ALPHA, record(3, state=AttemptState.FAILED))
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_attempt(ALPHA, record(5))
+    store.save_attempt(ALPHA, record(4))
+
+    assert str(caught.value) == (
+        "attempt 5 of the session ALPHA-10 cannot be saved: the next attempt is 4"
+    )
+    assert [a.attempt for a in store.attempts(ALPHA)] == [Attempt(3), Attempt(4)]
+
+
+@pytest.mark.parametrize("number", [1, 2], ids=["below the last", "the last"])
+def test_a_rebuilt_attempt_not_above_the_last_of_its_session_is_refused_and_replaces_nothing(
+    store: Store, number: int
+) -> None:
+    store.save_attempt(ALPHA, record(1, state=AttemptState.FAILED))
+    store.save_attempt(ALPHA, record(2, state=AttemptState.FAILED))
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_rebuilt_attempt(ALPHA, record(number, outcome_reason="rebuilt"))
+
+    assert str(caught.value) == (
+        f"attempt {number} of the session ALPHA-10 cannot be saved: the last attempt is 2"
+    )
+    assert (caught.value.session, caught.value.attempt) == (SESSION, Attempt(number))
+    assert store.attempts(ALPHA) == (
+        record(1, state=AttemptState.FAILED),
+        record(2, state=AttemptState.FAILED),
+    )
+
+
+def test_a_rebuilt_attempt_cannot_be_active_beside_another_one_of_its_milestone(
+    store: Store,
+) -> None:
+    store.save_attempt(ALPHA, record(1))
+    other = record(3, session=SessionId("ALPHA-11"), ticket=ALPHA_11)
+
+    with pytest.raises(AttemptRefused) as caught:
+        store.save_rebuilt_attempt(ALPHA, other)
+
+    assert str(caught.value) == (
+        "attempt 3 of the session ALPHA-11 cannot be saved: "
+        "the attempt ALPHA-10-a1 of the milestone M1 is still active"
+    )
+    assert store.attempts(ALPHA) == (record(1),)
 
 
 def test_a_second_attempt_of_a_milestone_cannot_start_while_one_is_active(store: Store) -> None:
@@ -491,6 +578,32 @@ def test_releasing_a_ticket_that_is_not_held_changes_nothing(store: Store) -> No
     assert store.holds(ALPHA) == ()
 
 
+def test_the_release_of_a_ticket_is_kept_per_project_with_its_time(store: Store) -> None:
+    assert store.releases(ALPHA) == {}
+
+    store.put_release(ALPHA, ALPHA_10, NOW)
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW}
+    assert store.releases(BETA) == {}
+
+
+def test_a_later_release_of_a_ticket_replaces_the_earlier_one(store: Store) -> None:
+    store.put_release(ALPHA, ALPHA_10, NOW)
+    store.put_release(ALPHA, ALPHA_11, NOW)
+
+    store.put_release(ALPHA, ALPHA_10, NOW + timedelta(hours=1))
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW + timedelta(hours=1), ALPHA_11: NOW}
+
+
+def test_releasing_a_hold_keeps_the_recorded_release_of_the_ticket(store: Store) -> None:
+    store.put_release(ALPHA, ALPHA_10, NOW)
+
+    store.release_hold(ALPHA_10)
+
+    assert store.releases(ALPHA) == {ALPHA_10: NOW}
+
+
 def test_a_usage_limit_pause_keeps_its_end_and_its_message(store: Store) -> None:
     pause = Pause(
         cause=PauseCause.USAGE_LIMIT,
@@ -774,3 +887,256 @@ def test_a_time_in_another_zone_comes_back_as_the_same_instant(store: Store) -> 
     pause = store.pause(ALPHA)
     assert pause is not None
     assert pause.since == datetime(2026, 10, 15, 12, 0, 0, 250_000, tzinfo=UTC)
+
+
+DONE = AttemptState.DELIVERED
+ALPHA_11_SESSION = SessionId("ALPHA-11")
+M2 = Milestone("M2")
+
+
+def known_figures() -> AttemptMetrics:
+    return AttemptMetrics(
+        partial=False,
+        queue_wait_s=12.5,
+        prepare_duration_s=3.25,
+        sidecar_ready_duration_s=0.0,
+        wall_time_s=845.75,
+        api_time_s=600.5,
+        input_tokens=1200,
+        output_tokens=340,
+        cache_read_tokens=98000,
+        cache_creation_tokens=0,
+        turns=14,
+        cost=1.8125,
+        tool_calls={"Bash": 22, "Edit": 9},
+        usage_windows={
+            "five_hour": UsageWindow(utilization=0.42, resets_at=NOW + timedelta(hours=3)),
+            "seven_day": UsageWindow(utilization=1.0, resets_at=NOW + timedelta(days=2)),
+        },
+        skipped_lines=2,
+        builds=(
+            BuildRun(
+                seq=1,
+                command="make build",
+                started_at=NOW + timedelta(minutes=5),
+                duration_s=61.5,
+                succeeded=True,
+            ),
+        ),
+    )
+
+
+def requested_at(moment: datetime, ticket: str = "ALPHA-10") -> TicketAttempt:
+    return replace(
+        record(session=SessionId(ticket), ticket=TicketKey(ticket), state=DONE),
+        requested_at=moment,
+    )
+
+
+def test_metrics_with_every_figure_known_are_read_back_equal_with_their_attempt(
+    store: Store,
+) -> None:
+    stored = record(state=DONE)
+    store.save_attempt(ALPHA, stored)
+
+    store.save_metrics(SESSION, Attempt(1), known_figures())
+
+    assert store.metrics_of_ticket(ALPHA_10) == (
+        AttemptWithMetrics(attempt=stored, metrics=known_figures()),
+    )
+
+
+def test_metrics_with_no_parser_figure_and_two_builds_the_second_without_result_read_back_null(
+    store: Store,
+) -> None:
+    stored = record(state=DONE)
+    store.save_attempt(ALPHA, stored)
+    unknown = AttemptMetrics(
+        partial=True,
+        wall_time_s=30.0,
+        builds=(
+            BuildRun(
+                seq=1,
+                command="make build",
+                started_at=NOW,
+                duration_s=0.0,
+                succeeded=False,
+            ),
+            BuildRun(seq=2, command="make test", started_at=NOW + timedelta(seconds=40)),
+        ),
+    )
+
+    store.save_metrics(SESSION, Attempt(1), unknown)
+
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics == unknown
+
+
+def test_metrics_of_an_attempt_without_a_build_read_back_with_no_build(store: Store) -> None:
+    store.save_attempt(ALPHA, record(state=DONE))
+    metrics = AttemptMetrics(partial=False, input_tokens=5)
+
+    store.save_metrics(SESSION, Attempt(1), metrics)
+
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics == metrics
+
+
+def test_metrics_written_twice_replace_the_first_row_and_its_builds(store: Store) -> None:
+    store.save_attempt(ALPHA, record(state=DONE))
+    store.save_metrics(SESSION, Attempt(1), known_figures())
+    second = AttemptMetrics(
+        partial=True,
+        builds=(BuildRun(seq=1, command="make lint", started_at=NOW),),
+    )
+
+    store.save_metrics(SESSION, Attempt(1), second)
+
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics == second
+
+
+def test_builds_are_read_in_the_order_of_their_number_whatever_the_order_written(
+    store: Store,
+) -> None:
+    store.save_attempt(ALPHA, record(state=DONE))
+    second = BuildRun(seq=2, command="make test", started_at=NOW + timedelta(seconds=40))
+    first = BuildRun(seq=1, command="make build", started_at=NOW)
+
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=False, builds=(second, first)))
+
+    [found] = store.metrics_of_ticket(ALPHA_10)
+    assert found.metrics.builds == (first, second)
+
+
+def test_metrics_of_an_unknown_attempt_are_refused_and_nothing_is_stored(store: Store) -> None:
+    with pytest.raises(NoSuchAttempt) as caught:
+        store.save_metrics(SESSION, Attempt(3), known_figures())
+
+    assert str(caught.value) == "no attempt 3 of the session ALPHA-10"
+    assert store.metrics_of_ticket(ALPHA_10) == ()
+
+
+def test_an_attempt_without_metrics_is_read_as_unreported(store: Store) -> None:
+    stored = record(state=DONE)
+    store.save_attempt(ALPHA, stored)
+    expected = (
+        AttemptWithMetrics(
+            attempt=stored, metrics=AttemptMetrics(partial=False, builds=None), reported=False
+        ),
+    )
+    assert store.metrics_of_ticket(ALPHA_10) == expected
+    assert store.metrics_of_milestone(ALPHA, M1) == expected
+    assert (
+        store.metrics_between(ALPHA, NOW - timedelta(days=1), NOW + timedelta(days=1)) == expected
+    )
+
+
+def test_metrics_per_ticket_are_those_of_its_attempts_in_order(store: Store) -> None:
+    first = record(1, state=AttemptState.FAILED)
+    second = record(2, state=DONE)
+    other = record(1, session=ALPHA_11_SESSION, ticket=ALPHA_11, state=DONE)
+    published = publishing(state=DONE)
+    for saved in (first, second, other, published):
+        store.save_attempt(ALPHA, saved)
+    store.save_metrics(published.session, published.attempt, AttemptMetrics(partial=False))
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=True))
+    store.save_metrics(SESSION, Attempt(2), AttemptMetrics(partial=False, turns=3))
+    store.save_metrics(ALPHA_11_SESSION, Attempt(1), AttemptMetrics(partial=False, turns=9))
+
+    assert store.metrics_of_ticket(ALPHA_10) == (
+        AttemptWithMetrics(attempt=first, metrics=AttemptMetrics(partial=True)),
+        AttemptWithMetrics(attempt=second, metrics=AttemptMetrics(partial=False, turns=3)),
+    )
+    assert store.metrics_of_ticket(TicketKey("ALPHA-99")) == ()
+
+
+def test_metrics_are_read_in_the_order_the_attempts_were_first_saved(store: Store) -> None:
+    first_saved = record(1, session=ALPHA_11_SESSION, ticket=ALPHA_11, state=DONE)
+    second_saved = record(state=DONE)
+    for saved in (first_saved, second_saved, first_saved):
+        store.save_attempt(ALPHA, saved)
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=True))
+    store.save_metrics(ALPHA_11_SESSION, Attempt(1), AttemptMetrics(partial=False))
+
+    assert store.metrics_of_milestone(ALPHA, M1) == (
+        AttemptWithMetrics(attempt=first_saved, metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=second_saved, metrics=AttemptMetrics(partial=True)),
+    )
+
+
+def test_metrics_per_milestone_are_those_of_the_project_and_milestone_only(
+    store: Store,
+) -> None:
+    ticket = record(state=DONE)
+    published = publishing(state=DONE)
+    other_milestone = record(1, session=ALPHA_11_SESSION, ticket=ALPHA_11, milestone=M2, state=DONE)
+    other_project = record(1, session=SessionId("BETA-1"), ticket=TicketKey("BETA-1"), state=DONE)
+    for project, saved in (
+        (ALPHA, ticket),
+        (ALPHA, published),
+        (ALPHA, other_milestone),
+        (BETA, other_project),
+    ):
+        store.save_attempt(project, saved)
+        store.save_metrics(saved.session, saved.attempt, AttemptMetrics(partial=False))
+
+    assert store.metrics_of_milestone(ALPHA, M1) == (
+        AttemptWithMetrics(attempt=ticket, metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=published, metrics=AttemptMetrics(partial=False)),
+    )
+    assert store.metrics_of_milestone(BETA, M1) == (
+        AttemptWithMetrics(attempt=other_project, metrics=AttemptMetrics(partial=False)),
+    )
+
+
+def test_metrics_per_period_include_the_start_exclude_the_end_and_keep_the_project(
+    store: Store,
+) -> None:
+    start = NOW
+    end = NOW + timedelta(days=1)
+    sessions = {
+        "before": NOW - timedelta(microseconds=1),
+        "at-start": start,
+        "inside": start + timedelta(hours=5, microseconds=500),
+        "at-end": end,
+    }
+    saved = {
+        name: requested_at(moment, ticket=f"ALPHA-{n}")
+        for n, (name, moment) in enumerate(sessions.items(), start=20)
+    }
+    elsewhere = replace(
+        record(1, session=SessionId("BETA-1"), ticket=TicketKey("BETA-1"), state=DONE),
+        requested_at=start,
+    )
+    published = replace(publishing(state=DONE), requested_at=start)
+    store.save_attempt(ALPHA, published)
+    store.save_metrics(published.session, published.attempt, AttemptMetrics(partial=False))
+    for entry in saved.values():
+        store.save_attempt(ALPHA, entry)
+        store.save_metrics(entry.session, entry.attempt, AttemptMetrics(partial=False))
+    store.save_attempt(BETA, elsewhere)
+    store.save_metrics(elsewhere.session, elsewhere.attempt, AttemptMetrics(partial=False))
+
+    found = store.metrics_between(ALPHA, start, end)
+
+    assert found == (
+        AttemptWithMetrics(attempt=published, metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=saved["at-start"], metrics=AttemptMetrics(partial=False)),
+        AttemptWithMetrics(attempt=saved["inside"], metrics=AttemptMetrics(partial=False)),
+    )
+
+
+def test_a_period_is_read_in_instants_whatever_the_zone_of_its_bounds(store: Store) -> None:
+    paris = timezone(timedelta(hours=2))
+    inside = requested_at(datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC))
+    store.save_attempt(ALPHA, inside)
+    store.save_metrics(SESSION, Attempt(1), AttemptMetrics(partial=False))
+
+    found = store.metrics_between(
+        ALPHA,
+        datetime(2026, 10, 15, 14, 0, tzinfo=paris),
+        datetime(2026, 10, 15, 14, 1, tzinfo=paris),
+    )
+
+    assert [entry.attempt for entry in found] == [inside]

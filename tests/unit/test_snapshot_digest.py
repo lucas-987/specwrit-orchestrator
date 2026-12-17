@@ -2,6 +2,7 @@ import dataclasses
 import os
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 
@@ -39,7 +40,7 @@ def test_the_digest_of_a_snapshot_is_the_same_in_every_process() -> None:
 
     assert (
         snapshot_digest(snapshot)
-        == "1e2e504fc7e8a606809a23915d6689ba8ddb33dc05d822c1e6af21378a6012d2"
+        == "f308ed18e8bf027aefb90aed044a657ab0ab82153a01133fda2ba1a07a468b60"
     )
 
 
@@ -48,6 +49,20 @@ def test_a_hold_changes_the_digest() -> None:
     held = given().milestone("M1").ticket("ALPHA-10").ready().held(HoldReason.ORPHAN).build()
 
     assert snapshot_digest(free) != snapshot_digest(held)
+
+
+def test_an_unknown_code_host_changes_the_digest() -> None:
+    known = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    unknown = given().milestone("M1").ticket("ALPHA-10").ready().code_host_unknown().build()
+
+    assert snapshot_digest(known) != snapshot_digest(unknown)
+
+
+def test_the_degraded_overlay_changes_the_digest() -> None:
+    free = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    degraded = given().milestone("M1").ticket("ALPHA-10").ready().degraded_by("x").build()
+
+    assert snapshot_digest(free) != snapshot_digest(degraded)
 
 
 def test_every_hold_changes_the_digest() -> None:
@@ -109,3 +124,12 @@ def test_a_value_with_no_json_form_is_refused_rather_than_digested() -> None:
 
     with pytest.raises(TypeError, match="object has no JSON form"):
         snapshot_digest(unsupported)
+
+
+def test_a_release_changes_the_digest() -> None:
+    free = given().milestone("M1").ticket("ALPHA-10").ready().build()
+    released = (
+        given().milestone("M1").ticket("ALPHA-10").ready().released_ago(timedelta(hours=1)).build()
+    )
+
+    assert snapshot_digest(free) != snapshot_digest(released)

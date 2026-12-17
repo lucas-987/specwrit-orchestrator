@@ -3,7 +3,7 @@ behind their ports and a shell with a manual clock."""
 
 import json
 import tomllib
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from orchestrator.config import Config
 from orchestrator.core.model.snapshot import Ticket
 from orchestrator.core.model.values import Milestone, ProjectId, TicketKey
 from orchestrator.core.model.workflow import WorkflowState
+from orchestrator.core.ports.engine import ContainerEngine
 from orchestrator.core.ports.runtime import Clock
 from orchestrator.core.ports.store import DecisionEntry
 from orchestrator.core.ports.tracker import TrackedMilestone
@@ -22,13 +23,19 @@ from orchestrator.redaction import Redactor
 from orchestrator.runtime.peers import Peers
 from orchestrator.runtime.shell import Shell
 from support.fakes import FakeCodeHost, FakeEngine, FakeTracker, ManualTime
+from support.json_log import VALIDATOR
 
 ALPHA = ProjectId("alpha")
 READY_SINCE = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 
 
 def config_file(
-    tmp_path: Path, minimal_toml: str, extra: str = "", *, at: Path | None = None
+    tmp_path: Path,
+    minimal_toml: str,
+    extra: str = "",
+    *,
+    at: Path | None = None,
+    socket: Path | None = None,
 ) -> Path:
     """The minimal configuration with the tables of `extra` merged in and its state directory
     under `tmp_path/state`, written to `at` (`tmp_path/config.toml` by default)."""
@@ -37,6 +44,8 @@ def config_file(
         **merged.get("orchestrator", {}),
         "state_dir": str(tmp_path / "state"),
     }
+    if socket is not None:
+        merged["api"] = {"socket": str(socket), **merged.get("api", {})}
     path = at or tmp_path / "config.toml"
     path.write_text(_toml(merged), encoding="utf-8")
     return path
@@ -105,6 +114,9 @@ def a_shell(
     *,
     clock: ManualTime | None = None,
     environ: Mapping[str, str] | None = None,
+    new_id: Callable[[], str] | None = None,
+    engine: ContainerEngine | None = None,
+    connects: list[tuple[Config, str, Mapping[str, str], Clock]] | None = None,
 ) -> Shell:
     time = clock or ManualTime()
 
@@ -112,6 +124,8 @@ def a_shell(
     async def connect(
         config: Config, project: str, environ: Mapping[str, str], clock: Clock
     ) -> AsyncIterator[Peers]:
+        if connects is not None:
+            connects.append((config, project, environ, clock))
         yield peers
 
     return Shell(
@@ -119,7 +133,8 @@ def a_shell(
         clock=time,
         sleep=time.sleep,
         connect=connect,
-        new_id=lambda: "d-1",
+        new_id=new_id or (lambda: "d-1"),
+        engine=lambda: engine or peers.engine,
     )
 
 
@@ -148,3 +163,23 @@ def opened_store(tmp_path: Path) -> Iterator[SqliteStore]:
         yield SqliteStore(conn, Redactor(frozenset(), ()), ManualTime())
     finally:
         conn.close()
+
+
+def report(out: str) -> str:
+    """The lines of the command's standard output that are not lines of the JSON log.
+
+    A line of the log is a JSON object that validates against the log schema; any other line,
+    even one that starts with `{`, belongs to the report.
+    """
+    return "".join(line for line in out.splitlines(keepends=True) if not _is_log_line(line))
+
+
+def _is_log_line(line: str) -> bool:
+    try:
+        document = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(document, dict):
+        return False
+    VALIDATOR.validate(document)
+    return True

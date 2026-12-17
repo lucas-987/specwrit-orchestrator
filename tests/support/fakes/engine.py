@@ -1,8 +1,8 @@
 """A container engine keeping its containers in memory."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from orchestrator.core.model.values import SessionId
 from orchestrator.core.ports.engine import (
@@ -11,10 +11,13 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     NoSuchContainer,
+    RunnerExit,
     container_name,
 )
+from orchestrator.parsers.timestamps import split_timestamp
 
 
 @dataclass(frozen=True)
@@ -32,8 +35,11 @@ class FakeEngine:
     `maintenance_exit_codes` are answered in order by the maintenance runs, then zero, each with
     `maintenance_output`.
     `output` is what `follow` hands over, line by line, and `exit_code` what `wait` answers,
-    for any container present.
-    `unreachable` makes `containers` and `running` raise `EngineUnavailable`.
+    for any container present. With a start, `follow` hands over the lines written after it,
+    which therefore all begin with a timestamp.
+    `exit_events` are what `exits` hands over, then it raises `EngineUnavailable`, as the real
+    stream does when the engine stops answering.
+    `unreachable` makes `containers`, `inventory`, `running` and `exits` raise `EngineUnavailable`.
     `running_names` are the containers running whatever their session: started containers join
     them and stopped ones leave. A stopped sidecar is gone: the engine starts it with `--rm`.
     """
@@ -41,6 +47,7 @@ class FakeEngine:
     maintenance_exit_codes: list[int] = field(default_factory=list)
     output: list[str] = field(default_factory=list)
     exit_code: int = 0
+    exit_events: list[RunnerExit] = field(default_factory=list)
     unreachable: bool = False
     maintenance_output: str = ""
     started: list[ContainerSpec] = field(default_factory=list)
@@ -49,9 +56,19 @@ class FakeEngine:
     maintenance: list[ContainerSpec] = field(default_factory=list)
     running_names: set[str] = field(default_factory=set)
     calls: list[str] = field(default_factory=list)
-    _present: dict[tuple[SessionId, ContainerRole], Container] = field(default_factory=dict)
+    _present: dict[tuple[SessionId, ContainerRole], ListedContainer] = field(default_factory=dict)
+
+    def leave(self, container: Container, image: str = "agent-runner") -> None:
+        """A running container started before the test, by an earlier daemon: no call is
+        recorded."""
+        identity = (container.session, container.role)
+        self._present[identity] = ListedContainer(container=container, image=image)
+        self.running_names.add(container_name(*identity))
 
     async def containers(self) -> list[Container]:
+        return [listed.container for listed in await self.inventory()]
+
+    async def inventory(self) -> list[ListedContainer]:
         self._reach()
         return list(self._present.values())
 
@@ -60,7 +77,7 @@ class FakeEngine:
         identity = (spec.container.session, spec.container.role)
         if identity in self._present:
             raise ContainerExists(spec.container.session, spec.container.role)
-        self._present[identity] = spec.container
+        self._present[identity] = ListedContainer(container=spec.container, image=spec.image)
         self.running_names.add(container_name(*identity))
         self.started.append(spec)
 
@@ -90,12 +107,23 @@ class FakeEngine:
         return MaintenanceRun(code, self.maintenance_output)
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         self.calls.append(f"follow {role}")
         self._require(session, role)
         for line in self.output:
-            on_line(line)
+            if since is None or _written_at(line) > since:
+                on_line(line)
+
+    async def exits(self) -> AsyncGenerator[RunnerExit]:
+        self._reach()
+        for found in self.exit_events:
+            yield found
+        raise EngineUnavailable("the fake engine does not answer")
 
     async def wait(self, session: SessionId, role: ContainerRole) -> int:
         self.calls.append(f"wait {role}")
@@ -109,3 +137,10 @@ class FakeEngine:
     def _reach(self) -> None:
         if self.unreachable:
             raise EngineUnavailable("the fake engine does not answer")
+
+
+def _written_at(line: str) -> datetime:
+    split = split_timestamp(line)
+    if split is None:
+        raise ValueError(f"the output line {line!r} has no timestamp")
+    return split[0]

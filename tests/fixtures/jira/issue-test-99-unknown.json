@@ -1,14 +1,15 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it must not touch the tracker. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "An issue that does not exist.",
   "request": {
     "method": "GET",
+    "path": "/rest/api/3/issue/TEST-99",
     "query": {
       "fields": "status,created",
       "expand": "changelog"
     },
-    "body": null,
-    "path": "/rest/api/3/issue/TEST-99"
+    "body": null
   },
   "response": {
     "status": 404,

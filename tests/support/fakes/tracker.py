@@ -4,8 +4,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
-from orchestrator.core.model.values import TicketKey
+from orchestrator.core.model.tracker_actions import (
+    IssueState,
+    Moved,
+    Posted,
+    Refused,
+    StatusEntry,
+)
+from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState, normalise
 from orchestrator.core.ports.tracker import TrackedMilestone, Transition, Workflow
 
@@ -77,10 +83,17 @@ class CommentMade:
     text: str
 
 
+def _entry(status: str, entered_at: datetime) -> StatusEntry:
+    return StatusEntry(
+        state=STATE_OF_STATUS.get(status, WorkflowState.UNKNOWN), entered_at=entered_at
+    )
+
+
 @dataclass
 class _Issue:
     status: str
     entered_at: datetime
+    history: list[StatusEntry] = field(default_factory=list)
 
 
 @dataclass
@@ -102,7 +115,7 @@ class FakeTracker:
     _issues: dict[TicketKey, _Issue] = field(default_factory=dict)
 
     def add_issue(self, key: TicketKey, status: str, entered_at: datetime) -> None:
-        self._issues[key] = _Issue(status, entered_at)
+        self._issues[key] = _Issue(status, entered_at, [_entry(status, entered_at)])
 
     def status_of(self, key: TicketKey) -> str:
         return self._issues[key].status
@@ -126,6 +139,12 @@ class FakeTracker:
     async def milestones(self, project_key: str) -> Sequence[TrackedMilestone]:
         return self.milestones_of.get(project_key, [])
 
+    async def milestone(self, project_key: str, milestone: Milestone) -> TrackedMilestone | None:
+        return next(
+            (item for item in self.milestones_of.get(project_key, []) if item.key == milestone),
+            None,
+        )
+
     async def state_of(self, ticket: TicketKey) -> IssueState | Refused:
         issue = self._issues.get(ticket)
         if issue is None:
@@ -134,6 +153,10 @@ class FakeTracker:
             state=STATE_OF_STATUS.get(issue.status, WorkflowState.UNKNOWN),
             entered_at=issue.entered_at,
         )
+
+    async def history_of(self, ticket: TicketKey) -> Sequence[StatusEntry] | Refused:
+        issue = self._issues.get(ticket)
+        return Refused() if issue is None else list(issue.history)
 
     async def move(self, ticket: TicketKey, transition: TransitionKey) -> Moved | Refused:
         issue = self._issues.get(ticket)
@@ -151,6 +174,7 @@ class FakeTracker:
             return Refused()
         issue.status = offered[0].target
         issue.entered_at = self.now
+        issue.history.append(_entry(issue.status, self.now))
         self.written.append(MoveMade(ticket, transition, sent=True))
         return Moved(entered_at=self.now)
 

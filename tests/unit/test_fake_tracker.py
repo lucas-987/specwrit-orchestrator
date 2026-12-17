@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from orchestrator.core.model.snapshot import Dependency, Ticket
-from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused
+from orchestrator.core.model.tracker_actions import IssueState, Moved, Posted, Refused, StatusEntry
 from orchestrator.core.model.values import Milestone, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
 from orchestrator.core.ports.tracker import TrackedMilestone, Tracker
@@ -132,3 +132,51 @@ async def test_the_state_of_an_issue_in_an_unmapped_status_is_the_unknown_state(
 
 async def test_the_state_of_an_unknown_issue_is_refused() -> None:
     assert await tracker_with().state_of(ALPHA_10) == Refused()
+
+
+async def test_the_history_of_an_issue_starts_with_the_status_it_was_added_in() -> None:
+    tracker = tracker_with(ALPHA_10="Ready")
+
+    assert await tracker.history_of(ALPHA_10) == [
+        StatusEntry(state=WorkflowState.READY_TO_PICK, entered_at=ENTERED)
+    ]
+
+
+async def test_the_history_follows_the_moves_made_through_the_fake_oldest_first() -> None:
+    tracker = tracker_with(ALPHA_10="Ready")
+
+    await tracker.move(ALPHA_10, TransitionKey.START)
+    await tracker.move(ALPHA_10, TransitionKey.SUBMIT)
+
+    assert await tracker.history_of(ALPHA_10) == [
+        StatusEntry(state=WorkflowState.READY_TO_PICK, entered_at=ENTERED),
+        StatusEntry(state=WorkflowState.BEING_WORKED, entered_at=NOW),
+        StatusEntry(state=WorkflowState.AWAITING_REVIEW, entered_at=NOW),
+    ]
+
+
+@pytest.mark.parametrize(
+    "transition", [TransitionKey.START, TransitionKey.FINISH], ids=["not sent", "refused"]
+)
+async def test_a_move_not_sent_or_refused_adds_nothing_to_the_history(
+    transition: TransitionKey,
+) -> None:
+    tracker = tracker_with(ALPHA_10="In Progress")
+
+    await tracker.move(ALPHA_10, transition)
+
+    assert await tracker.history_of(ALPHA_10) == [
+        StatusEntry(state=WorkflowState.BEING_WORKED, entered_at=ENTERED)
+    ]
+
+
+async def test_the_status_of_an_issue_the_mapping_lacks_is_unknown_in_its_history() -> None:
+    tracker = tracker_with(ALPHA_10="Parked")
+
+    assert await tracker.history_of(ALPHA_10) == [
+        StatusEntry(state=WorkflowState.UNKNOWN, entered_at=ENTERED)
+    ]
+
+
+async def test_the_history_of_an_unknown_issue_is_refused() -> None:
+    assert await FakeTracker().history_of(ALPHA_10) == Refused()

@@ -1,0 +1,736 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The Tasks of the Epic of milestone M2, whose blocker lies in milestone M1.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/search/jql",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Task\" AND parent in (TEST-3) ORDER BY Rank ASC",
+      "fields": [
+        "status",
+        "issuelinks",
+        "created",
+        "parent",
+        "customfield_10019"
+      ],
+      "maxResults": 100,
+      "expand": "changelog"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10123",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10123",
+          "key": "TEST-4",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 8,
+            "total": 8,
+            "histories": [
+              {
+                "id": "10724",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:32.024+0100",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fieldId": "status",
+                    "from": "10005",
+                    "fromString": "Ready",
+                    "to": "3",
+                    "toString": "In Progress"
+                  }
+                ]
+              },
+              {
+                "id": "10722",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:24.455+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-5",
+                    "toString": "This work item blocks TEST-5"
+                  }
+                ]
+              },
+              {
+                "id": "10721",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:23.800+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-2",
+                    "toString": "This work item is blocked by TEST-2"
+                  }
+                ]
+              },
+              {
+                "id": "10719",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:22.820+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": "TEST-5",
+                    "fromString": "This work item is blocked by TEST-5",
+                    "to": null,
+                    "toString": null
+                  }
+                ]
+              },
+              {
+                "id": "10716",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:22.140+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": "TEST-2",
+                    "fromString": "This work item blocks TEST-2",
+                    "to": null,
+                    "toString": null
+                  }
+                ]
+              },
+              {
+                "id": "10715",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:13.531+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-5",
+                    "toString": "This work item is blocked by TEST-5"
+                  }
+                ]
+              },
+              {
+                "id": "10712",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:12.890+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-2",
+                    "toString": "This work item blocks TEST-2"
+                  }
+                ]
+              },
+              {
+                "id": "10709",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:10.990+0100",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fieldId": "status",
+                    "from": "10004",
+                    "fromString": "Backlog",
+                    "to": "10005",
+                    "toString": "Ready"
+                  }
+                ]
+              }
+            ]
+          },
+          "fields": {
+            "parent": {
+              "id": "10122",
+              "key": "TEST-3",
+              "self": "https://example.atlassian.net/rest/api/3/issue/10122",
+              "fields": {
+                "summary": "Recording milestone two",
+                "status": {
+                  "self": "https://example.atlassian.net/rest/api/3/status/10004",
+                  "description": "",
+                  "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+                  "name": "Backlog",
+                  "id": "10004",
+                  "statusCategory": {
+                    "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                    "id": 2,
+                    "key": "new",
+                    "colorName": "blue-gray",
+                    "name": "To Do"
+                  }
+                },
+                "priority": {
+                  "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                  "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                  "name": "Medium",
+                  "id": "3"
+                },
+                "issuetype": {
+                  "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+                  "id": "10000",
+                  "description": "A big user story that needs to be broken down. Created by Jira Software - do not edit or delete.",
+                  "iconUrl": "https://example.atlassian.net/images/icons/issuetypes/epic.svg",
+                  "name": "Epic",
+                  "subtask": false,
+                  "hierarchyLevel": 1
+                }
+              }
+            },
+            "issuelinks": [
+              {
+                "id": "10091",
+                "self": "https://example.atlassian.net/rest/api/3/issueLink/10091",
+                "type": {
+                  "id": "10000",
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks",
+                  "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10000"
+                },
+                "inwardIssue": {
+                  "id": "10097",
+                  "key": "TEST-2",
+                  "self": "https://example.atlassian.net/rest/api/3/issue/10097",
+                  "fields": {
+                    "summary": "Throwaway task to exercise move and comment",
+                    "status": {
+                      "self": "https://example.atlassian.net/rest/api/3/status/10007",
+                      "description": "",
+                      "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+                      "name": "In Review",
+                      "id": "10007",
+                      "statusCategory": {
+                        "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+                        "id": 4,
+                        "key": "indeterminate",
+                        "colorName": "yellow",
+                        "name": "In Progress"
+                      }
+                    },
+                    "priority": {
+                      "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                      "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                      "name": "Medium",
+                      "id": "3"
+                    },
+                    "issuetype": {
+                      "self": "https://example.atlassian.net/rest/api/3/issuetype/10008",
+                      "id": "10008",
+                      "description": "",
+                      "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+                      "name": "Task",
+                      "subtask": false,
+                      "avatarId": 10318,
+                      "hierarchyLevel": 0
+                    }
+                  }
+                }
+              },
+              {
+                "id": "10092",
+                "self": "https://example.atlassian.net/rest/api/3/issueLink/10092",
+                "type": {
+                  "id": "10000",
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks",
+                  "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10000"
+                },
+                "outwardIssue": {
+                  "id": "10124",
+                  "key": "TEST-5",
+                  "self": "https://example.atlassian.net/rest/api/3/issue/10124",
+                  "fields": {
+                    "summary": "Recording task ready",
+                    "status": {
+                      "self": "https://example.atlassian.net/rest/api/3/status/10005",
+                      "description": "",
+                      "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+                      "name": "Ready",
+                      "id": "10005",
+                      "statusCategory": {
+                        "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                        "id": 2,
+                        "key": "new",
+                        "colorName": "blue-gray",
+                        "name": "To Do"
+                      }
+                    },
+                    "priority": {
+                      "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                      "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                      "name": "Medium",
+                      "id": "3"
+                    },
+                    "issuetype": {
+                      "self": "https://example.atlassian.net/rest/api/3/issuetype/10008",
+                      "id": "10008",
+                      "description": "",
+                      "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+                      "name": "Task",
+                      "subtask": false,
+                      "avatarId": 10318,
+                      "hierarchyLevel": 0
+                    }
+                  }
+                }
+              }
+            ],
+            "customfield_10019": "0|i000kn:",
+            "created": "2026-10-30T21:37:53.920+0100",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/3",
+              "description": "This work item is being actively worked on at the moment by the assignee.",
+              "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+              "name": "In Progress",
+              "id": "3",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+                "id": 4,
+                "key": "indeterminate",
+                "colorName": "yellow",
+                "name": "In Progress"
+              }
+            }
+          }
+        },
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10124",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10124",
+          "key": "TEST-5",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 4,
+            "total": 4,
+            "histories": [
+              {
+                "id": "10723",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:24.486+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-4",
+                    "toString": "This work item is blocked by TEST-4"
+                  }
+                ]
+              },
+              {
+                "id": "10718",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:22.789+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": "TEST-4",
+                    "fromString": "This work item blocks TEST-4",
+                    "to": null,
+                    "toString": null
+                  }
+                ]
+              },
+              {
+                "id": "10714",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:13.506+0100",
+                "items": [
+                  {
+                    "field": "Link",
+                    "fieldtype": "jira",
+                    "from": null,
+                    "fromString": null,
+                    "to": "TEST-4",
+                    "toString": "This work item blocks TEST-4"
+                  }
+                ]
+              },
+              {
+                "id": "10710",
+                "author": {
+                  "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-2",
+                  "accountId": "account-2",
+                  "emailAddress": "service@example.org",
+                  "avatarUrls": {
+                    "48x48": "https://example.atlassian.net/avatar/48x48",
+                    "24x24": "https://example.atlassian.net/avatar/24x24",
+                    "16x16": "https://example.atlassian.net/avatar/16x16",
+                    "32x32": "https://example.atlassian.net/avatar/32x32"
+                  },
+                  "displayName": "Person 2",
+                  "active": true,
+                  "timeZone": "Europe/Zurich",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-30T21:38:11.527+0100",
+                "items": [
+                  {
+                    "field": "status",
+                    "fieldtype": "jira",
+                    "fieldId": "status",
+                    "from": "10004",
+                    "fromString": "Backlog",
+                    "to": "10005",
+                    "toString": "Ready"
+                  }
+                ]
+              }
+            ]
+          },
+          "fields": {
+            "parent": {
+              "id": "10122",
+              "key": "TEST-3",
+              "self": "https://example.atlassian.net/rest/api/3/issue/10122",
+              "fields": {
+                "summary": "Recording milestone two",
+                "status": {
+                  "self": "https://example.atlassian.net/rest/api/3/status/10004",
+                  "description": "",
+                  "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+                  "name": "Backlog",
+                  "id": "10004",
+                  "statusCategory": {
+                    "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                    "id": 2,
+                    "key": "new",
+                    "colorName": "blue-gray",
+                    "name": "To Do"
+                  }
+                },
+                "priority": {
+                  "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                  "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                  "name": "Medium",
+                  "id": "3"
+                },
+                "issuetype": {
+                  "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+                  "id": "10000",
+                  "description": "A big user story that needs to be broken down. Created by Jira Software - do not edit or delete.",
+                  "iconUrl": "https://example.atlassian.net/images/icons/issuetypes/epic.svg",
+                  "name": "Epic",
+                  "subtask": false,
+                  "hierarchyLevel": 1
+                }
+              }
+            },
+            "issuelinks": [
+              {
+                "id": "10092",
+                "self": "https://example.atlassian.net/rest/api/3/issueLink/10092",
+                "type": {
+                  "id": "10000",
+                  "name": "Blocks",
+                  "inward": "is blocked by",
+                  "outward": "blocks",
+                  "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10000"
+                },
+                "inwardIssue": {
+                  "id": "10123",
+                  "key": "TEST-4",
+                  "self": "https://example.atlassian.net/rest/api/3/issue/10123",
+                  "fields": {
+                    "summary": "Recording task in progress",
+                    "status": {
+                      "self": "https://example.atlassian.net/rest/api/3/status/3",
+                      "description": "This work item is being actively worked on at the moment by the assignee.",
+                      "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+                      "name": "In Progress",
+                      "id": "3",
+                      "statusCategory": {
+                        "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+                        "id": 4,
+                        "key": "indeterminate",
+                        "colorName": "yellow",
+                        "name": "In Progress"
+                      }
+                    },
+                    "priority": {
+                      "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                      "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                      "name": "Medium",
+                      "id": "3"
+                    },
+                    "issuetype": {
+                      "self": "https://example.atlassian.net/rest/api/3/issuetype/10008",
+                      "id": "10008",
+                      "description": "",
+                      "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+                      "name": "Task",
+                      "subtask": false,
+                      "avatarId": 10318,
+                      "hierarchyLevel": 0
+                    }
+                  }
+                }
+              }
+            ],
+            "customfield_10019": "0|i000kw:",
+            "created": "2026-10-30T21:37:54.626+0100",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/10005",
+              "description": "",
+              "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+              "name": "Ready",
+              "id": "10005",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            }
+          }
+        },
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10126",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10126",
+          "key": "TEST-7",
+          "changelog": {
+            "startAt": 0,
+            "maxResults": 0,
+            "total": 0,
+            "histories": []
+          },
+          "fields": {
+            "parent": {
+              "id": "10122",
+              "key": "TEST-3",
+              "self": "https://example.atlassian.net/rest/api/3/issue/10122",
+              "fields": {
+                "summary": "Recording milestone two",
+                "status": {
+                  "self": "https://example.atlassian.net/rest/api/3/status/10004",
+                  "description": "",
+                  "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+                  "name": "Backlog",
+                  "id": "10004",
+                  "statusCategory": {
+                    "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                    "id": 2,
+                    "key": "new",
+                    "colorName": "blue-gray",
+                    "name": "To Do"
+                  }
+                },
+                "priority": {
+                  "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                  "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium_new.svg",
+                  "name": "Medium",
+                  "id": "3"
+                },
+                "issuetype": {
+                  "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+                  "id": "10000",
+                  "description": "A big user story that needs to be broken down. Created by Jira Software - do not edit or delete.",
+                  "iconUrl": "https://example.atlassian.net/images/icons/issuetypes/epic.svg",
+                  "name": "Epic",
+                  "subtask": false,
+                  "hierarchyLevel": 1
+                }
+              }
+            },
+            "issuelinks": [],
+            "customfield_10019": "0|i000l5:",
+            "created": "2026-10-30T21:57:27.106+0100",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/10004",
+              "description": "",
+              "iconUrl": "https://example.atlassian.net/images/icons/statuses/generic.png",
+              "name": "Backlog",
+              "id": "10004",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            }
+          }
+        }
+      ],
+      "isLast": true
+    }
+  }
+}

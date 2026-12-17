@@ -1,58 +1,109 @@
 {
-  "origin": "handwritten",
-  "note": "Written by hand in the recorded format, not recorded: the session that wrote it had no access to the Jira tools. Names, ids and shapes follow the Atlassian REST v3 documentation and a board mapped like the tracker mapping; to be replaced by a sanitised recording of project TEST.",
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The project with its issue types.",
   "request": {
     "method": "GET",
+    "path": "/rest/api/3/project/TEST",
     "query": {
       "expand": "issueTypes"
     },
-    "body": null,
-    "path": "/rest/api/3/project/TEST"
+    "body": null
   },
   "response": {
     "status": 200,
     "body": {
       "expand": "description,lead,issueTypes,url,projectKeys,permissions,insight",
-      "self": "https://example.atlassian.net/rest/api/3/project/10100",
-      "id": "10100",
+      "self": "https://example.atlassian.net/rest/api/3/project/10036",
+      "id": "10036",
       "key": "TEST",
-      "name": "Test project",
+      "description": "",
+      "lead": {
+        "self": "https://example.atlassian.net/rest/api/3/user?accountId=account-1",
+        "accountId": "account-1",
+        "avatarUrls": {
+          "48x48": "https://example.atlassian.net/avatar/48x48",
+          "24x24": "https://example.atlassian.net/avatar/24x24",
+          "16x16": "https://example.atlassian.net/avatar/16x16",
+          "32x32": "https://example.atlassian.net/avatar/32x32"
+        },
+        "displayName": "Person 1",
+        "active": true
+      },
+      "components": [],
       "issueTypes": [
         {
-          "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
-          "id": "10001",
-          "description": "",
-          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10001",
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10006",
+          "id": "10006",
+          "description": "A small piece of work that's part of a larger task.",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10316?size=medium",
+          "name": "Sub-task",
+          "subtask": true,
+          "avatarId": 10316,
+          "hierarchyLevel": -1
+        },
+        {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+          "id": "10000",
+          "description": "A big user story that needs to be broken down. Created by Jira Software - do not edit or delete.",
+          "iconUrl": "https://example.atlassian.net/images/icons/issuetypes/epic.svg",
           "name": "Epic",
           "subtask": false,
-          "avatarId": 10300,
           "hierarchyLevel": 1
         },
         {
-          "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
-          "id": "10002",
-          "description": "",
-          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10002",
-          "name": "Task",
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10005",
+          "id": "10005",
+          "description": "Stories track functionality or features expressed as user goals.",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10300?size=medium",
+          "name": "Story",
           "subtask": false,
           "avatarId": 10300,
           "hierarchyLevel": 0
         },
         {
-          "self": "https://example.atlassian.net/rest/api/3/issuetype/10003",
-          "id": "10003",
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10007",
+          "id": "10007",
           "description": "",
-          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10003",
-          "name": "Subtask",
-          "subtask": true,
-          "avatarId": 10300,
-          "hierarchyLevel": -1
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10303?size=medium",
+          "name": "Bug",
+          "subtask": false,
+          "avatarId": 10303,
+          "hierarchyLevel": 0
+        },
+        {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10008",
+          "id": "10008",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+          "name": "Task",
+          "subtask": false,
+          "avatarId": 10318,
+          "hierarchyLevel": 0
         }
       ],
+      "assigneeType": "UNASSIGNED",
+      "versions": [],
+      "name": "TEST",
+      "roles": {
+        "atlassian-addons-project-access": "https://example.atlassian.net/rest/api/3/project/10036/role/10003",
+        "jira-guest-member": "https://example.atlassian.net/rest/api/3/project/10036/role/10009",
+        "Administrators": "https://example.atlassian.net/rest/api/3/project/10036/role/10002"
+      },
+      "avatarUrls": {
+        "48x48": "https://example.atlassian.net/avatar/48x48",
+        "24x24": "https://example.atlassian.net/avatar/24x24",
+        "16x16": "https://example.atlassian.net/avatar/16x16",
+        "32x32": "https://example.atlassian.net/avatar/32x32"
+      },
       "projectTypeKey": "software",
       "simplified": false,
       "style": "classic",
-      "isPrivate": false
+      "isPrivate": false,
+      "properties": {},
+      "entityId": "11f12a4d-dca6-46b1-9ee0-d4232caecb6f",
+      "uuid": "11f12a4d-dca6-46b1-9ee0-d4232caecb6f",
+      "isLiveTemplate": false
     }
   }
 }

@@ -23,7 +23,10 @@ def failing_rules(
     active = [attempt for attempt in snapshot.attempts if not attempt.state.is_terminal]
     sessions_running = len({attempt.session for attempt in active})
     project_stopped = (
-        snapshot.pause is not None or snapshot.kill_switch or not snapshot.preconditions.satisfied
+        snapshot.pause is not None
+        or snapshot.kill_switch
+        or not snapshot.preconditions.satisfied
+        or snapshot.degraded is not None
     )
     verdicts: dict[TicketKey, tuple[EligibilityRule, ...]] = {}
     for milestone in snapshot.milestones:

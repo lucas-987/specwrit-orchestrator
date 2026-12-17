@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,9 +12,11 @@ from orchestrator.core.ports.engine import (
     ContainerRole,
     ContainerSpec,
     EngineUnavailable,
+    ListedContainer,
     MaintenanceRun,
     Mount,
     NoSuchContainer,
+    RunnerExit,
     container_name,
 )
 from support.fakes import FakeEngine, Stopped
@@ -50,6 +52,28 @@ async def test_a_started_container_is_recorded_and_listed() -> None:
 
     assert engine.started == [runner]
     assert await engine.containers() == [container()]
+
+
+async def test_the_inventory_lists_a_started_container_with_its_image() -> None:
+    engine = FakeEngine()
+    await engine.start(spec(container(), image="agent-runner:2"))
+
+    assert await engine.inventory() == [
+        ListedContainer(container=container(), image="agent-runner:2")
+    ]
+
+
+async def test_a_container_left_by_an_earlier_daemon_is_listed_and_running() -> None:
+    engine = FakeEngine()
+
+    engine.leave(container(), image="agent-runner:2")
+
+    assert await engine.inventory() == [
+        ListedContainer(container=container(), image="agent-runner:2")
+    ]
+    assert await engine.containers() == [container()]
+    assert await engine.running(["runner-ALPHA-10"]) == frozenset({"runner-ALPHA-10"})
+    assert (engine.started, engine.calls) == ([], [])
 
 
 async def test_a_second_container_with_the_same_session_name_is_refused() -> None:
@@ -291,12 +315,91 @@ async def test_follow_and_wait_refuse_an_absent_container(call: str) -> None:
             await engine.wait(SessionId("ALPHA-10"), ContainerRole.RUNNER)
 
 
-@pytest.mark.parametrize("call", ["containers", "running"])
+@pytest.mark.parametrize("call", ["containers", "inventory", "running"])
 async def test_an_unreachable_engine_answers_no_read(call: str) -> None:
     engine = FakeEngine(unreachable=True, running_names={"egress-proxy"})
 
     with pytest.raises(EngineUnavailable):
         if call == "containers":
             await engine.containers()
+        elif call == "inventory":
+            await engine.inventory()
         else:
             await engine.running(["egress-proxy"])
+
+
+TIMED_OUTPUT = [
+    "2026-10-22T10:00:00.000100Z one",
+    "2026-10-22T10:00:01.200000Z two",
+    "2026-10-22T10:00:01.200000Z two again",
+    "2026-10-22T10:00:02.000000Z three",
+]
+
+
+async def followed(engine: FakeEngine, since: datetime | None) -> list[str]:
+    await engine.start(spec(container()))
+    seen: list[str] = []
+    await engine.follow(SessionId("ALPHA-10"), ContainerRole.RUNNER, seen.append, since)
+    return seen
+
+
+async def test_a_follow_with_no_start_hands_on_every_line() -> None:
+    assert await followed(FakeEngine(output=TIMED_OUTPUT), None) == TIMED_OUTPUT
+
+
+async def test_a_resumed_follow_hands_on_the_lines_written_after_the_instant() -> None:
+    since = datetime(2026, 10, 22, 10, 0, 1, 200000, tzinfo=UTC)
+
+    assert await followed(FakeEngine(output=TIMED_OUTPUT), since) == [TIMED_OUTPUT[3]]
+
+
+async def test_a_resumed_follow_reads_the_zone_of_the_line_timestamps() -> None:
+    engine = FakeEngine(output=["2026-10-22T12:00:00.000001+02:00 late"])
+
+    assert await followed(engine, datetime(2026, 10, 22, 10, 0, 0, tzinfo=UTC)) == [
+        "2026-10-22T12:00:00.000001+02:00 late"
+    ]
+
+
+async def test_a_resumed_follow_of_a_line_without_a_timestamp_is_refused() -> None:
+    engine = FakeEngine(output=["no timestamp here"])
+
+    with pytest.raises(ValueError, match="the output line 'no timestamp here' has no timestamp"):
+        await followed(engine, datetime(2026, 10, 22, 10, 0, 0, tzinfo=UTC))
+
+
+async def test_a_resumed_follow_of_an_absent_container_is_refused() -> None:
+    with pytest.raises(NoSuchContainer):
+        await FakeEngine().follow(
+            SessionId("ALPHA-10"),
+            ContainerRole.RUNNER,
+            lambda line: None,
+            datetime(2026, 10, 22, tzinfo=UTC),
+        )
+
+
+def runner_exit(session: str) -> RunnerExit:
+    return RunnerExit(session=SessionId(session), attempt=Attempt(1), project=ProjectId("alpha"))
+
+
+async def test_the_exit_events_are_handed_on_then_the_engine_stops_answering() -> None:
+    engine = FakeEngine(exit_events=[runner_exit("ALPHA-10"), runner_exit("ALPHA-11")])
+    seen: list[RunnerExit] = []
+
+    with pytest.raises(EngineUnavailable) as caught:
+        async for found in engine.exits():
+            seen.append(found)
+
+    assert seen == [runner_exit("ALPHA-10"), runner_exit("ALPHA-11")]
+    assert str(caught.value) == "the fake engine does not answer"
+
+
+async def test_an_unreachable_engine_hands_on_no_exit_event() -> None:
+    engine = FakeEngine(exit_events=[runner_exit("ALPHA-10")], unreachable=True)
+    seen: list[RunnerExit] = []
+
+    with pytest.raises(EngineUnavailable):
+        async for found in engine.exits():
+            seen.append(found)
+
+    assert seen == []

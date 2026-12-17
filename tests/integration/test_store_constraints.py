@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +74,21 @@ def transition(**overrides: Any) -> dict[str, Any]:
     return {**row, **overrides}
 
 
+def metrics(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {"attempt_id": "ABC-1-a1", "partial": 0}
+    return {**row, **overrides}
+
+
+def build(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "attempt_id": "ABC-1-a1",
+        "seq": 1,
+        "command": "make build",
+        "started_at": "2026-01-01T00:00:02Z",
+    }
+    return {**row, **overrides}
+
+
 def hold(**overrides: Any) -> dict[str, Any]:
     row: dict[str, Any] = {
         "ticket": "ABC-1",
@@ -122,6 +137,8 @@ def outbox(**overrides: Any) -> dict[str, Any]:
 def test_a_valid_row_of_each_table_is_accepted(conn: sqlite3.Connection) -> None:
     insert(conn, "attempt", attempt())
     insert(conn, "attempt_transition", transition())
+    insert(conn, "attempt_metrics", metrics())
+    insert(conn, "build_run", build())
     insert(conn, "ticket_hold", hold())
     insert(conn, "project_pause", pause())
     insert(conn, "flag", {"name": "kill_switch", "value_json": "true", "updated_at": "t"})
@@ -491,3 +508,194 @@ def test_schema_version_refuses_a_negative_version(conn: sqlite3.Connection) -> 
         conn.execute("UPDATE schema_version SET version = -1")
 
     assert str(raised.value) == "CHECK constraint failed: schema_version_not_negative"
+
+
+def test_a_metrics_row_with_nothing_measured_keeps_unknown_figures_null_and_takes_defaults(
+    conn: sqlite3.Connection,
+) -> None:
+    insert(conn, "attempt", attempt())
+
+    insert(conn, "attempt_metrics", metrics())
+
+    assert conn.execute("SELECT * FROM attempt_metrics").fetchall() == [
+        ("ABC-1-a1", 0, None, None, None, None, None, None, None, None, None, None, None,
+         "{}", "{}", 0, 1)
+    ]  # fmt: skip
+
+
+def test_a_build_without_result_keeps_its_duration_and_success_null(
+    conn: sqlite3.Connection,
+) -> None:
+    insert(conn, "attempt", attempt())
+
+    insert(conn, "build_run", build())
+
+    assert conn.execute("SELECT * FROM build_run").fetchall() == [
+        ("ABC-1-a1", 1, "make build", "2026-01-01T00:00:02Z", None, None)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"partial": 2}, "CHECK constraint failed: metrics_partial_is_boolean"),
+        ({"partial": None}, "NOT NULL constraint failed: attempt_metrics.partial"),
+        ({"queue_wait_s": -0.5}, "CHECK constraint failed: metrics_queue_wait_not_negative"),
+        (
+            {"prepare_duration_s": -0.5},
+            "CHECK constraint failed: metrics_prepare_duration_not_negative",
+        ),
+        (
+            {"sidecar_ready_duration_s": -0.5},
+            "CHECK constraint failed: metrics_sidecar_ready_duration_not_negative",
+        ),
+        ({"wall_time_s": -0.5}, "CHECK constraint failed: metrics_wall_time_not_negative"),
+        ({"api_time_s": -0.5}, "CHECK constraint failed: metrics_api_time_not_negative"),
+        ({"input_tokens": -1}, "CHECK constraint failed: metrics_input_tokens_not_negative"),
+        ({"output_tokens": -1}, "CHECK constraint failed: metrics_output_tokens_not_negative"),
+        (
+            {"cache_read_tokens": -1},
+            "CHECK constraint failed: metrics_cache_read_tokens_not_negative",
+        ),
+        (
+            {"cache_creation_tokens": -1},
+            "CHECK constraint failed: metrics_cache_creation_tokens_not_negative",
+        ),
+        ({"turns": -1}, "CHECK constraint failed: metrics_turns_not_negative"),
+        ({"cost": -0.01}, "CHECK constraint failed: metrics_cost_not_negative"),
+        ({"skipped_lines": -1}, "CHECK constraint failed: metrics_skipped_lines_not_negative"),
+        ({"skipped_lines": None}, "NOT NULL constraint failed: attempt_metrics.skipped_lines"),
+        ({"tool_calls_json": "[]"}, "CHECK constraint failed: metrics_tool_calls_is_object"),
+        ({"tool_calls_json": "{"}, "CHECK constraint failed: metrics_tool_calls_is_object"),
+        (
+            {"usage_windows_json": "not json"},
+            "CHECK constraint failed: metrics_usage_windows_is_object",
+        ),
+        (
+            {"usage_windows_json": "[1]"},
+            "CHECK constraint failed: metrics_usage_windows_is_object",
+        ),
+    ],
+    ids=[
+        "partial-2",
+        "partial-null",
+        "queue-wait-negative",
+        "prepare-negative",
+        "sidecar-ready-negative",
+        "wall-time-negative",
+        "api-time-negative",
+        "input-tokens-negative",
+        "output-tokens-negative",
+        "cache-read-negative",
+        "cache-creation-negative",
+        "turns-negative",
+        "cost-negative",
+        "skipped-lines-negative",
+        "skipped-lines-null",
+        "tool-calls-array",
+        "tool-calls-not-json",
+        "usage-windows-not-json",
+        "usage-windows-array",
+    ],
+)
+def test_attempt_metrics_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
+    insert(conn, "attempt", attempt())
+
+    refused(conn, "attempt_metrics", metrics(**overrides), message)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"queue_wait_s": 0, "prepare_duration_s": 0, "sidecar_ready_duration_s": 0},
+        {"wall_time_s": 0, "api_time_s": 0, "cost": 0},
+        {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "turns": 0},
+        {"cache_creation_tokens": 0, "skipped_lines": 0, "partial": 1},
+    ],
+    ids=["queue-prepare-sidecar", "wall-api-cost", "tokens-turns", "cache-creation-skipped"],
+)
+def test_attempt_metrics_accepts_zero_figures(
+    conn: sqlite3.Connection, overrides: dict[str, Any]
+) -> None:
+    insert(conn, "attempt", attempt())
+
+    insert(conn, "attempt_metrics", metrics(**overrides))
+
+
+def test_metrics_of_an_unknown_attempt_are_refused_by_the_foreign_key(
+    conn: sqlite3.Connection,
+) -> None:
+    refused(conn, "attempt_metrics", metrics(), "FOREIGN KEY constraint failed")
+
+
+def test_an_attempt_has_one_metrics_row(conn: sqlite3.Connection) -> None:
+    insert(conn, "attempt", attempt())
+    insert(conn, "attempt_metrics", metrics())
+
+    refused(
+        conn,
+        "attempt_metrics",
+        metrics(),
+        "UNIQUE constraint failed: attempt_metrics.attempt_id",
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"seq": 0}, "CHECK constraint failed: build_seq_from_one"),
+        ({"succeeded": 2}, "CHECK constraint failed: build_succeeded_is_boolean"),
+        ({"duration_s": -1.0}, "CHECK constraint failed: build_duration_not_negative"),
+        ({"command": None}, "NOT NULL constraint failed: build_run.command"),
+        ({"started_at": None}, "NOT NULL constraint failed: build_run.started_at"),
+    ],
+    ids=["seq-0", "succeeded-2", "duration-negative", "command-null", "started-at-null"],
+)
+def test_build_run_refuses(
+    conn: sqlite3.Connection, overrides: dict[str, Any], message: str
+) -> None:
+    insert(conn, "attempt", attempt())
+
+    refused(conn, "build_run", build(**overrides), message)
+
+
+def test_a_build_number_is_unique_within_its_attempt(conn: sqlite3.Connection) -> None:
+    insert(conn, "attempt", attempt())
+    insert(conn, "build_run", build())
+
+    refused(
+        conn,
+        "build_run",
+        build(command="make test"),
+        "UNIQUE constraint failed: build_run.attempt_id, build_run.seq",
+    )
+
+
+def test_a_build_of_an_unknown_attempt_is_refused_by_the_foreign_key(
+    conn: sqlite3.Connection,
+) -> None:
+    refused(conn, "build_run", build(), "FOREIGN KEY constraint failed")
+
+
+def test_a_build_with_a_result_is_accepted(conn: sqlite3.Connection) -> None:
+    insert(conn, "attempt", attempt())
+
+    insert(conn, "build_run", build(duration_s=0, succeeded=0))
+    insert(conn, "build_run", build(seq=2, duration_s=12.5, succeeded=1))
+
+
+@pytest.mark.parametrize(
+    ("table", "row"), [("attempt_metrics", metrics), ("build_run", build)], ids=["metrics", "build"]
+)
+def test_an_attempt_with_metrics_or_builds_cannot_be_deleted(
+    conn: sqlite3.Connection, table: str, row: Callable[[], dict[str, Any]]
+) -> None:
+    insert(conn, "attempt", attempt())
+    insert(conn, table, row())
+
+    with pytest.raises(sqlite3.IntegrityError) as raised:
+        conn.execute("DELETE FROM attempt")
+
+    assert str(raised.value) == "FOREIGN KEY constraint failed"

@@ -1,0 +1,872 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucas-987/specwrit-orchestrator/log-event.schema.json",
+  "title": "Orchestrator log event",
+  "description": "One line of the orchestrator log: a JSON object on standard output.",
+  "type": "object",
+  "properties": {
+    "ts": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "description": "RFC 3339 timestamp, UTC."
+    },
+    "level": {
+      "enum": [
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "critical"
+      ]
+    },
+    "event": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "description": "Event name of the catalogue; log for a record that names none."
+    },
+    "msg": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "milestone": {
+      "type": "string"
+    },
+    "ticket": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "attempt": {
+      "type": [
+        "integer",
+        "string"
+      ]
+    },
+    "decision_id": {
+      "type": "string"
+    },
+    "rule": {
+      "type": "string"
+    },
+    "duration_ms": {
+      "type": "number"
+    },
+    "error": {
+      "type": "string"
+    },
+    "exception": {
+      "type": "string",
+      "description": "Traceback of the record's exception."
+    },
+    "stack_info": {
+      "type": "string"
+    },
+    "args": {
+      "type": ["array", "object"],
+      "description": "Arguments of a message whose format is malformed: a list, or a mapping."
+    }
+  },
+  "required": [
+    "ts",
+    "level",
+    "event",
+    "msg"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "config.reloaded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "changes": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "changes"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "config.refused"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "problems": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "problems"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "config.pending_restart"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "keys": {
+            "type": "array"
+          },
+          "changes": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys",
+          "changes"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "decision.made"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "rule",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "session.transition"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "session",
+          "attempt",
+          "from",
+          "to",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "ticket.transitioned"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "transition": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "ticket",
+          "transition",
+          "from",
+          "to"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "ticket.held"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "hold": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "ticket",
+          "hold"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "ticket.released"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "ticket"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "project.paused"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "until"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "project.resumed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "project.degraded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "tracker_unreachable",
+              "codehost_unreachable",
+              "mapping_invalid",
+              "reconcile_abandoned"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "project.recovered"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "tracker_unreachable",
+              "codehost_unreachable",
+              "mapping_invalid",
+              "reconcile_abandoned"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "adapter.call_failed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "peer": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "peer",
+          "attempt",
+          "status",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "breaker.opened"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "peer": {
+            "type": "string"
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "cooldown_s": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "peer",
+          "failures",
+          "cooldown_s"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "breaker.closed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "peer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "peer"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tracker.action_pending"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "session",
+          "attempt",
+          "ticket",
+          "error"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tracker.action_superseded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "transition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "session",
+          "attempt",
+          "ticket",
+          "transition",
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tracker.action_dropped"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "refusals": {
+            "type": "integer"
+          },
+          "last_refusal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "issue",
+          "kind",
+          "refusals",
+          "last_refusal"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "daemon.started"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "projects"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "daemon.stopping"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "config.loaded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "file": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "config.reload_unchecked"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "reconcile.started"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "reconcile.finished"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "decision_id": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "integer"
+          },
+          "phase": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "project",
+          "decision_id",
+          "actions",
+          "phase",
+          "dry_run",
+          "duration_ms"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "reconcile.failed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "error"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "reconcile.abandoned"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "observing",
+              "acting"
+            ]
+          },
+          "duration_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "project",
+          "stage",
+          "duration_ms"
+        ]
+      }
+    }
+  ]
+}

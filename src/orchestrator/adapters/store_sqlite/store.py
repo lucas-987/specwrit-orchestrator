@@ -6,7 +6,7 @@ and times are not: they are built from validated values and never carry free tex
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from typing import Any
@@ -31,7 +31,12 @@ from orchestrator.core.model.attempts import (
     TicketSituation,
 )
 from orchestrator.core.model.decision import Decision, MilestonePhase, Severity
-from orchestrator.core.model.output import ParsedOutput
+from orchestrator.core.model.metrics import (
+    AttemptMetrics,
+    AttemptWithMetrics,
+    BuildRun,
+)
+from orchestrator.core.model.output import ParsedOutput, UsageLimitNotice, UsageWindow
 from orchestrator.core.model.snapshot import Hold, HoldReason, Pause, PauseCause
 from orchestrator.core.model.tracker_actions import PostComment, TrackerAction
 from orchestrator.core.model.values import Attempt, Milestone, ProjectId, SessionId, TicketKey
@@ -61,12 +66,13 @@ INSERT INTO attempt (
     id, session, attempt, project, milestone, ticket, situation, profile, image, argv_json,
     state, outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
     pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
-    exit_code, container_id, sidecar_id, final_message
+    exit_code, container_id, sidecar_id, final_message, usage_limit_message, usage_limit_reset_at
 ) VALUES (
     :id, :session, :attempt, :project, :milestone, :ticket, :situation, :profile, :image,
     :argv_json, :state, :outcome_reason, :request_state_entered_at, :moved_state_entered_at,
     :stop_cause, :pending_tracker_actions_json, :counts_against_budget, :requested_at,
-    :started_at, :ended_at, :exit_code, :container_id, :sidecar_id, :final_message
+    :started_at, :ended_at, :exit_code, :container_id, :sidecar_id, :final_message,
+    :usage_limit_message, :usage_limit_reset_at
 )
 ON CONFLICT (id) DO UPDATE SET
     project = excluded.project, milestone = excluded.milestone, ticket = excluded.ticket,
@@ -81,15 +87,44 @@ ON CONFLICT (id) DO UPDATE SET
     requested_at = excluded.requested_at, started_at = excluded.started_at,
     ended_at = excluded.ended_at, exit_code = excluded.exit_code,
     container_id = excluded.container_id, sidecar_id = excluded.sidecar_id,
-    final_message = excluded.final_message
+    final_message = excluded.final_message,
+    usage_limit_message = excluded.usage_limit_message,
+    usage_limit_reset_at = excluded.usage_limit_reset_at
 """
 
 _ATTEMPT_COLUMNS = """
     session, attempt, milestone, ticket, situation, profile, image, argv_json, state,
     outcome_reason, request_state_entered_at, moved_state_entered_at, stop_cause,
     pending_tracker_actions_json, counts_against_budget, requested_at, started_at, ended_at,
-    exit_code, container_id, sidecar_id, final_message
+    exit_code, container_id, sidecar_id, final_message, usage_limit_message,
+    usage_limit_reset_at
 """
+
+# The width is the number of columns of `_ATTEMPT_COLUMNS` (no comma inside a column): the metrics
+# columns follow it in the joined read, so a column added there moves the split.
+_ATTEMPT_WIDTH = len(_ATTEMPT_COLUMNS.split(","))
+
+_METRICS_FIGURES = (
+    "queue_wait_s", "prepare_duration_s", "sidecar_ready_duration_s", "wall_time_s",
+    "api_time_s", "input_tokens", "output_tokens", "cache_read_tokens",
+    "cache_creation_tokens", "turns", "cost",
+)  # fmt: skip
+
+_INSERT_METRICS = f"""
+INSERT INTO attempt_metrics (
+    attempt_id, partial, {", ".join(_METRICS_FIGURES)}, tool_calls_json, usage_windows_json,
+    skipped_lines, builds_known
+) VALUES (
+    :attempt_id, :partial, {", ".join(f":{name}" for name in _METRICS_FIGURES)},
+    :tool_calls_json, :usage_windows_json, :skipped_lines, :builds_known
+)
+"""
+
+_METRICS_COLUMNS = (
+    f"attempt_metrics.partial, {', '.join(f'attempt_metrics.{n}' for n in _METRICS_FIGURES)},"
+    " attempt_metrics.tool_calls_json, attempt_metrics.usage_windows_json,"
+    " attempt_metrics.skipped_lines, attempt_metrics.builds_known"
+)
 
 _OUTBOX_COLUMNS = (
     "id, event, subject, severity, payload_json, created_at, sent_at, attempts, last_error"
@@ -146,15 +181,29 @@ class SqliteStore(Store):
                 self._check_milestone_free(project, record)
             self._conn.execute(_UPSERT_ATTEMPT, values)
 
+    def save_rebuilt_attempt(self, project: ProjectId, record: AttemptRecord) -> None:
+        values = self._attempt_values(project, record)
+        with self._write():
+            last = self._last_attempt(record)
+            if record.attempt.number <= last:
+                raise AttemptRefused(record.session, record.attempt, f"the last attempt is {last}")
+            if not record.state.is_terminal:
+                self._check_milestone_free(project, record)
+            self._conn.execute(_UPSERT_ATTEMPT, values)
+
     def _check_number(self, record: AttemptRecord) -> None:
         if self._conn.execute("SELECT 1 FROM attempt WHERE id = ?", (record.id,)).fetchone():
             return
+        last = self._last_attempt(record)
+        if record.attempt.number != last + 1:
+            raise AttemptRefused(record.session, record.attempt, f"the next attempt is {last + 1}")
+
+    def _last_attempt(self, record: AttemptRecord) -> int:
         (last,) = self._conn.execute(
             "SELECT COALESCE(MAX(attempt), 0) FROM attempt WHERE session = ?",
             (str(record.session),),
         ).fetchone()
-        if record.attempt.number != last + 1:
-            raise AttemptRefused(record.session, record.attempt, f"the next attempt is {last + 1}")
+        return int(last)
 
     def _check_milestone_free(self, project: ProjectId, record: AttemptRecord) -> None:
         terminal = ", ".join(f"'{state.value}'" for state in AttemptState if state.is_terminal)
@@ -172,7 +221,9 @@ class SqliteStore(Store):
 
     def _attempt_values(self, project: ProjectId, record: AttemptRecord) -> dict[str, Any]:
         ticket = record.ticket if isinstance(record, TicketAttempt) else None
-        final_message = None if record.output is None else record.output.final_message
+        output = record.output
+        final_message = None if output is None else output.final_message
+        notice = None if output is None else output.usage_limit
         return {
             "id": record.id,
             "session": str(record.session),
@@ -200,6 +251,8 @@ class SqliteStore(Store):
             "container_id": record.container_id,
             "sidecar_id": record.sidecar_id,
             "final_message": self._optional_text(final_message),
+            "usage_limit_message": None if notice is None else self._text(notice.message),
+            "usage_limit_reset_at": None if notice is None else optional_time_text(notice.reset_at),
         }
 
     def remove_pending(self, session: SessionId, attempt: Attempt, action: TrackerAction) -> None:
@@ -296,6 +349,103 @@ class SqliteStore(Store):
             for attempt_id, seq, from_state, to_state, at, reason in rows
         )
 
+    # Metrics
+
+    def save_metrics(self, session: SessionId, attempt: Attempt, metrics: AttemptMetrics) -> None:
+        attempt_id = f"{session}-a{attempt}"
+        values = {name: getattr(metrics, name) for name in _METRICS_FIGURES} | {
+            "attempt_id": attempt_id,
+            "partial": int(metrics.partial),
+            "tool_calls_json": self._json(dict(metrics.tool_calls)),
+            "usage_windows_json": self._json(
+                {
+                    window: {
+                        "utilization": usage.utilization,
+                        "resets_at": time_text(usage.resets_at),
+                    }
+                    for window, usage in metrics.usage_windows.items()
+                }
+            ),
+            "skipped_lines": metrics.skipped_lines,
+            "builds_known": int(metrics.builds is not None),
+        }
+        with self._write():
+            if not self._conn.execute(
+                "SELECT 1 FROM attempt WHERE id = ?", (attempt_id,)
+            ).fetchone():
+                raise NoSuchAttempt(session, attempt)
+            self._conn.execute("DELETE FROM build_run WHERE attempt_id = ?", (attempt_id,))
+            self._conn.execute("DELETE FROM attempt_metrics WHERE attempt_id = ?", (attempt_id,))
+            self._conn.execute(_INSERT_METRICS, values)
+            for build in metrics.builds or ():
+                self._conn.execute(
+                    "INSERT INTO build_run (attempt_id, seq, command, started_at, duration_s,"
+                    " succeeded) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        attempt_id,
+                        build.seq,
+                        self._text(build.command),
+                        time_text(build.started_at),
+                        build.duration_s,
+                        None if build.succeeded is None else int(build.succeeded),
+                    ),
+                )
+
+    def metrics_of_ticket(self, ticket: TicketKey) -> tuple[AttemptWithMetrics, ...]:
+        return self._metrics_where("attempt.ticket = ?", (str(ticket),))
+
+    def metrics_of_milestone(
+        self, project: ProjectId, milestone: Milestone
+    ) -> tuple[AttemptWithMetrics, ...]:
+        return self._metrics_where(
+            "attempt.project = ? AND attempt.milestone = ?", (str(project), str(milestone))
+        )
+
+    def metrics_between(
+        self, project: ProjectId, start: datetime, end: datetime
+    ) -> tuple[AttemptWithMetrics, ...]:
+        # The times are text, whose order is not the order of instants when a fraction of a
+        # second is present on one side only: the bounds are compared as datetimes.
+        return tuple(
+            found
+            for found in self._metrics_where("attempt.project = ?", (str(project),))
+            if start <= found.attempt.requested_at < end
+        )
+
+    def _metrics_where(
+        self, condition: str, parameters: tuple[str, ...]
+    ) -> tuple[AttemptWithMetrics, ...]:
+        rows = self._conn.execute(
+            f"SELECT {_ATTEMPT_COLUMNS}, {_METRICS_COLUMNS} FROM attempt"
+            " LEFT JOIN attempt_metrics ON attempt_metrics.attempt_id = attempt.id"
+            f" WHERE {condition} ORDER BY attempt.rowid",
+            parameters,
+        ).fetchall()
+        found = []
+        for row in rows:
+            # One query of builds per attempt: v0.1 volumes are small, a batch is not worth it yet.
+            record = _attempt_record(row[:_ATTEMPT_WIDTH])
+            if row[_ATTEMPT_WIDTH] is None:
+                found.append(
+                    AttemptWithMetrics(
+                        attempt=record,
+                        metrics=AttemptMetrics(partial=False, builds=None),
+                        reported=False,
+                    )
+                )
+                continue
+            builds = self._conn.execute(
+                "SELECT seq, command, started_at, duration_s, succeeded FROM build_run"
+                " WHERE attempt_id = ? ORDER BY seq",
+                (record.id,),
+            ).fetchall()
+            found.append(
+                AttemptWithMetrics(
+                    attempt=record, metrics=_attempt_metrics(row[_ATTEMPT_WIDTH:], builds)
+                )
+            )
+        return tuple(found)
+
     # Holds, pauses, kill switch
 
     def holds(self, project: ProjectId) -> tuple[Hold, ...]:
@@ -332,6 +482,20 @@ class SqliteStore(Store):
 
     def release_hold(self, ticket: TicketKey) -> None:
         self._conn.execute("DELETE FROM ticket_hold WHERE ticket = ?", (str(ticket),))
+
+    def releases(self, project: ProjectId) -> Mapping[TicketKey, datetime]:
+        rows = self._conn.execute(
+            "SELECT ticket, released_at FROM ticket_release WHERE project = ?", (str(project),)
+        ).fetchall()
+        return {TicketKey(ticket): read_time(released_at) for ticket, released_at in rows}
+
+    def put_release(self, project: ProjectId, ticket: TicketKey, released_at: datetime) -> None:
+        self._conn.execute(
+            "INSERT INTO ticket_release (ticket, project, released_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (ticket) DO UPDATE SET project = excluded.project,"
+            " released_at = excluded.released_at",
+            (str(ticket), str(project), time_text(released_at)),
+        )
 
     def pause(self, project: ProjectId) -> Pause | None:
         row = self._conn.execute(
@@ -475,6 +639,7 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
         session, number, milestone, ticket, situation, profile, image, argv_json, state,
         outcome_reason, request_entered, moved_entered, stop_cause, pending_json, counts,
         requested_at, started_at, ended_at, exit_code, container_id, sidecar_id, final_message,
+        limit_message, limit_reset_at,
     ) = row  # fmt: skip
     common: dict[str, Any] = {
         "session": SessionId(session),
@@ -497,13 +662,54 @@ def _attempt_record(row: tuple[Any, ...]) -> AttemptRecord:
         "exit_code": exit_code,
         "container_id": container_id,
         "sidecar_id": sidecar_id,
-        "output": None if final_message is None else ParsedOutput(final_message=final_message),
+        "output": _stored_output(final_message, limit_message, limit_reset_at),
         "stop_cause": None if stop_cause is None else StopCause(stop_cause),
     }
     if situation == Situation.PUBLISH_MILESTONE.value:
         return PublishingAttempt(**common)
     return TicketAttempt(
         **common, ticket=TicketKey(ticket), situation=_TICKET_SITUATIONS[situation]
+    )
+
+
+def _stored_output(
+    final_message: str | None, limit_message: str | None, limit_reset_at: str | None
+) -> ParsedOutput | None:
+    if final_message is None and limit_message is None:
+        return None
+    notice = (
+        None
+        if limit_message is None
+        else UsageLimitNotice(message=limit_message, reset_at=optional_time(limit_reset_at))
+    )
+    return ParsedOutput(final_message=final_message, usage_limit=notice)
+
+
+def _attempt_metrics(row: tuple[Any, ...], builds: list[tuple[Any, ...]]) -> AttemptMetrics:
+    partial, *figures, tool_calls_json, usage_windows_json, skipped_lines, builds_known = row
+    return AttemptMetrics(
+        partial=bool(partial),
+        **dict(zip(_METRICS_FIGURES, figures, strict=True)),
+        tool_calls=json.loads(tool_calls_json),
+        usage_windows={
+            window: UsageWindow(
+                utilization=usage["utilization"], resets_at=read_time(usage["resets_at"])
+            )
+            for window, usage in json.loads(usage_windows_json).items()
+        },
+        skipped_lines=skipped_lines,
+        builds=None
+        if not builds_known
+        else tuple(
+            BuildRun(
+                seq=seq,
+                command=command,
+                started_at=read_time(started_at),
+                duration_s=duration,
+                succeeded=None if succeeded is None else bool(succeeded),
+            )
+            for seq, command, started_at, duration, succeeded in builds
+        ),
     )
 
 

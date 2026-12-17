@@ -3,86 +3,37 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation, StopCause
+from orchestrator.core.model.attempts import AttemptState, StopCause
+from orchestrator.core.model.output import ParsedOutput
 from orchestrator.core.model.values import Attempt
 from orchestrator.core.ports.engine import (
-    Container,
     ContainerRole,
-    ContainerSpec,
     EngineUnavailable,
     NoSuchContainer,
 )
 from orchestrator.core.ports.store import AttemptTransition, NoSuchAttempt
+from orchestrator.parsers import ParserSettings
 from orchestrator.redaction import Redactor
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.files import SessionFiles
+from support.collecting import (
+    DIRECTORY,
+    GRACE,
+    LATER,
+    NO_REDACTION,
+    PLAIN,
+    THREE_LINES,
+    a_session,
+)
 from support.fakes import FakeClock, FakeEngine, FakeStore, Stopped
-from support.records import ALPHA, NOW, SESSION, record
+from support.records import ALPHA, NOW, SESSION
 
-GRACE = timedelta(seconds=30)
-LATER = datetime(2026, 10, 15, 14, 30, tzinfo=UTC)
 SECRET = "s3cret-token"
-NO_REDACTION = Redactor(frozenset(), ())
-DIRECTORY = Path("sessions") / "ALPHA-10-a1"
-THREE_LINES = [
-    "2026-10-15T14:00:00.000000001Z line one",
-    "2026-10-15T14:00:01.000000002Z line two",
-    "2026-10-15T14:00:02.000000003Z line three",
-]
-
-
-def spec_of(role: ContainerRole) -> ContainerSpec:
-    return ContainerSpec(
-        container=Container(
-            session=SESSION,
-            attempt=Attempt(1),
-            project=ALPHA,
-            situation=Situation.START_TICKET,
-            role=role,
-        ),
-        image="agent-runner",
-        argv=("claude", "-p"),
-    )
-
-
-@dataclass
-class Setup:
-    engine: FakeEngine
-    store: FakeStore
-    state_dir: Path
-    collector: SessionCollector
-    running: AttemptRecord
-
-    async def collect(self) -> AttemptRecord:
-        return await self.collector.collect(ALPHA, self.running)
-
-    def read(self, name: str) -> str:
-        return (self.state_dir / DIRECTORY / name).read_text()
-
-
-async def a_session(
-    tmp_path: Path,
-    engine: FakeEngine | None = None,
-    sidecar: bool = True,
-    redactor: Redactor = NO_REDACTION,
-) -> Setup:
-    engine = engine or FakeEngine(output=THREE_LINES)
-    store = FakeStore()
-    running = record(state=AttemptState.RUNNING)
-    store.save_attempt(ALPHA, running)
-    store.record_transition(SESSION, Attempt(1), AttemptState.RUNNING, NOW, "runner started")
-    if sidecar:
-        await engine.start(spec_of(ContainerRole.SIDECAR))
-    await engine.start(spec_of(ContainerRole.RUNNER))
-    collector = SessionCollector(
-        engine, store, FakeClock(LATER), SessionFiles(tmp_path, redactor), stop_grace=GRACE
-    )
-    return Setup(engine, store, tmp_path, collector, running)
 
 
 async def test_the_output_and_the_exit_code_are_kept(tmp_path: Path) -> None:
@@ -92,6 +43,32 @@ async def test_the_output_and_the_exit_code_are_kept(tmp_path: Path) -> None:
 
     assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
     assert session.read("exit") == "3\n"
+
+
+async def test_a_collection_that_resumes_keeps_each_line_once_and_misses_none(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(tmp_path, FakeEngine(output=THREE_LINES))
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / DIRECTORY / "output.log").write_text(
+        "".join(f"{line}\n" for line in THREE_LINES[:2])
+    )
+
+    await session.collect()
+
+    assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
+
+
+async def test_a_collection_that_resumes_after_the_whole_output_adds_nothing(
+    tmp_path: Path,
+) -> None:
+    session = await a_session(tmp_path, FakeEngine(output=THREE_LINES))
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / DIRECTORY / "output.log").write_text("".join(f"{line}\n" for line in THREE_LINES))
+
+    await session.collect()
+
+    assert session.read("output.log") == "".join(f"{line}\n" for line in THREE_LINES)
 
 
 async def test_a_runner_that_printed_nothing_leaves_an_empty_output_and_its_exit_code(
@@ -112,7 +89,11 @@ async def test_the_attempt_moves_to_collecting_with_its_exit_code_and_end_time(
     collected = await session.collect()
 
     expected = dataclasses.replace(
-        session.running, state=AttemptState.COLLECTING, exit_code=3, ended_at=LATER
+        session.running,
+        state=AttemptState.COLLECTING,
+        exit_code=3,
+        ended_at=LATER,
+        output=ParsedOutput(builds=None),
     )
     assert collected == expected
     assert session.store.attempts(ALPHA) == (expected,)
@@ -152,6 +133,7 @@ async def test_a_stop_cause_written_since_the_follow_began_is_kept_when_the_atte
         exit_code=0,
         ended_at=LATER,
         stop_cause=StopCause.TIMEOUT,
+        output=ParsedOutput(builds=None),
     )
     assert collected == expected
     assert session.store.attempts(ALPHA) == (expected,)
@@ -166,6 +148,8 @@ async def test_an_attempt_the_store_does_not_hold_is_not_collected(tmp_path: Pat
         FakeClock(LATER),
         SessionFiles(tmp_path, NO_REDACTION),
         stop_grace=GRACE,
+        profiles=PLAIN,
+        parser_settings=ParserSettings(),
     )
 
     with pytest.raises(NoSuchAttempt) as refused:
@@ -241,7 +225,9 @@ async def test_a_secret_in_the_output_and_in_the_meta_is_written_redacted(
         ALPHA, dataclasses.replace(session.running, argv=("run", f"--token={SECRET}"))
     )
 
-    await session.collector.collect(ALPHA, session.store.attempts(ALPHA)[0])
+    await session.collector.collect(
+        ALPHA, session.store.attempts(ALPHA)[0], sidecar_ready_duration=None
+    )
 
     assert session.read("output.log") == "2026-10-15T14:00:00Z key [redacted]\n"
     assert json.loads(session.read("meta.json"))["argv"] == ["run", "--token=[redacted]"]
@@ -252,7 +238,11 @@ class FollowCutShort(FakeEngine):
     """The engine stops answering after the first line."""
 
     async def follow(
-        self, session: object, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: object,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None:
         on_line(self.output[0])
         raise EngineUnavailable("the engine went away")
@@ -289,7 +279,11 @@ async def test_a_runner_that_cannot_be_removed_still_has_the_sidecar_stopped(
 
     assert session.store.attempts(ALPHA) == (
         dataclasses.replace(
-            session.running, state=AttemptState.COLLECTING, exit_code=0, ended_at=LATER
+            session.running,
+            state=AttemptState.COLLECTING,
+            exit_code=0,
+            ended_at=LATER,
+            output=ParsedOutput(builds=None),
         ),
     )
     assert session.read("exit") == "0\n"
@@ -333,7 +327,7 @@ async def test_the_second_error_dropped_when_both_removals_fail_is_logged(
         "collection.removal_failed",
         "ALPHA-10",
     )
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert (record.exc_info[0], str(record.exc_info[1])) == (
         EngineUnavailable,
         "sidecar stop failed",

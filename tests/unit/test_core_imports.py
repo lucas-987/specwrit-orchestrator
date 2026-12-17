@@ -10,6 +10,7 @@ CORE = Path(orchestrator.core.__file__).parent
 # What each package of the core may import from the others: the model is the vocabulary
 # everything else is written in, and only the rules use the session's parsing and templates.
 LAYERS = {
+    "metrics": {"model", "metrics"},
     "model": {"model"},
     "ports": {"model", "ports"},
     "session": {"model", "session"},

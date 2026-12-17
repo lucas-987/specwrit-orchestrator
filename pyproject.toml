@@ -10,9 +10,13 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
-    "aiohttp>=3.9",
+    "aiohttp==3.14.5",
     "jsonschema>=4.18",
+    "openapi-core==0.23.1",
     "pydantic>=2.7",
+    "PyYAML>=6.0",
+    "sdnotify>=0.3.2",
+    "structlog==26.1.0",
 ]
 
 [project.scripts]
@@ -26,9 +30,10 @@ dev = [
     "pytest-timeout",
     "hypothesis",
     "ruff",
-    "mypy",
+    "mypy==2.5.0",
     "mutmut",
     "types-jsonschema",
+    "types-PyYAML",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -49,6 +54,11 @@ strict = true
 files = ["src", "tests", "scripts"]
 mypy_path = ["src", "tests"]
 exclude = ["^mutants/"]
+
+# sdnotify ships neither stubs nor a py.typed marker.
+[[tool.mypy.overrides]]
+module = ["sdnotify"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -86,6 +96,7 @@ skip_covered = true
 "src/orchestrator/observation/" = 97
 "src/orchestrator/execution/" = 97
 "src/orchestrator/reconcile/" = 97
+"src/orchestrator/api/" = 97
 
 # Mutation testing of the decision core, the configuration and the session starter. mutmut only
 # copies the paths it mutates, so everything they import must be listed in also_copy.
@@ -97,6 +108,8 @@ source_paths = [
     "src/orchestrator/observation",
     "src/orchestrator/execution",
     "src/orchestrator/reconcile",
+    "src/orchestrator/daemon",
+    "src/orchestrator/api",
 ]
 also_copy = [
     "docs-example.toml",
@@ -105,6 +118,8 @@ also_copy = [
     "src/orchestrator/adapters",
     "src/orchestrator/cli.py",
     "src/orchestrator/exit_codes.py",
+    "src/orchestrator/logs",
+    "src/orchestrator/parsers",
     "src/orchestrator/redaction.py",
     "src/orchestrator/runtime",
     "src/orchestrator/__main__.py",

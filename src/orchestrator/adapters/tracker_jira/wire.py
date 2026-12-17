@@ -109,6 +109,8 @@ class OfferedTransitions(Wire):
 
 class HistoryItem(Wire):
     field: str
+    from_string: str | None = Field(None, alias="fromString")
+    to_string: str | None = Field(None, alias="toString")
 
 
 class History(Wire):

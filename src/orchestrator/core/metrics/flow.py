@@ -1,0 +1,35 @@
+"""The flow metrics of a ticket, read from the states it entered, oldest first."""
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from orchestrator.core.model.tracker_actions import StatusEntry
+from orchestrator.core.model.workflow import WorkflowState
+
+
+def first_entry(history: Sequence[StatusEntry], state: WorkflowState) -> datetime | None:
+    return next((entry.entered_at for entry in history if entry.state is state), None)
+
+
+def lead_time(history: Sequence[StatusEntry]) -> timedelta | None:
+    """From the first entry into `ready_to_pick` to the first entry into `awaiting_review`;
+    None when the ticket never entered one of them."""
+    ready = first_entry(history, WorkflowState.READY_TO_PICK)
+    submitted = first_entry(history, WorkflowState.AWAITING_REVIEW)
+    if ready is None or submitted is None:
+        return None
+    return submitted - ready
+
+
+def needs_human_time(history: Sequence[StatusEntry], *, now: datetime) -> timedelta:
+    """The time spent in `needs_human` over all the stays; a stay still open counts up to `now`."""
+    total = timedelta(0)
+    for index, entry in enumerate(history):
+        if entry.state is WorkflowState.NEEDS_HUMAN:
+            left = history[index + 1].entered_at if index + 1 < len(history) else now
+            total += left - entry.entered_at
+    return total
+
+
+def review_rounds(history: Sequence[StatusEntry]) -> int:
+    return sum(1 for entry in history if entry.state is WorkflowState.CHANGES_TO_ADDRESS)

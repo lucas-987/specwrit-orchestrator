@@ -1,6 +1,7 @@
+import asyncio
 import dataclasses
 import tomllib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ from support import github_connect
 from support.fakes.misc import FakeClock
 from support.jira_connect import ENVIRON, Connect, Connected
 from support.jira_replay import Exchange, JiraReplay
+from support.json_log import remove_json_logging
 
 pytest_plugins = ["pytester"]
 
@@ -68,6 +70,12 @@ resume_ticket = "work"
 address_review = "work"
 publish_milestone = "work"
 """
+
+
+@pytest.fixture(autouse=True)
+def _no_json_logging_left() -> Iterator[None]:
+    yield
+    remove_json_logging()
 
 
 @pytest.fixture
@@ -205,3 +213,20 @@ async def connect_host(minimal_config: dict[str, Any]) -> AsyncIterator[github_c
             return github_connect.Connected(host, replay, sleeps)
 
         yield open_
+
+
+@pytest.fixture
+async def advance_deadline(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    loop = asyncio.get_running_loop()
+    original = loop.time
+    offset = 0.0
+
+    def now() -> float:
+        return original() + offset
+
+    def advance() -> None:
+        nonlocal offset
+        offset += 60.0
+
+    monkeypatch.setattr(loop, "time", now)
+    return advance

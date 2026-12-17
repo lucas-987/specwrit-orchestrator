@@ -1,0 +1,37 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The Epics of the project, one per page: the first page, which announces the next. The adapter asks for more per page; a throwaway project cannot fill one.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/search/jql",
+    "query": {},
+    "body": {
+      "jql": "project = \"TEST\" AND issuetype = \"Epic\"",
+      "fields": [
+        "labels"
+      ],
+      "maxResults": 1
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "issues": [
+        {
+          "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+          "id": "10122",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10122",
+          "key": "TEST-3",
+          "fields": {
+            "labels": [
+              "M2"
+            ]
+          }
+        }
+      ],
+      "nextPageToken": "page-token-1",
+      "isLast": false
+    }
+  }
+}

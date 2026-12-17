@@ -7,8 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from orchestrator.core.ports.engine import ContainerEngine
 from orchestrator.core.ports.runtime import Clock
-from orchestrator.runtime.peers import Connect, open_peers
+from orchestrator.runtime.peers import Connect, open_engine, open_peers
 from orchestrator.sessions.starter import Sleep
 
 
@@ -28,6 +29,7 @@ class Shell:
     sleep: Sleep
     connect: Connect
     new_id: Callable[[], str]
+    engine: Callable[[], ContainerEngine] = open_engine
 
 
 def system_shell() -> Shell:

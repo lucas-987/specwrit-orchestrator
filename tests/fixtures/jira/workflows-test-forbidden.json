@@ -1,0 +1,24 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The definition of a workflow, refused to an account that does not administer Jira.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/workflows",
+    "query": {},
+    "body": {
+      "workflowNames": [
+        "jira"
+      ]
+    }
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "errorMessages": [
+        "No permission to view workflow."
+      ],
+      "errors": {}
+    }
+  }
+}

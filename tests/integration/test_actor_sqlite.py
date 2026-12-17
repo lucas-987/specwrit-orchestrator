@@ -81,7 +81,13 @@ async def test_two_notifications_of_one_event_and_subject_are_queued_in_the_real
         MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True),
         CommentMade(ALPHA_10, "Changes addressed"),
     ]
-    assert store.attempts(ALPHA) == (replace(collecting, state=AttemptState.DELIVERED),)
+    assert store.attempts(ALPHA) == (
+        replace(
+            collecting,
+            state=AttemptState.DELIVERED,
+            outcome_reason="ALPHA-10-a1 ended delivered",
+        ),
+    )
     assert [(e.payload.message, e.created_at) for e in store.unsent()] == [
         ("first", NOW),
         ("second", NOW + timedelta(microseconds=1)),

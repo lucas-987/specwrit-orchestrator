@@ -346,6 +346,18 @@ def test_the_holds_of_a_snapshot_are_read_only_even_when_given_as_a_dict() -> No
         snapshot.holds[TicketKey("ALPHA-11")] = held  # type: ignore[index]
 
 
+def test_the_releases_of_a_snapshot_are_read_only_even_when_given_as_a_dict() -> None:
+    snapshot = dataclasses.replace(given().build(), releases={TEN: NOW})
+
+    assert isinstance(snapshot.releases, MappingProxyType)
+    with pytest.raises(TypeError):
+        snapshot.releases[TicketKey("ALPHA-11")] = NOW  # type: ignore[index]
+
+
+def test_a_snapshot_has_no_release_unless_given_one() -> None:
+    assert dict(given().build().releases) == {}
+
+
 def test_a_pause_has_no_reason_unless_one_is_given() -> None:
     assert pause().reason is None
     assert Pause(cause=PauseCause.MANUAL, since=NOW, reason="deploy window").reason == (

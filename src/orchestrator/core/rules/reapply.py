@@ -1,6 +1,10 @@
 """Tracker actions an earlier attempt still owes, made again or dropped."""
 
-from orchestrator.core.model.attempts import AttemptRecord
+from orchestrator.core.model.attempts import (
+    TRANSITION_ACCEPTED_PENDING,
+    TRANSITION_CONFIRMATION_PENDING,
+    AttemptRecord,
+)
 from orchestrator.core.model.decision import Action, DropPending, ReapplyStep
 from orchestrator.core.model.project_config import ProjectConfig
 from orchestrator.core.model.snapshot import Snapshot
@@ -25,6 +29,8 @@ def reapply(snapshot: Snapshot, config: ProjectConfig) -> list[Action]:
 def _reapply_attempt(
     config: ProjectConfig, attempt: AttemptRecord, states: dict[TicketKey, WorkflowState]
 ) -> list[Action]:
+    if attempt.outcome_reason in (TRANSITION_CONFIRMATION_PENDING, TRANSITION_ACCEPTED_PENDING):
+        return []
     actions: list[Action] = []
     for index, pending in enumerate(attempt.pending_tracker_actions):
         match pending:

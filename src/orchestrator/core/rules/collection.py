@@ -31,7 +31,7 @@ def _collect_attempt(
 ) -> list[Action]:
     match attempt:
         case PublishingAttempt():
-            return _collect_publication(snapshot, attempt)
+            return _collect_publication(snapshot, attempt) if snapshot.code_host_known else []
         case TicketAttempt():
             return _collect_ticket_attempt(snapshot, config, attempt)
 

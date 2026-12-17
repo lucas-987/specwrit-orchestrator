@@ -1,8 +1,8 @@
 """The containers of the orchestrator, as the core sees them."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -26,6 +26,23 @@ class Container:
     project: ProjectId
     situation: Situation
     role: ContainerRole
+
+
+@dataclass(frozen=True, kw_only=True)
+class ListedContainer:
+    """A container the engine lists: what its labels say, and the image it was created from."""
+
+    container: Container
+    image: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunnerExit:
+    """A runner container ended: whose it was."""
+
+    session: SessionId
+    attempt: Attempt
+    project: ProjectId
 
 
 def container_name(session: SessionId, role: ContainerRole) -> str:
@@ -99,12 +116,20 @@ class ContainerEngine(Protocol):
     containers, whoever started them, are running. A maintenance container runs to its end and
     is removed: `run_maintenance` answers its exit code and its output. `follow` hands each line
     of a container's output, prefixed with the engine's timestamp, to `on_line` until the
-    container ends, whatever stream the line came from; `wait` answers the exit code once it
-    has ended.
+    container ends, whatever stream the line came from, and with `since` only the lines written
+    after that instant, to the microsecond (the timestamp of the last line already kept); `wait`
+    answers the exit code once it has ended.
     Both raise `NoSuchContainer` for an absent container and run with no time limit: the caller
-    cancels them."""
+    cancels them. `exits` hands on one `RunnerExit` per runner container that ends, none for a
+    sidecar or a maintenance container, with no time limit; it never ends by itself: it raises
+    `EngineUnavailable` when the engine stops answering, and the caller subscribes again.
+    A runner that ends while no one is subscribed is not reported. `containers` lists every
+    container that carries the session label, exited ones included; `inventory` lists the same
+    containers with their image."""
 
     async def containers(self) -> Sequence[Container]: ...
+
+    async def inventory(self) -> Sequence[ListedContainer]: ...
 
     async def start(self, spec: ContainerSpec) -> None: ...
 
@@ -117,7 +142,13 @@ class ContainerEngine(Protocol):
     async def run_maintenance(self, spec: ContainerSpec) -> MaintenanceRun: ...
 
     async def follow(
-        self, session: SessionId, role: ContainerRole, on_line: Callable[[str], None]
+        self,
+        session: SessionId,
+        role: ContainerRole,
+        on_line: Callable[[str], None],
+        since: datetime | None = None,
     ) -> None: ...
 
     async def wait(self, session: SessionId, role: ContainerRole) -> int: ...
+
+    def exits(self) -> AsyncGenerator[RunnerExit]: ...

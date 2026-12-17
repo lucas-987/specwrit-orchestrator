@@ -243,3 +243,11 @@ def test_a_publishing_session_is_collected_among_the_ticket_sessions_collected_w
         ("milestone.published", None),
         ("attempt.collect", SessionId("ALPHA-30")),
     ]
+
+
+def test_publication_outcome_waits_until_the_code_host_is_known() -> None:
+    snapshot = replace(published().pull_requests_open().build(), code_host_known=False)
+
+    decision = decide(snapshot, a_project_config(repositories=REPOSITORIES))
+
+    assert decision.actions == ()

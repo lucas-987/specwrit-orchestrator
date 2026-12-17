@@ -49,5 +49,9 @@ async def open_peers(
                 clock=clock,
             )
         )
-        engine: ContainerEngine = DockerEngine(DockerCli())
-        yield Peers(tracker=tracker, code_host=code_host, engine=engine)
+        yield Peers(tracker=tracker, code_host=code_host, engine=open_engine())
+
+
+def open_engine() -> ContainerEngine:
+    """The container engine, reached the way the `docker` command line reaches it."""
+    return DockerEngine(DockerCli())

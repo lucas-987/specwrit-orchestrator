@@ -1,0 +1,19 @@
+{
+  "origin": "recorded",
+  "recorded_on": "2026-10-30",
+  "note": "The start of an issue.",
+  "request": {
+    "method": "POST",
+    "path": "/rest/api/3/issue/TEST-6/transitions",
+    "query": {},
+    "body": {
+      "transition": {
+        "id": "3"
+      }
+    }
+  },
+  "response": {
+    "status": 204,
+    "body": null
+  }
+}

@@ -14,10 +14,12 @@ from orchestrator.adapters.engine_docker.cli import DockerCli
 from orchestrator.adapters.engine_docker.engine import DockerEngine
 from orchestrator.adapters.store_sqlite import open_store
 from orchestrator.adapters.store_sqlite.store import SqliteStore
+from orchestrator.config.model import Profile
 from orchestrator.core.model.attempts import AttemptRecord, AttemptState, Situation
 from orchestrator.core.model.values import Attempt, ProjectId, SessionId
 from orchestrator.core.ports.engine import Container, ContainerRole, ContainerSpec
 from orchestrator.core.session.preparation import MaintenanceStep
+from orchestrator.parsers import ParserSettings
 from orchestrator.redaction import Redactor
 from orchestrator.sessions.collector import SessionCollector
 from orchestrator.sessions.files import SessionFiles
@@ -86,6 +88,8 @@ def collection(session: SessionId, tmp_path: Path) -> Iterator[Collection]:
         FakeClock(),
         SessionFiles(tmp_path / "state", redactor),
         stop_grace=timedelta(seconds=1),
+        profiles={"work": Profile(image="agent-runner")},
+        parser_settings=ParserSettings(),
     )
     yield Collection(session, engine, conn, tmp_path / "state", running, collector)
     conn.close()
@@ -133,7 +137,7 @@ async def test_the_output_and_the_exit_code_are_kept_after_the_containers_are_go
     await collection.engine.start(spec_of(session, server_image, role=ContainerRole.SIDECAR))
     await collection.engine.start(spec_of(session, runner_image))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert without_timestamps(lines_of(collection.directory / "output.log")) == [
         "line one",
@@ -149,7 +153,7 @@ async def test_a_runner_exiting_with_3_gives_an_exit_file_holding_3(
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], env={"EXIT_CODE": "3"}))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert (collection.directory / "exit").read_text() == "3\n"
 
@@ -159,7 +163,7 @@ async def test_a_runner_printing_no_line_gives_an_empty_output_and_its_exit_code
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], ("sh", "-c", "exit 4")))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     assert (
         (collection.directory / "output.log").read_bytes(),
@@ -176,7 +180,7 @@ async def test_the_output_on_the_error_stream_is_kept_too_with_its_timestamp(
     script = "echo on-out; sleep 1; echo on-err >&2"
     await collection.engine.start(spec_of(collection.session, images[0], ("sh", "-c", script)))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     lines = lines_of(collection.directory / "output.log")
     assert without_timestamps(lines) == ["on-out", "on-err"]
@@ -188,7 +192,7 @@ async def test_after_collection_the_store_holds_the_attempt_collecting_and_the_m
 ) -> None:
     await collection.engine.start(spec_of(collection.session, images[0], env={"EXIT_CODE": "3"}))
 
-    await collection.collector.collect(ALPHA, collection.running)
+    await collection.collector.collect(ALPHA, collection.running, sidecar_ready_duration=None)
 
     [stored] = SqliteStore(collection.conn, Redactor(frozenset(), ()), FakeClock()).attempts(ALPHA)
     ended_at = FakeClock().now()

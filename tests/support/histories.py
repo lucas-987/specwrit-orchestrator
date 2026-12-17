@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from orchestrator.core.model.attempts import AttemptState, Situation
-from support.snapshots import ENTERED, SnapshotBuilder, given
+from support.snapshots import ENTERED, REQUESTED_AGO, SnapshotBuilder, given
 
 BEFORE_START = ENTERED - timedelta(days=1)
 
@@ -18,6 +18,7 @@ class Past:
     state: AttemptState | None = AttemptState.AGENT_STOPPED
     counts: bool = True
     ended_ago: timedelta = timedelta(0)
+    requested_ago: timedelta = REQUESTED_AGO
 
 
 FIRST = Past(Situation.START_TICKET, BEFORE_START)
@@ -34,6 +35,7 @@ def worked(*attempts: Past) -> SnapshotBuilder:
             builder.attempt_of("ALPHA-10")
             .in_situation(past.situation)
             .requested_in_state_entered_at(past.requested_entered)
+            .requested_ago(past.requested_ago)
         )
         if past.situation is Situation.START_TICKET or (
             past.situation is Situation.ADDRESS_REVIEW and past.requested_entered != ENTERED

@@ -49,7 +49,12 @@ from orchestrator.core.model.tracker_actions import (
 )
 from orchestrator.core.model.values import Attempt, Milestone, SessionId, TicketKey
 from orchestrator.core.model.workflow import TransitionKey, WorkflowState
-from orchestrator.core.ports.store import NoSuchAttempt, NotificationPayload, OutboxEntry
+from orchestrator.core.ports.store import (
+    AttemptTransition,
+    NoSuchAttempt,
+    NotificationPayload,
+    OutboxEntry,
+)
 from orchestrator.core.ports.tracker import TrackedMilestone
 from orchestrator.core.rules.decide import decide
 from orchestrator.execution.actor import Actor
@@ -193,6 +198,7 @@ def delivered(
     return replace(
         collecting(session, number, ticket, milestone),
         state=AttemptState.DELIVERED,
+        outcome_reason="ALPHA-10-a1 ended delivered",
         pending_tracker_actions=pending,
     )
 
@@ -300,7 +306,11 @@ async def test_a_delivered_outcome_makes_its_actions_in_order_and_leaves_nothing
         MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True),
         CommentMade(ALPHA_10, "Changes addressed"),
     ]
-    assert store.attempts(ALPHA) == (replace(started, state=AttemptState.DELIVERED),)
+    assert store.attempts(ALPHA) == (
+        replace(
+            started, state=AttemptState.DELIVERED, outcome_reason="ALPHA-10-a1 ended delivered"
+        ),
+    )
 
 
 async def test_an_outcome_and_its_actions_are_stored_before_the_first_is_sent() -> None:
@@ -328,7 +338,46 @@ async def test_an_outcome_is_stored_whatever_its_state(state: AttemptState) -> N
 
     await act(an_actor(store=store), outcome((), state=state))
 
-    assert store.attempts(ALPHA) == (replace(started, state=state),)
+    assert store.attempts(ALPHA) == (
+        replace(started, state=state, outcome_reason="ALPHA-10-a1 ended delivered"),
+    )
+
+
+async def test_an_outcome_is_recorded_as_a_transition_of_the_attempt() -> None:
+    clock = ManualTime()
+    store = stored(collecting())
+    store.record_transition(
+        SESSION, Attempt(1), AttemptState.COLLECTING, clock.now(), "container exited"
+    )
+    clock.advance(timedelta(minutes=3))
+
+    await act(an_actor(store=store, clock=clock), outcome((), reason="ALPHA-10-a1 ended failed"))
+
+    assert store.transitions(SESSION, Attempt(1))[1:] == (
+        AttemptTransition(
+            attempt_id="ALPHA-10-a1",
+            seq=2,
+            from_state=AttemptState.COLLECTING,
+            to_state=AttemptState.DELIVERED,
+            at=clock.now(),
+            reason="ALPHA-10-a1 ended failed",
+        ),
+    )
+
+
+async def test_an_outcome_is_logged_as_a_session_transition(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = stored(collecting())
+
+    await act(an_actor(store=store), outcome((), state=AttemptState.HANDED_TO_HUMAN))
+
+    assert [
+        fields(r, "project", "session", "attempt", "from", "to", "reason")
+        for r in logged(caplog, "session.transition")
+    ] == [
+        ("alpha", "ALPHA-10", "1", "collecting", "handed_to_human", "ALPHA-10-a1 ended delivered")
+    ]
 
 
 async def test_an_outcome_of_an_attempt_the_store_does_not_hold_is_refused() -> None:
@@ -345,7 +394,14 @@ async def test_the_outcome_is_stored_on_the_attempt_it_names_among_several() -> 
 
     await act(an_actor(store=store), outcome((), session=ELEVEN, ticket=ALPHA_11))
 
-    assert store.attempts(ALPHA) == (first, replace(second, state=AttemptState.DELIVERED))
+    assert store.attempts(ALPHA) == (
+        first,
+        replace(
+            second,
+            state=AttemptState.DELIVERED,
+            outcome_reason="ALPHA-10-a1 ended delivered",
+        ),
+    )
 
 
 async def test_a_comment_the_tracker_refuses_stays_pending_alone(
@@ -1008,6 +1064,34 @@ async def test_ending_a_pause_clears_it_and_is_logged(caplog: pytest.LogCaptureF
     ]
 
 
+# --- a decision cut short
+
+
+async def test_actions_after_the_one_that_stops_the_decision_are_not_executed() -> None:
+    store = FakeStore()
+    allowed = iter([True, False])
+    decision = Decision(
+        actions=(notify(reason="first"), notify(reason="second"), notify(reason="third")),
+        phases={},
+    )
+
+    completed = await an_actor(store=store).act(ALPHA, decision, lambda: next(allowed))
+
+    assert [entry.payload.message for entry in store.unsent()] == ["first"]
+    assert completed is False
+
+
+async def test_a_decision_nobody_cuts_short_is_completed() -> None:
+    store = FakeStore()
+
+    completed = await an_actor(store=store).act(
+        ALPHA, Decision(actions=(notify(reason="only"),), phases={})
+    )
+
+    assert [entry.payload.message for entry in store.unsent()] == ["only"]
+    assert completed is True
+
+
 # --- notifications
 
 
@@ -1119,7 +1203,12 @@ async def test_a_move_the_tracker_refuses_after_a_session_is_kept_for_the_next_r
 
     assert tracker.status_of(ALPHA_10) == "In Progress"
     assert store.attempts(ALPHA) == (
-        replace(ended, state=AttemptState.DELIVERED, pending_tracker_actions=(SUBMIT,)),
+        replace(
+            ended,
+            state=AttemptState.DELIVERED,
+            outcome_reason="ALPHA-10-a1 ended delivered",
+            pending_tracker_actions=(SUBMIT,),
+        ),
     )
     assert [r.levelno for r in logged(caplog, "tracker.action_pending")] == [logging.WARNING]
 
@@ -1128,7 +1217,9 @@ async def test_a_move_the_tracker_refuses_after_a_session_is_kept_for_the_next_r
     await actor.act(ALPHA, decide(snapshot, project.config))
 
     assert tracker.status_of(ALPHA_10) == "In Review"
-    assert store.attempts(ALPHA) == (replace(ended, state=AttemptState.DELIVERED),)
+    assert store.attempts(ALPHA) == (
+        replace(ended, state=AttemptState.DELIVERED, outcome_reason="ALPHA-10-a1 ended delivered"),
+    )
 
 
 # --- a pending move the tracker keeps refusing
@@ -1513,3 +1604,27 @@ async def test_a_tracker_that_does_not_answer_or_conflicts_never_holds_the_ticke
     )
     [attempt] = run.store.attempts(ALPHA)
     assert attempt.pending_tracker_actions == (SUBMIT,)
+
+
+async def test_a_crash_after_recording_an_outcome_leaves_the_move_for_replay() -> None:
+    class Crash(BaseException):
+        pass
+
+    def crash() -> None:
+        raise Crash()
+
+    tracker = tracker_with((ALPHA_10, "In Progress"), before_call=crash)
+    store = stored(collecting())
+    with pytest.raises(Crash):
+        await act(an_actor(tracker, store), outcome((SUBMIT,)))
+
+    assert store.attempts(ALPHA) == (delivered((SUBMIT,)),)
+    assert tracker.status_of(ALPHA_10) == "In Progress"
+    assert tracker.written == []
+
+    tracker.before_call = lambda: None
+    await act(an_actor(tracker, store), reapply(SUBMIT))
+
+    assert store.attempts(ALPHA) == (delivered(()),)
+    assert tracker.status_of(ALPHA_10) == "In Review"
+    assert tracker.written == [MoveMade(ALPHA_10, TransitionKey.SUBMIT, sent=True)]
