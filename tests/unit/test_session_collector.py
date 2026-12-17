@@ -327,7 +327,7 @@ async def test_the_second_error_dropped_when_both_removals_fail_is_logged(
         "collection.removal_failed",
         "ALPHA-10",
     )
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert (record.exc_info[0], str(record.exc_info[1])) == (
         EngineUnavailable,
         "sidecar stop failed",

@@ -30,7 +30,7 @@ dev = [
     "pytest-timeout",
     "hypothesis",
     "ruff",
-    "mypy",
+    "mypy==2.5.0",
     "mutmut",
     "types-jsonschema",
     "types-PyYAML",

@@ -555,7 +555,7 @@ async def test_a_session_that_cannot_be_followed_is_logged_and_the_attempt_stays
         logging.WARNING,
         ("alpha", "ALPHA-10", "1"),
     )
-    assert failed.exc_info is not None
+    assert isinstance(failed.exc_info, tuple)
     assert failed.exc_info[0] is EngineUnavailable
 
 

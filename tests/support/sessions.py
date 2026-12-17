@@ -36,11 +36,13 @@ def a_start(**changes: Any) -> StartSession:
 
 
 def a_profile(**changes: Any) -> Profile:
-    return Profile(**({"image": "agent-runner"} | changes))
+    defaults: dict[str, Any] = {"image": "agent-runner"}
+    return Profile(**(defaults | changes))
 
 
 def a_runner(**changes: Any) -> Runner:
-    return Runner(**({"workspace": Path("/var/lib/agents/workspace")} | changes))
+    defaults: dict[str, Any] = {"workspace": Path("/var/lib/agents/workspace")}
+    return Runner(**(defaults | changes))
 
 
 def a_sidecar(**changes: Any) -> Sidecar:

@@ -232,7 +232,8 @@ class Adopter:
         if key not in tickets:
             raise NotRebuilt(f"the tracker lists no active ticket {key}")
         milestone, ticket = tickets[key]
-        values = self._values(listed.container) | {"milestone": milestone, "ticket": key}
+        values = self._values(listed.container)
+        values.update({"milestone": milestone, "ticket": key})
         return TicketAttempt(
             **self._common(listed, sidecar),
             milestone=milestone,

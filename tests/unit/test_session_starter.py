@@ -291,7 +291,7 @@ def assert_the_removal_failure_is_logged(caplog: pytest.LogCaptureFixture) -> No
     [record] = [r for r in caplog.records if r.name == "orchestrator.sessions.starter"]
     assert (record.levelno, record.getMessage()) == (logging.WARNING, REMOVAL_FAILED)
     assert (record.__dict__["event"], record.__dict__["session"]) == (REMOVAL_FAILED, "ALPHA-10")
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert (record.exc_info[0], str(record.exc_info[1])) == (
         EngineUnavailable,
         "the removal failed",
