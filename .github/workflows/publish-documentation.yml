@@ -1,0 +1,70 @@
+name: Publish documentation
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Publish release]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: publish-documentation
+  cancel-in-progress: false
+
+jobs:
+  check-publication:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'release/v'))
+    runs-on: ubuntu-26.04
+    outputs:
+      published: ${{ steps.publication.outputs.published }}
+    steps:
+      - name: Confirm release publication
+        id: publication
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          conclusion="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name == "publish") | .conclusion] | .[]')"
+          if [[ "$conclusion" == success ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  documentation:
+    needs: check-publication
+    if: github.event_name == 'workflow_dispatch' || needs.check-publication.outputs.published == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - run: npm install --prefix "$RUNNER_TEMP/redocly" @redocly/cli@2.95.0
+      - name: Build documentation for published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REDOCLY_TELEMETRY: 'off'
+        run: python scripts/build_api_docs.py "$RUNNER_TEMP/site" "$RUNNER_TEMP/redocly/node_modules/.bin/redocly"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy-documentation:
+    needs: documentation
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
