@@ -37,6 +37,9 @@ jobs:
           git fetch origin "refs/pull/$PR_NUMBER/head:refs/remotes/origin/release-pr-head"
           BASE_SHA="$(git rev-parse "$MERGE_SHA^1")"
           git merge-base --is-ancestor "$BASE_SHA" refs/remotes/origin/release-pr-head
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/release-dist" .
+          WHEEL="$RUNNER_TEMP/release-dist/orchestrator-${RELEASE_VERSION#v}-py3-none-any.whl"
+          test -f "$WHEEL"
           if git rev-parse --verify --quiet "refs/tags/$RELEASE_VERSION"; then
             test "$(git rev-parse "$RELEASE_VERSION^{commit}")" = "$MERGE_SHA"
           else
@@ -45,5 +48,10 @@ jobs:
             git tag -a "$RELEASE_VERSION" "$MERGE_SHA" -m "Release $RELEASE_VERSION"
             git push origin "refs/tags/$RELEASE_VERSION"
           fi
-          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$RELEASE_VERSION" --verify-tag --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/release-notes.txt"
+          if gh release view "$RELEASE_VERSION" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/release-assets.txt"; then
+            if ! grep -Fxq "$(basename "$WHEEL")" "$RUNNER_TEMP/release-assets.txt"; then
+              gh release upload "$RELEASE_VERSION" "$WHEEL"
+            fi
+          else
+            gh release create "$RELEASE_VERSION" "$WHEEL" --verify-tag --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/release-notes.txt"
+          fi
