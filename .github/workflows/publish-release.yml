@@ -55,3 +55,53 @@ jobs:
           else
             gh release create "$RELEASE_VERSION" "$WHEEL" --verify-tag --title "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/release-notes.txt"
           fi
+
+  documentation:
+    needs: publish
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - run: npm install --prefix "$RUNNER_TEMP/redocly" @redocly/cli@2.95.0
+      - name: Build documentation for published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REDOCLY_TELEMETRY: 'off'
+        run: |
+          mkdir -p "$RUNNER_TEMP/site"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/released-tags.txt"
+          printf '%s\n' '<!doctype html>' '<html lang="en"><head><meta charset="utf-8"><title>API reference</title></head><body><h1>API reference</h1><ul>' > "$RUNNER_TEMP/site/index.html"
+          count=0
+          while IFS= read -r version; do
+            [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || continue
+            mkdir -p "$RUNNER_TEMP/site/$version"
+            git show "refs/tags/$version:src/orchestrator/api/maintenance-api.yaml" > "$RUNNER_TEMP/openapi.yaml"
+            "$RUNNER_TEMP/redocly/node_modules/.bin/redocly" build-docs "$RUNNER_TEMP/openapi.yaml" --inlineBundle --output "$RUNNER_TEMP/site/$version/index.html"
+            printf '<li><a href="%s/">%s</a></li>\n' "$version" "$version" >> "$RUNNER_TEMP/site/index.html"
+            count=$((count + 1))
+          done < "$RUNNER_TEMP/released-tags.txt"
+          test "$count" -gt 0
+          printf '%s\n' '</ul></body></html>' >> "$RUNNER_TEMP/site/index.html"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy-documentation:
+    needs: documentation
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

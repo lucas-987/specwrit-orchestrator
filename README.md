@@ -4,6 +4,8 @@ Runs an agent delivery pipeline unattended: a human writes tickets and reviews p
 requests; agents implement the tickets in disposable containers; the orchestrator decides
 what runs, when, and whether it worked.
 
+The [maintenance API reference](https://lucas-987.github.io/specwrit-orchestrator/) is published for each release.
+
 ## Repository
 
 Part of **specwrit-orchestrator**. Specification, milestones and design decisions:
